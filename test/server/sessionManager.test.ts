@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BusyError, NotFoundError } from "../../server/sessionManager.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
@@ -183,5 +183,42 @@ describe("SessionManager.continue", () => {
     await waitFor(() => (gate.release(), ended));
     expect(got.at(-1)).toMatchObject({ type: "session_end", status: "done" });
     expect(got.filter((e) => e.type === "session_end")).toHaveLength(2);
+  });
+});
+
+describe("SessionManager 저장 실패", () => {
+  it("결론 파일 저장 실패: done 대신 error + session_end failed, 메타 failed, 구독자도 failed", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store, root } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    mkdirSync(join(root, "data", `${id}.result.md`)); // 결과 파일 자리를 디렉터리로 막는다
+    const got: StoredEvent[] = [];
+    await manager.subscribe(id, (e) => got.push(e));
+    await waitFor(() => (gate.release(), manager.runningId() === null));
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    const ends = rec.events.filter((e) => e.type === "session_end");
+    expect(ends).toHaveLength(1);
+    expect(ends[0]).toMatchObject({ status: "failed" });
+    expect(rec.events.at(-2)).toMatchObject({ type: "error" });
+    expect(got.filter((e) => e.type === "session_end").map((e) => e.type === "session_end" && e.status)).toEqual(["failed"]);
+  });
+
+  it("reopen 저장 실패: continue reject, 실행 슬롯 해제, 복구 후 재시도 성공", async () => {
+    const { manager, store, root } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    const dir = join(root, "data");
+    chmodSync(dir, 0o500);
+    try {
+      await expect(manager.continue(id, fq)).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(manager.runningId()).toBeNull();
+    expect((await store.get(id))!.meta.status).toBe("done");
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.meta.status).toBe("done");
   });
 });

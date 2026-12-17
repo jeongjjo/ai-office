@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../server/store/sessionStore.ts";
@@ -99,7 +99,7 @@ describe("SessionStore 재개", () => {
     const s2 = new SessionStore(dir);
     await s2.reopen("a");
     const e = await s2.append("a", { type: "turn_end", slotId: "s1", round: 2, text: "y" });
-    expect(e.seq).toBe(2);
+    expect(e.seq).toBe(3); // turn_end(1) + finish의 session_end(2) 다음
   });
 
   it("finish(result 없음)는 기존 result.md 유지", async () => {
@@ -109,5 +109,70 @@ describe("SessionStore 재개", () => {
     await store.reopen("a");
     await store.finish("a", "stopped");
     expect(readFileSync(join(dir, "a.result.md"), "utf8")).toBe("결론1");
+  });
+});
+
+describe("SessionStore 종료·저장 실패", () => {
+  it("finish: session_end 이벤트를 같은 쓰기로 기록하고 돌려준다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.append("a", { type: "turn_end", slotId: "s1", round: 1, text: "x" });
+    const end = await store.finish("a", "done", "결론");
+    expect(end).toMatchObject({ type: "session_end", status: "done", result: "결론", seq: 2 });
+    const fresh = (await new SessionStore(dir).get("a"))!;
+    expect(fresh.events.at(-1)).toMatchObject({ type: "session_end", status: "done", result: "결론" });
+    expect(fresh.meta.status).toBe("done");
+  });
+
+  it("finish: 결과 파일 쓰기 실패면 reject, 캐시·디스크의 상태·이벤트는 그대로", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    mkdirSync(join(dir, "a.result.md")); // 디렉터리라 결과 파일로 교체할 수 없다
+    await expect(store.finish("a", "done", "결론")).rejects.toThrow();
+    const rec = (await store.get("a"))!;
+    expect(rec.meta.status).toBe("running");
+    expect(rec.events.some((e) => e.type === "session_end")).toBe(false);
+    expect((await new SessionStore(dir).get("a"))!.meta.status).toBe("running");
+    // 결과 없이 failed로 마무리하는 건 가능해야 한다
+    await expect(store.finish("a", "failed")).resolves.toMatchObject({ type: "session_end", status: "failed" });
+  });
+
+  it("finish: 결과 파일은 임시 파일 → rename으로 교체 (실패해도 기존 결론 보존)", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.finish("a", "done", "결론1");
+    await store.reopen("a");
+    chmodSync(dir, 0o500);
+    try {
+      await expect(store.finish("a", "done", "결론2")).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(readFileSync(join(dir, "a.result.md"), "utf8")).toBe("결론1");
+  });
+
+  it("reopen: 저장 실패면 reject, 캐시 상태·endedAt 유지, 복구 후 재시도 가능", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.finish("a", "done", "결론");
+    const endedAt = (await store.get("a"))!.meta.endedAt;
+    chmodSync(dir, 0o500);
+    try {
+      await expect(store.reopen("a")).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    const rec = (await store.get("a"))!;
+    expect(rec.meta.status).toBe("done");
+    expect(rec.meta.endedAt).toBe(endedAt);
+    await store.reopen("a");
+    expect((await store.get("a"))!.meta.status).toBe("running");
+  });
+
+  it("markInterrupted: session_end는 세션당 하나", async () => {
+    const { store } = newStore();
+    await store.create(meta("r1", "2026-01-01"));
+    await store.markInterrupted();
+    expect((await store.get("r1"))!.events.filter((e) => e.type === "session_end")).toHaveLength(1);
   });
 });

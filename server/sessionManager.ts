@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import type { AgentAdapter, AgentConfig, CreateSessionInput, FollowupInput, SessionEvent, StoredEvent } from "./types.ts";
+import type { AgentAdapter, AgentConfig, CreateSessionInput, FollowupInput, SessionEvent, SessionStatus, StoredEvent } from "./types.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { assignSlots } from "./orchestrator/participants.ts";
 import { runSession, type RunSessionOptions } from "./orchestrator/runSession.ts";
@@ -112,10 +112,14 @@ export class SessionManager {
     opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "workspaceDir" | "referenceDir" | "resume">,
   ) {
     const { id } = run;
-    const emit = (raw: SessionEvent) => {
-      // 서버 종료로 끊긴 세션은 runSession이 내는 stopped를 interrupted로 바꿔 종료 이벤트를 하나만 남긴다
-      const e: SessionEvent = run.interrupted && raw.type === "session_end" && raw.status === "stopped" ? { ...raw, status: "interrupted" } : raw;
+    const emit = (e: SessionEvent) => {
+      // 종료 이벤트는 결과 저장이 확정된 뒤 finish가 기록·전파한다 (저장 실패인데 화면엔 완료로 보이는 것 방지)
+      if (e.type === "session_end") return;
       run.pipe = run.pipe.then(() => this.record(run, e)).catch((err) => console.error("[session] 이벤트 저장 실패", err));
+    };
+    const end = async (status: SessionStatus, result?: string) => {
+      run.pipe = run.pipe.then(() => this.end(run, status, result));
+      await run.pipe;
     };
     const onResume = (slotId: string, resumeId: string) => {
       run.pipe = run.pipe.then(() => this.deps.store.setResumeId(id, slotId, resumeId)).catch((err) => console.error("[session] resumeId 저장 실패", err));
@@ -125,14 +129,12 @@ export class SessionManager {
       ...opts, adapters: this.deps.adapters, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
     })
       .then(async (r) => {
-        await run.pipe;
-        const status = run.interrupted && r.status === "stopped" ? "interrupted" : r.status;
-        await this.deps.store.finish(id, status, r.result);
+        // 서버 종료로 끊긴 세션은 사용자 중지(stopped)와 구분해 interrupted로 남긴다
+        await end(run.interrupted && r.status === "stopped" ? "interrupted" : r.status, r.result);
       })
       .catch(async (err) => {
         console.error("[session] 실행 실패", err);
-        await run.pipe;
-        await this.deps.store.finish(id, "failed");
+        await end("failed");
       })
       .finally(() => {
         this.running = null;
@@ -141,8 +143,28 @@ export class SessionManager {
       });
   }
 
+  /** 종료 이벤트·결과를 저장하고 전파한다. 결과 저장에 실패하면 오류를 남기고 failed로 끝낸다. */
+  private async end(run: Running, status: SessionStatus, result?: string) {
+    try {
+      this.broadcast(run, await this.deps.store.finish(run.id, status, result));
+      return;
+    } catch (err) {
+      console.error("[session] 종료 저장 실패", err);
+    }
+    try {
+      await this.record(run, { type: "error", message: `결과 저장 실패: 세션을 실패로 종료합니다` });
+      this.broadcast(run, await this.deps.store.finish(run.id, "failed"));
+    } catch (err) {
+      console.error("[session] 실패 종료도 저장하지 못함", err);
+    }
+  }
+
   private async record(run: Running, e: SessionEvent) {
-    const stored = await this.deps.store.append(run.id, e);
+    this.broadcast(run, await this.deps.store.append(run.id, e));
+  }
+
+  private broadcast(run: Running, stored: StoredEvent) {
+    const e = stored;
     run.lastSeq = stored.seq;
     if (e.type === "turn_start" || e.type === "summary_start") run.partial = { slotId: e.slotId, text: "" };
     else if (e.type === "text_delta" && run.partial?.slotId === e.slotId) run.partial.text += e.text;

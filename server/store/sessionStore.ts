@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "../types.ts";
 
@@ -68,31 +68,55 @@ export class SessionStore {
     return stored;
   }
 
-  async finish(id: string, status: SessionStatus, result?: string): Promise<void> {
+  /**
+   * 세션을 끝낸다: session_end 이벤트·메타·결과 파일을 함께 기록한다.
+   * 저장에 성공한 뒤에만 캐시에 반영하므로, 실패하면 reject되고 상태는 그대로다(결과 없이 다시 finish 가능).
+   * 결과 파일은 임시 파일 → rename으로 교체해 쓰다 실패해도 기존 결론이 보존된다.
+   */
+  async finish(id: string, status: SessionStatus, result?: string): Promise<StoredEvent> {
     const rec = await this.load(id);
     if (!rec) throw new Error(`세션 없음: ${id}`);
-    rec.meta.status = status;
-    rec.meta.endedAt = new Date().toISOString();
+    return this.enqueue(id, async () => {
+      const seq = (this.seqs.get(id) ?? 0) + 1;
+      const end: StoredEvent = { type: "session_end", status, ...(result !== undefined ? { result } : {}), seq, ts: new Date().toISOString() };
+      const meta: SessionMeta = { ...rec.meta, status, endedAt: end.ts };
+      if (result !== undefined) {
+        const target = join(this.dir, `${id}.result.md`);
+        const tmp = `${target}.${process.pid}.tmp`;
+        try {
+          await writeFile(tmp, result);
+          await rename(tmp, target);
+        } catch (e) {
+          await rm(tmp, { force: true }).catch(() => {});
+          throw e;
+        }
+      }
+      await this.write({ meta, events: [...rec.events, end] });
+      this.seqs.set(id, seq);
+      rec.meta = meta;
+      rec.events.push(end);
+      return end;
+    });
+  }
+
+  /** 메타 변경을 복제본으로 저장하고, 성공한 뒤에만 캐시에 반영한다 */
+  private async updateMeta(id: string, change: (m: SessionMeta) => SessionMeta): Promise<void> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
     await this.enqueue(id, async () => {
-      if (result !== undefined) await writeFile(join(this.dir, `${id}.result.md`), result);
-      await this.write(rec);
+      const meta = change({ ...rec.meta });
+      await this.write({ meta, events: rec.events });
+      rec.meta = meta;
     });
   }
 
   /** 후속 질문으로 세션을 다시 실행 상태로 되돌린다 */
   async reopen(id: string): Promise<void> {
-    const rec = await this.load(id);
-    if (!rec) throw new Error(`세션 없음: ${id}`);
-    rec.meta.status = "running";
-    delete rec.meta.endedAt;
-    await this.enqueue(id, () => this.write(rec));
+    await this.updateMeta(id, ({ endedAt: _endedAt, ...m }) => ({ ...m, status: "running" }));
   }
 
   async setResumeId(id: string, slotId: string, resumeId: string): Promise<void> {
-    const rec = await this.load(id);
-    if (!rec) throw new Error(`세션 없음: ${id}`);
-    rec.meta.resumeIds = { ...rec.meta.resumeIds, [slotId]: resumeId };
-    await this.enqueue(id, () => this.write(rec));
+    await this.updateMeta(id, (m) => ({ ...m, resumeIds: { ...m.resumeIds, [slotId]: resumeId } }));
   }
 
   async get(id: string): Promise<SessionRecord | null> {
@@ -118,9 +142,8 @@ export class SessionStore {
   async markInterrupted(): Promise<number> {
     const metas = await this.list();
     const running = metas.filter((m) => m.status === "running");
-    // 메타만 바꾸면 상세 화면·SSE가 종료를 모른다 → 종료 이벤트도 기록한다
-    for (const m of running) await this.append(m.id, { type: "session_end", status: "interrupted" });
-    await Promise.all(running.map((m) => this.finish(m.id, "interrupted")));
+    // finish가 session_end 이벤트도 남기므로 상세 화면·SSE도 종료를 안다
+    for (const m of running) await this.finish(m.id, "interrupted");
     return running.length;
   }
 }
