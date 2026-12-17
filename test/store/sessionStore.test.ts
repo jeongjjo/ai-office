@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../server/store/sessionStore.ts";
@@ -193,5 +193,36 @@ describe("SessionStore 종료·저장 실패", () => {
     mkdirSync(join(dir, `a.json.${process.pid}.tmp`));
     await expect(store.finish("a", "done", "결론1")).rejects.toThrow();
     expect(existsSync(join(dir, "a.result.md"))).toBe(false);
+  });
+});
+
+describe("reconcileResults (결론 파일 교체 직후 강제 종료 복구)", () => {
+  it("JSON의 마지막 확정 결론과 다른 결론 파일은 확정본으로 되돌린다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.finish("a", "done", "결론1");
+    // 후속 결론 파일만 교체되고 JSON 저장 전에 프로세스가 죽은 상황
+    writeFileSync(join(dir, "a.result.md"), "미확정 결론");
+    const fresh = new SessionStore(dir);
+    expect(await fresh.reconcileResults()).toBe(1);
+    expect(readFileSync(join(dir, "a.result.md"), "utf8")).toBe("결론1");
+  });
+
+  it("확정된 결론이 없는데 남은 결론 파일은 지운다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    writeFileSync(join(dir, "a.result.md"), "미확정 결론");
+    expect(await new SessionStore(dir).reconcileResults()).toBe(1);
+    expect(existsSync(join(dir, "a.result.md"))).toBe(false);
+  });
+
+  it("일치하면 건드리지 않는다, 결과 없이 끝난 후속 뒤에도 직전 확정 결론 기준", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.finish("a", "done", "결론1");
+    await store.reopen("a");
+    await store.finish("a", "stopped");
+    expect(await new SessionStore(dir).reconcileResults()).toBe(0);
+    expect(readFileSync(join(dir, "a.result.md"), "utf8")).toBe("결론1");
   });
 });

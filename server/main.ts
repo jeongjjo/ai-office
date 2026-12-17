@@ -50,6 +50,7 @@ try {
 }
 const store = new SessionStore(paths.sessionsDir);
 const interrupted = await store.markInterrupted();
+const reconciled = await store.reconcileResults();
 const manager = new SessionManager({ store, adapters, agentConfigs, workspaceRoot: paths.workspaceRoot });
 const webDist = join(ROOT, "dist", "web");
 const app = buildApp({ manager, store, agentConfigs, availability, webDist: existsSync(webDist) ? webDist : undefined });
@@ -58,6 +59,7 @@ await app.listen({ port: PORT, host: "127.0.0.1" });
 console.log(`comm 서버: http://127.0.0.1:${PORT}${FAKE ? ` (데모 모드, 기록: ${paths.sessionsDir})` : ""}`);
 console.log(`에이전트: ${agentConfigs.map((c) => `${c.id}=${availability[c.id] ? "OK" : "사용 불가"}`).join(", ")}`);
 if (interrupted) console.log(`중단된 세션 ${interrupted}개를 interrupted로 정리`);
+if (reconciled) console.log(`확정되지 않은 결론 파일 ${reconciled}개를 기록 기준으로 복구`);
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.once(sig, async () => {

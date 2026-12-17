@@ -162,6 +162,27 @@ export class SessionStore {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  /**
+   * 결론 파일을 세션 JSON의 마지막 확정 결론(session_end.result)에 맞춘다. finish는 결론 파일을 바꾼 뒤 JSON을
+   * 쓰므로, 그 사이에 프로세스가 죽으면 확정되지 않은 결론 파일이 남는다. 시작 시 호출. 고친 파일 수를 돌려준다.
+   */
+  async reconcileResults(): Promise<number> {
+    let fixed = 0;
+    for (const m of await this.list()) {
+      const rec = await this.load(m.id);
+      if (!rec) continue;
+      const confirmed = rec.events.findLast((e) => e.type === "session_end" && e.result !== undefined);
+      const want = confirmed?.type === "session_end" ? confirmed.result : undefined;
+      const target = join(this.dir, `${m.id}.result.md`);
+      const have = await readFile(target, "utf8").catch(() => undefined);
+      if (have === want) continue;
+      if (want === undefined) await rm(target, { force: true });
+      else await this.replaceFile(target, want);
+      fixed++;
+    }
+    return fixed;
+  }
+
   async markInterrupted(): Promise<number> {
     const metas = await this.list();
     const running = metas.filter((m) => m.status === "running");
