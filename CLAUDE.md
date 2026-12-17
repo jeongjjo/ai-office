@@ -20,6 +20,8 @@
 - Codex JSONL `error`는 재연결 중에도 나온다 → 턴 실패가 아니다. 실패는 `turn.failed`나 final 없는 종료로만 확정한다.
 - `runCli`는 final을 프로세스 종료 후에 내보낸다(유예 15초). 소비자가 final 직후 멈춰도 CLI 정리 작업(세션 저장)이 끊기지 않게 하려는 것이다.
 - 결론 요청 판별은 `isSummaryPrompt`(결론 프롬프트 시작 문구)로 한다. 섹션 제목으로 찾으면 직전 결론을 담은 후속 턴과 헷갈린다.
+- SessionStore 쓰기 규칙: 캐시는 디스크 저장이 성공한 뒤에만 바꾼다(append·finish·reopen·setResumeId 모두). 예외는 `endInMemory` 하나다.
+- 같은 턴 안에서 출력을 다시 시작할 때(resume 폴백 등)는 `text_delta{text:"", replace:true}`로 열린 발언을 먼저 비운다.
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
 - 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).
