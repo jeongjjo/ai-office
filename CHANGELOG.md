@@ -1,0 +1,33 @@
+# CHANGELOG
+
+## 2026-12-17
+
+### 기능 추가
+
+- **AI 회의실 MVP: Claude Code·Codex 라운드 토론 + 실시간 웹 UI**
+  AI끼리 토론하는 과정을 눈으로 보기 위해 만들었다. 각 CLI를 headless(`claude -p --output-format stream-json`, `codex exec --json`)로 실행하고, 어댑터(`server/agents/*Cli.ts`)가 출력을 공통 `AgentEvent`로 바꾼다. 오케스트레이터(`runSession`)는 참가 슬롯 단위로 라운드를 돌리면서 resume으로 세션을 이어간다. resume에 실패하면 전체 기록으로 한 번 재시도한다. 진행 이벤트는 SSE로 하이브리드 UI(상태바 + 채팅 로그 + 결론 카드)에 보낸다. 재접속하면 저장된 이벤트와 진행 중인 텍스트를 다시 보내 화면을 복원한다.
+- **에이전트 확장 구조**
+  참가자를 `agents.json`과 어댑터로 등록하고, 같은 AI의 중복 참가와 2~4명 참가를 지원한다. Gemini 같은 다른 CLI 에이전트를 붙이려면 어댑터 파일 하나만 추가하면 된다.
+
+### 보안
+
+- **토론 모드 권한 제한 (실측 기반)**
+  Claude는 `Read`를 허용 목록에 넣으면 작업 폴더 밖 파일(`~/.zshrc`)까지 읽혀서, `WebSearch`/`WebFetch`만 허용하도록 했다. 이렇게 하면 폴더 밖 읽기는 기본 권한 규칙으로 거부된다. Codex는 `read-only` 샌드박스에서도 폴더 밖 파일을 읽을 수 있어서 프롬프트 금지와 README 명시로 대응했다.
+
+### 성능/용량
+
+- **Claude headless 실행 시 사용자 설정 격리**
+  기본 실행에서는 사용자 훅(tmux 상태 등)과 플러그인, MCP가 매 턴 로딩되어 첫 턴 캐시 생성 토큰이 약 32K였다. `--setting-sources project --strict-mcp-config`를 붙여 약 7K로 줄였다(비용 약 1/4). `--bare`는 OAuth를 지원하지 않아 쓸 수 없다.
+
+### 관련 커밋
+- `[chore] 프로젝트 골격 및 공용 타입 추가`
+- `[feat] JSONL 프로세스 러너 및 CLI 출력 fixture 추가`
+- `[feat] Claude CLI 어댑터 추가`
+- `[feat] Codex CLI 어댑터 추가`
+- `[feat] 에이전트 레지스트리, 참가 슬롯, 프롬프트 빌더 추가`
+- `[feat] 라운드 토론 오케스트레이터 추가`
+- `[feat] 세션 파일 저장소 추가`
+- `[feat] 세션 매니저 및 HTTP/SSE API 추가`
+- `[feat] 웹 세션 상태 reducer 및 SSE 훅 추가`
+- `[feat] 하이브리드 레이아웃 웹 UI 추가`
+- `[docs] README 및 CHANGELOG 작성`
