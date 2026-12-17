@@ -14,6 +14,7 @@
 npm install
 npm run dev              # 서버(4317) + Vite(5173) → http://localhost:5173
 COMM_FAKE=1 npm run dev  # 데모 모드: 실제 CLI 대신 가짜 발언 (사용량 0)
+COMM_FAKE=1 PORT=4318 npm run dev  # 실제 서버를 띄워 둔 채 데모 (Vite 프록시도 같은 PORT를 따른다, 기록은 data/demo-sessions)
 npm run build && npm start   # 빌드본을 서버 하나로 → http://127.0.0.1:4317
 ```
 
