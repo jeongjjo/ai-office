@@ -13,3 +13,5 @@
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
 - 재접속 합성 델타는 `seq = lastSeq + 0.5`(소수) + `replace: true`. 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적하면 텍스트가 중복된다.
 - CLI는 `detached`로 띄우고 `process.kill(-pid)`로 그룹째 죽인다. 직계 자식만 죽이면 손자 프로세스가 stdout을 물고 있어 스트림이 안 끝난다.
+- Vite 프록시 키는 `"/api/"`(슬래시 포함). `"/api"`면 `web/api.ts` 모듈 요청까지 서버로 가서 흰 화면이 된다.
+- UI 확인은 API curl로 끝내지 말고 헤드리스 Edge로 렌더링까지 본다: `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --headless=new --dump-dom` / `--screenshot` (Chrome 없음).
