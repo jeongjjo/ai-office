@@ -1,0 +1,63 @@
+import type { AgentAdapter, AgentEvent, AgentRunInput } from "../types.ts";
+import { runCli } from "./runCli.ts";
+
+const ITEM_LABELS: Record<string, string> = {
+  web_search: "웹 검색",
+  command_execution: "명령 실행",
+  file_change: "파일 수정",
+  mcp_tool_call: "도구 호출",
+};
+
+export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
+  // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
+  const common = ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+  if (model) common.push("-m", model);
+  // Codex에는 시스템 프롬프트 플래그가 없어 매 턴 프롬프트 앞에 붙인다
+  const prompt = `${input.systemPrompt}\n\n---\n\n${input.prompt}`;
+  return input.resumeId
+    ? ["exec", "resume", ...common, input.resumeId, prompt]
+    : ["exec", ...common, prompt];
+}
+
+/** Codex는 델타가 없고 한 턴에 agent_message가 여러 개 올 수 있어 상태가 필요하다. final = 마지막 agent_message. */
+export function createCodexMapper(resumeId?: string): (line: unknown) => AgentEvent[] {
+  let threadId = resumeId;
+  let lastMessage = "";
+  let messageCount = 0;
+  return (line) => {
+    if (!line || typeof line !== "object") return [];
+    const o = line as any;
+    switch (o.type) {
+      case "thread.started":
+        threadId = o.thread_id ?? threadId;
+        return [];
+      case "turn.started":
+        return [{ type: "status", state: "thinking" }];
+      case "item.started": {
+        const label = ITEM_LABELS[o.item?.type];
+        return label ? [{ type: "status", state: "tool", detail: label }] : [];
+      }
+      case "item.completed": {
+        if (o.item?.type === "reasoning") return [{ type: "status", state: "thinking" }];
+        if (o.item?.type !== "agent_message" || !o.item.text) return [];
+        lastMessage = o.item.text;
+        return [{ type: "text_delta", text: (messageCount++ > 0 ? "\n\n" : "") + o.item.text }];
+      }
+      case "turn.completed":
+        return [{ type: "final", text: lastMessage, resumeId: threadId }];
+      case "turn.failed":
+        return [{ type: "error", message: String(o.error?.message ?? "turn.failed") }];
+      case "error":
+        return [{ type: "error", message: String(o.message ?? "error") }];
+      default:
+        return [];
+    }
+  };
+}
+
+export class CodexCliAgent implements AgentAdapter {
+  constructor(public id: string, private model?: string) {}
+  run(input: AgentRunInput): AsyncIterable<AgentEvent> {
+    return runCli("codex", buildCodexArgs(input, this.model), input, createCodexMapper(input.resumeId));
+  }
+}

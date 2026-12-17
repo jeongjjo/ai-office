@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { buildCodexArgs, createCodexMapper } from "../../server/agents/codexCli.ts";
+import { loadFixture } from "../helpers/fixtures.ts";
+import type { AgentEvent } from "../../server/types.ts";
+
+const base = { prompt: "주제", systemPrompt: "SYS", mode: "discuss" as const, cwd: "/tmp/ws" };
+const replay = (name: string): AgentEvent[] => {
+  const map = createCodexMapper();
+  return loadFixture(name).flatMap((l) => map(l));
+};
+
+describe("buildCodexArgs", () => {
+  it("시스템 프롬프트를 앞에 붙인 프롬프트를 마지막 단일 인자로 보존한다", () => {
+    const prompt = "따옴표\" '와'\n개행 $(rm -rf /) " + "가".repeat(5000);
+    const args = buildCodexArgs({ ...base, prompt });
+    expect(args.at(-1)).toBe("SYS\n\n---\n\n" + prompt);
+  });
+
+  it("exec --json, 웹 검색, read-only 샌드박스, git 체크 생략", () => {
+    const args = buildCodexArgs(base);
+    expect(args[0]).toBe("exec");
+    expect(args).toContain("--json");
+    expect(args.join(" ")).toContain('-c web_search="live"');
+    expect(args.join(" ")).toContain('-c sandbox_mode="read-only"');
+    expect(args).toContain("--skip-git-repo-check");
+  });
+
+  it("resumeId가 있으면 exec resume <id> <prompt> 형태", () => {
+    const args = buildCodexArgs({ ...base, resumeId: "tid" });
+    expect(args.slice(0, 2)).toEqual(["exec", "resume"]);
+    expect(args.at(-2)).toBe("tid");
+  });
+
+  it("model이 있으면 -m을 붙인다", () => {
+    const args = buildCodexArgs(base, "gpt-x");
+    expect(args.slice(args.indexOf("-m"), args.indexOf("-m") + 2)).toEqual(["-m", "gpt-x"]);
+  });
+});
+
+describe("createCodexMapper", () => {
+  it("codex-first: 텍스트 델타 후 비어있지 않은 final + thread_id", () => {
+    const tid = loadFixture("codex-first")[0].thread_id;
+    const evs = replay("codex-first");
+    expect(evs[0]).toEqual({ type: "status", state: "thinking" });
+    expect(evs.some((e) => e.type === "text_delta")).toBe(true);
+    const last = evs.at(-1)!;
+    expect(last.type === "final" && last.text.trim().length > 0).toBe(true);
+    expect(last.type === "final" && last.resumeId).toBe(tid);
+  });
+
+  it("codex-websearch: 웹 검색 상태를 내고, final은 마지막 agent_message", () => {
+    const lines = loadFixture("codex-websearch");
+    const msgs = lines.filter((o) => o.item?.type === "agent_message").map((o) => o.item.text);
+    const evs = replay("codex-websearch");
+    expect(evs.some((e) => e.type === "status" && e.state === "tool" && e.detail === "웹 검색")).toBe(true);
+    const last = evs.at(-1)!;
+    expect(last.type === "final" && last.text).toBe(msgs.at(-1));
+  });
+
+  it("turn.failed / error는 error로 매핑한다", () => {
+    expect(createCodexMapper()({ type: "turn.failed", error: { message: "limit" } })).toEqual([{ type: "error", message: "limit" }]);
+    expect(createCodexMapper()({ type: "error", message: "bad" })).toEqual([{ type: "error", message: "bad" }]);
+  });
+
+  it("agent_message 없이 turn.completed면 빈 final (오케스트레이터가 빈 응답 처리)", () => {
+    const m = createCodexMapper();
+    m({ type: "thread.started", thread_id: "t" });
+    expect(m({ type: "turn.completed" })).toEqual([{ type: "final", text: "", resumeId: "t" }]);
+  });
+});
