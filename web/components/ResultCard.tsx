@@ -1,4 +1,4 @@
-import Markdown from "react-markdown";
+import { SafeMarkdown } from "./SafeMarkdown.tsx";
 import type { SessionView } from "../sessionView.ts";
 import { STATUS_LABELS } from "../labels.ts";
 
@@ -28,7 +28,7 @@ export function ResultCard({ view }: { view: SessionView }) {
         <button onClick={() => navigator.clipboard.writeText(result)}>복사</button>
         <button onClick={download}>.md 다운로드</button>
       </div>
-      <Markdown>{result}</Markdown>
+      <SafeMarkdown>{result}</SafeMarkdown>
     </div>
     </>
   );

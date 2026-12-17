@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import Markdown from "react-markdown";
+import { SafeMarkdown } from "./SafeMarkdown.tsx";
 import type { AgentInfo } from "../api.ts";
 import type { SessionView } from "../sessionView.ts";
 import { ROLE_LABELS } from "../labels.ts";
@@ -51,7 +51,14 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
                 <b>{p?.label}</b>
                 <span>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? `결론 정리 (${m.ordinal ?? 1}차)` : `R${m.round}`}</span>
               </div>
-              {m.text ? <Markdown>{m.text}</Markdown> : <p className="typing">생각 중…</p>}
+              {m.text ? (
+                <SafeMarkdown>{m.text}</SafeMarkdown>
+              ) : m.done ? (
+                // 끝난 세션의 빈 발언 = 도중에 중지·실패해 저장되지 않은 발언 (델타는 저장하지 않는다)
+                <p className="interrupted">(중단된 발언 — 저장된 내용 없음)</p>
+              ) : (
+                <p className="typing">생각 중…</p>
+              )}
             </div>
           </div>
         );

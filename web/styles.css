@@ -61,3 +61,5 @@ textarea, select, input { font: inherit; padding: 6px 8px; border: 1px solid #cc
 .followup-divider { margin: 16px 0; padding: 8px 12px; border-top: 2px dashed #3b5bdb; color: #3b5bdb; }
 .followup-divider span { font-weight: 600; font-size: 0.9em; }
 .followup-divider p { margin: 4px 0 0; color: #222; white-space: pre-wrap; }
+.interrupted { color: #999; font-style: italic; margin: 0; }
+.img-blocked { color: #888; font-size: 0.9em; }
