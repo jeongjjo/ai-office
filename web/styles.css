@@ -1,0 +1,57 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, "Apple SD Gothic Neo", sans-serif; background: #f5f5f7; color: #1d1d1f; }
+.app { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+aside { background: #1f2133; color: #e8e8ee; padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+aside h1 { font-size: 18px; margin: 0; }
+main { display: flex; flex-direction: column; min-height: 0; }
+button { cursor: pointer; border: 1px solid #ccc; background: #fff; border-radius: 6px; padding: 4px 10px; }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: #d97757; border-color: #d97757; color: #fff; padding: 8px 14px; font-weight: 600; }
+.session-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.session-list li { padding: 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+.session-list li:hover, .session-list li.selected { background: #2e3150; }
+.session-topic { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.badge { font-size: 11px; padding: 2px 6px; border-radius: 10px; background: #555; }
+.badge-running { background: #2f8f4e; } .badge-done { background: #3b5bdb; } .badge-failed { background: #c92a2a; }
+.empty { color: #999; font-size: 13px; padding: 16px; }
+
+.new-session { max-width: 720px; margin: 32px auto; padding: 24px; background: #fff; border-radius: 12px; display: flex; flex-direction: column; gap: 16px; width: 100%; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > span { font-weight: 600; font-size: 13px; }
+.field.inline { flex-direction: row; align-items: center; gap: 10px; }
+textarea, select, input { font: inherit; padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; }
+.slot-row { display: flex; gap: 6px; }
+.slot-row select:first-child { flex: 1; }
+.add { align-self: flex-start; }
+.form-error { color: #c92a2a; margin: 0; }
+
+.status-bar { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: #2b2d42; color: #eee; flex-wrap: wrap; }
+.slot { display: flex; align-items: center; gap: 8px; opacity: .55; transition: opacity .2s; }
+.slot-thinking, .slot-tool, .slot-writing, .slot-error { opacity: 1; }
+.avatar { font-size: 26px; width: 44px; height: 44px; display: grid; place-items: center; border: 2px solid; border-radius: 50%; background: #3a3d5c; }
+.slot-thinking .avatar, .slot-tool .avatar, .slot-writing .avatar { animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { transform: scale(1.08); } }
+.slot-text { display: flex; flex-direction: column; font-size: 12px; }
+.slot-text small { color: #aaa; }
+.slot-state { color: #9be59b; }
+.slot-error .slot-state { color: #ff8787; }
+.round { margin-left: auto; display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 120px; }
+.progress { height: 4px; background: #444; border-radius: 2px; }
+.progress div { height: 100%; background: #d97757; border-radius: 2px; transition: width .3s; }
+.stop { background: #c92a2a; color: #fff; border: none; }
+
+.chat-log { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.topic { font-weight: 600; padding: 8px 12px; background: #fff; border-radius: 8px; }
+.msg { display: flex; gap: 10px; }
+.msg-avatar { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0; }
+.msg-body { background: #fff; border-radius: 10px; padding: 8px 14px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.msg-live .msg-body { box-shadow: 0 0 0 2px #d9775766; }
+.msg-summary .msg-body { background: #fff8e6; }
+.msg-head { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+.msg-head span { color: #888; font-size: 12px; }
+.typing { color: #999; font-style: italic; }
+.result-card { margin: 0 20px 16px; padding: 12px 16px; background: #fff; border: 2px solid #3b5bdb; border-radius: 10px; max-height: 40vh; overflow: auto; }
+.result-head { display: flex; gap: 8px; align-items: center; }
+.result-head b { flex: 1; }
+.banner { margin: 0 20px 16px; padding: 10px 14px; border-radius: 8px; background: #ffe3e3; color: #c92a2a; }
+.banner-stopped, .banner-interrupted { background: #eee; color: #555; }

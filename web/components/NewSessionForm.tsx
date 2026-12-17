@@ -1,0 +1,95 @@
+import { useState } from "react";
+import type { Role } from "../../server/types.ts";
+import type { AgentInfo } from "../api.ts";
+import { ROLE_LABELS } from "../labels.ts";
+
+type Slot = { agentId: string; role: Role };
+const MIN = 2;
+const MAX = 4;
+
+export function NewSessionForm(props: {
+  agents: AgentInfo[];
+  disabled: boolean;
+  onSubmit: (input: { topic: string; participants: Slot[]; rounds: number }) => Promise<void>;
+}) {
+  const { agents } = props;
+  const first = agents.find((a) => a.available)?.id ?? agents[0]?.id ?? "";
+  const second = agents.filter((a) => a.available)[1]?.id ?? first;
+  const [topic, setTopic] = useState("");
+  const [rounds, setRounds] = useState(3);
+  const [slots, setSlots] = useState<Slot[]>([
+    { agentId: first, role: "proposer" },
+    { agentId: second, role: "critic" },
+  ]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const update = (i: number, patch: Partial<Slot>) => setSlots((s) => s.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const move = (i: number, d: -1 | 1) =>
+    setSlots((s) => {
+      const n = s.slice();
+      [n[i], n[i + d]] = [n[i + d], n[i]];
+      return n;
+    });
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await props.onSubmit({ topic, participants: slots, rounds });
+      setTopic("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="new-session" onSubmit={submit}>
+      <label className="field">
+        <span>주제</span>
+        <textarea value={topic} onChange={(e) => setTopic(e.target.value)} rows={3} placeholder="예: 사내 위키 검색을 어떻게 개선할까?" />
+      </label>
+      <div className="field">
+        <span>참가자 (발언 순서)</span>
+        {slots.map((s, i) => (
+          <div className="slot-row" key={i}>
+            <select value={s.agentId} onChange={(e) => update(i, { agentId: e.target.value })}>
+              {agents.map((a) => (
+                <option key={a.id} value={a.id} disabled={!a.available}>
+                  {a.avatar} {a.displayName}
+                  {a.available ? "" : " (사용 불가)"}
+                </option>
+              ))}
+            </select>
+            <select value={s.role} onChange={(e) => update(i, { role: e.target.value as Role })}>
+              {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABELS[r]}
+                </option>
+              ))}
+              <option disabled>구현자 (준비 중)</option>
+              <option disabled>리뷰어 (준비 중)</option>
+            </select>
+            <button type="button" onClick={() => move(i, -1)} disabled={i === 0} title="위로">↑</button>
+            <button type="button" onClick={() => move(i, 1)} disabled={i === slots.length - 1} title="아래로">↓</button>
+            <button type="button" onClick={() => setSlots((x) => x.filter((_, j) => j !== i))} disabled={slots.length <= MIN} title="삭제">✕</button>
+          </div>
+        ))}
+        <button type="button" className="add" onClick={() => setSlots((x) => [...x, { agentId: first, role: "free" }])} disabled={slots.length >= MAX}>
+          + 참가자 추가
+        </button>
+      </div>
+      <label className="field inline">
+        <span>라운드</span>
+        <input type="number" min={1} max={5} value={rounds} onChange={(e) => setRounds(Number(e.target.value))} />
+      </label>
+      <button type="submit" className="primary" disabled={props.disabled || busy || !topic.trim()}>
+        {props.disabled ? "다른 세션 진행 중" : "토론 시작"}
+      </button>
+      {error && <p className="form-error">{error}</p>}
+    </form>
+  );
+}
