@@ -1,0 +1,73 @@
+export type Role = "proposer" | "critic" | "free";
+export type Mode = "discuss" | "execute";
+
+export interface AgentConfig {
+  id: string;
+  displayName: string;
+  adapter: "claude-cli" | "codex-cli";
+  color: string;
+  avatar: string;
+  model?: string;
+}
+
+export type AgentEvent =
+  | { type: "status"; state: "thinking" | "tool"; detail?: string }
+  | { type: "text_delta"; text: string }
+  | { type: "final"; text: string; resumeId?: string }
+  | { type: "error"; message: string };
+
+export interface AgentRunInput {
+  prompt: string;
+  systemPrompt: string;
+  cwd: string;
+  resumeId?: string;
+  mode: Mode;
+  signal: AbortSignal;
+}
+
+export interface AgentAdapter {
+  id: string;
+  run(input: AgentRunInput): AsyncIterable<AgentEvent>;
+}
+
+export interface Participant {
+  slotId: string;
+  agentId: string;
+  role: Role;
+  label: string;
+}
+
+export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
+
+export type SessionEvent =
+  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number }
+  | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
+  | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
+  | { type: "text_delta"; slotId: string; text: string }
+  | { type: "turn_end"; slotId: string; round: number; text: string }
+  | { type: "summary_start"; slotId: string }
+  | { type: "session_end"; status: SessionStatus; result?: string }
+  | { type: "error"; slotId?: string; message: string };
+
+export type StoredEvent = SessionEvent & { seq: number; ts: string };
+
+export interface SessionMeta {
+  id: string;
+  topic: string;
+  participants: Participant[];
+  rounds: number;
+  status: SessionStatus;
+  createdAt: string;
+  endedAt?: string;
+}
+
+export interface SessionRecord {
+  meta: SessionMeta;
+  events: StoredEvent[];
+}
+
+export interface CreateSessionInput {
+  topic: string;
+  participants: { agentId: string; role: Role }[];
+  rounds: number;
+}
