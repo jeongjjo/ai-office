@@ -1,0 +1,108 @@
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "../types.ts";
+
+const SAFE_ID = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * 세션별 JSON 파일 저장소. 세션 단위로 쓰기를 직렬화하고 임시 파일 → rename으로 원자적으로 쓴다.
+ * text_delta는 저장하지 않고(턴 단위 turn_end.text로 저장) seq만 부여해 돌려준다.
+ */
+export class SessionStore {
+  private cache = new Map<string, SessionRecord>();
+  private seqs = new Map<string, number>();
+  private queues = new Map<string, Promise<void>>();
+
+  constructor(private dir: string) {}
+
+  private path(id: string) {
+    return join(this.dir, `${id}.json`);
+  }
+
+  private enqueue<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.queues.get(id) ?? Promise.resolve();
+    const next = prev.then(fn);
+    this.queues.set(id, next.then(() => undefined, () => undefined));
+    return next;
+  }
+
+  private async write(rec: SessionRecord) {
+    await mkdir(this.dir, { recursive: true });
+    const p = this.path(rec.meta.id);
+    const tmp = `${p}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(rec));
+    await rename(tmp, p);
+  }
+
+  private async load(id: string): Promise<SessionRecord | null> {
+    if (!SAFE_ID.test(id)) return null;
+    const cached = this.cache.get(id);
+    if (cached) return cached;
+    try {
+      const rec = JSON.parse(await readFile(this.path(id), "utf8")) as SessionRecord;
+      this.cache.set(id, rec);
+      this.seqs.set(id, rec.events.at(-1)?.seq ?? 0);
+      return rec;
+    } catch {
+      return null;
+    }
+  }
+
+  async create(meta: SessionMeta): Promise<void> {
+    if (!SAFE_ID.test(meta.id)) throw new Error(`잘못된 세션 id: ${meta.id}`);
+    const rec: SessionRecord = { meta, events: [] };
+    this.cache.set(meta.id, rec);
+    this.seqs.set(meta.id, 0);
+    await this.enqueue(meta.id, () => this.write(rec));
+  }
+
+  async append(id: string, e: SessionEvent): Promise<StoredEvent> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
+    const seq = (this.seqs.get(id) ?? 0) + 1;
+    this.seqs.set(id, seq);
+    const stored: StoredEvent = { ...e, seq, ts: new Date().toISOString() };
+    if (e.type === "text_delta") return stored;
+    rec.events.push(stored);
+    await this.enqueue(id, () => this.write(rec));
+    return stored;
+  }
+
+  async finish(id: string, status: SessionStatus, result?: string): Promise<void> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
+    rec.meta.status = status;
+    rec.meta.endedAt = new Date().toISOString();
+    await this.enqueue(id, async () => {
+      if (result !== undefined) await writeFile(join(this.dir, `${id}.result.md`), result);
+      await this.write(rec);
+    });
+  }
+
+  async get(id: string): Promise<SessionRecord | null> {
+    return this.load(id);
+  }
+
+  async list(): Promise<SessionMeta[]> {
+    let files: string[];
+    try {
+      files = await readdir(this.dir);
+    } catch {
+      return [];
+    }
+    const recs = await Promise.all(
+      files.filter((f) => f.endsWith(".json")).map((f) => this.load(f.slice(0, -".json".length))),
+    );
+    return recs
+      .filter((r): r is SessionRecord => r !== null)
+      .map((r) => r.meta)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async markInterrupted(): Promise<number> {
+    const metas = await this.list();
+    const running = metas.filter((m) => m.status === "running");
+    await Promise.all(running.map((m) => this.finish(m.id, "interrupted")));
+    return running.length;
+  }
+}
