@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { buildApp } from "./http.ts";
+import { storagePaths } from "./paths.ts";
 import { SessionManager } from "./sessionManager.ts";
 import { SessionStore } from "./store/sessionStore.ts";
 import { checkAvailability, createAdapter, loadAgentConfigs } from "./agents/registry.ts";
@@ -34,14 +35,15 @@ const availability = FAKE
   : await checkAvailability(agentConfigs);
 const adapters = Object.fromEntries(agentConfigs.map((c) => [c.id, FAKE ? demoAdapter(c) : createAdapter(c)]));
 
-const store = new SessionStore(join(ROOT, "data", "sessions"));
+const paths = storagePaths(ROOT, FAKE);
+const store = new SessionStore(paths.sessionsDir);
 const interrupted = await store.markInterrupted();
-const manager = new SessionManager({ store, adapters, agentConfigs, workspaceRoot: join(ROOT, "workspaces") });
+const manager = new SessionManager({ store, adapters, agentConfigs, workspaceRoot: paths.workspaceRoot });
 const webDist = join(ROOT, "dist", "web");
 const app = buildApp({ manager, store, agentConfigs, availability, webDist: existsSync(webDist) ? webDist : undefined });
 
 await app.listen({ port: PORT, host: "127.0.0.1" });
-console.log(`comm 서버: http://127.0.0.1:${PORT}${FAKE ? " (데모 모드)" : ""}`);
+console.log(`comm 서버: http://127.0.0.1:${PORT}${FAKE ? ` (데모 모드, 기록: ${paths.sessionsDir})` : ""}`);
 console.log(`에이전트: ${agentConfigs.map((c) => `${c.id}=${availability[c.id] ? "OK" : "사용 불가"}`).join(", ")}`);
 if (interrupted) console.log(`중단된 세션 ${interrupted}개를 interrupted로 정리`);
 
