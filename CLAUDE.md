@@ -12,6 +12,7 @@
 - 프롬프트는 stdin으로 넘긴다(argv 한도 E2BIG 회피). Claude는 `-p`만 주고 stdin, Codex는 `exec`/`exec resume`의 PROMPT 자리에 `-`. 시스템 프롬프트는 인자 유지.
 - 종료 이벤트(`session_end`)는 runSession이 emit해도 SessionManager가 버리고 `store.finish`가 저장·전파한다(저장 확정 전 완료 표시 방지). 새 종료 경로를 만들면 finish를 거쳐야 한다.
 - `COMM_FAKE=1` 데모 서버는 `data/demo-sessions`·`workspaces/demo`를 쓴다(실제 기록과 분리).
+- AI 출력 마크다운은 반드시 `web/components/SafeMarkdown.tsx`로 렌더링한다(이미지 자동 로드 = 데이터 유출 경로).
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
 - 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).
