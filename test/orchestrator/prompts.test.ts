@@ -106,3 +106,33 @@ describe("후속 질문 프롬프트", () => {
     expect(s).not.toContain("후속 질문");
   });
 });
+
+describe("합의 모드 프롬프트", () => {
+  const args = { participant: A, topic: "주제", newMessages: [] };
+  it("헤더·합의 표시 지시, 상한 전엔 수렴 지시 없음", () => {
+    const s = buildTurnPrompt({ ...args, round: 2, totalRounds: 10, untilConsensus: true });
+    expect(s).toContain("[라운드 2 · 합의할 때까지 (최대 10)]");
+    expect(s).toContain("[합의: 예]");
+    expect(s).toContain("[합의: 아니오 - ");
+    expect(s).not.toContain(CONVERGE_MARKER);
+  });
+  it("상한 라운드에서만 수렴 지시", () => {
+    expect(buildTurnPrompt({ ...args, round: 10, totalRounds: 10, untilConsensus: true })).toContain(CONVERGE_MARKER);
+  });
+  it("비판자에게만 사소한 쟁점이면 예 지시", () => {
+    expect(buildTurnPrompt({ ...args, participant: B, round: 1, totalRounds: 10, untilConsensus: true })).toContain("결론을 바꿀 정도가 아니면");
+    expect(buildTurnPrompt({ ...args, round: 1, totalRounds: 10, untilConsensus: true })).not.toContain("결론을 바꿀 정도가 아니면");
+  });
+  it("숫자 모드엔 합의 지시 없음", () => {
+    expect(buildTurnPrompt({ ...args, round: 1, totalRounds: 3 })).not.toContain("[합의:");
+  });
+  it("후속 질문 헤더", () => {
+    const s = buildTurnPrompt({ ...args, round: 1, totalRounds: 10, untilConsensus: true, followup: { question: "q" } });
+    expect(s).toContain("[후속 질문 · 라운드 1 · 합의할 때까지 (최대 10)]");
+  });
+  it("폴백 프롬프트도 같은 헤더·지시", () => {
+    const s = buildFallbackPrompt({ participant: A, round: 2, totalRounds: 10, topic: "주제", transcript: [], untilConsensus: true });
+    expect(s).toContain("[라운드 2 · 합의할 때까지 (최대 10)]");
+    expect(s).toContain("[합의: 예]");
+  });
+});

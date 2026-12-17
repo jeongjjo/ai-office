@@ -1,0 +1,30 @@
+import type { Agreement } from "../types.ts";
+
+/** 합의 모드 라운드 상한 (진짜 무제한은 비용이 끝없이 나가서 두지 않는다) */
+export const MAX_CONSENSUS_ROUNDS = 10;
+
+const MARK = /^\[합의:\s*(예|아니오)\s*(?:[-–—:]\s*(.+?))?\s*\]$/;
+
+/** 마지막 비어있지 않은 줄 위치와 장식(굵게·백틱)을 벗긴 내용 */
+function lastLine(text: string): { index: number; body: string } | undefined {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i].trim();
+    if (t) return { index: i, body: t.replace(/^[*`]+|[*`]+$/g, "").trim() };
+  }
+  return undefined;
+}
+
+/** 발언 마지막 줄의 [합의: 예|아니오 - 쟁점] 표시. 본문 중간의 표시는 무시한다 */
+export function parseAgreement(text: string): Agreement | undefined {
+  const m = lastLine(text)?.body.match(MARK);
+  if (!m) return undefined;
+  return m[1] === "예" ? { agreed: true } : { agreed: false, ...(m[2] ? { issue: m[2] } : {}) };
+}
+
+/** 표시 줄을 떼고 끝 공백을 정리한다 (화면 표시용, 저장 원문은 그대로 둔다) */
+export function stripAgreement(text: string): string {
+  const last = lastLine(text);
+  if (!last || !MARK.test(last.body)) return text;
+  return text.split("\n").slice(0, last.index).join("\n").trimEnd();
+}

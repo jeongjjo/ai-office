@@ -45,10 +45,20 @@ export function buildSystemPrompt(p: Participant, topic: string, all: Participan
   ].join("\n");
 }
 
-function roundInstruction(role: Role, round: number, total: number): string {
-  const base = round === 1 ? ROUND_INSTRUCTIONS[role].first : ROUND_INSTRUCTIONS[role].middle;
+const AGREEMENT_INSTRUCTION =
+  "발언 맨 마지막 줄에 지금 결론을 내도 될 만큼 합의됐으면 [합의: 예], 아니면 [합의: 아니오 - 남은 핵심 쟁점 한 줄]을 써라.";
+const CRITIC_AGREEMENT_INSTRUCTION = "비판자라도 남은 쟁점이 결론을 바꿀 정도가 아니면 [합의: 예]로 답해라.";
+
+function roundInstruction(role: Role, round: number, total: number, untilConsensus = false): string {
+  let base = round === 1 ? ROUND_INSTRUCTIONS[role].first : ROUND_INSTRUCTIONS[role].middle;
+  if (untilConsensus) base += `\n${AGREEMENT_INSTRUCTION}${role === "critic" ? `\n${CRITIC_AGREEMENT_INSTRUCTION}` : ""}`;
   if (round < total) return base;
   return `${base}\n${CONVERGE_MARKER} 이번이 마지막 발언이다. 합의된 점과 남은 이견을 명시해서 정리해.`;
+}
+
+function roundHeader(followup: boolean, round: number, total: number, untilConsensus = false): string {
+  const counter = untilConsensus ? `${round} · 합의할 때까지 (최대 ${total})` : `${round}/${total}`;
+  return followup ? `[후속 질문 · 라운드 ${counter}]` : `[라운드 ${counter}]`;
 }
 
 const divider = (question: string) => `---\n💬 후속 질문: ${question}`;
@@ -67,11 +77,13 @@ function formatMessages(msgs: (Msg & { round?: number })[], earlier: Followup[] 
 
 export function buildTurnPrompt(args: {
   participant: Participant; round: number; totalRounds: number; topic: string; newMessages: (Msg & { round?: number })[];
+  /** 합의 모드: totalRounds는 상한 */
+  untilConsensus?: boolean;
   /** earlier: 내가 발언하지 못한 사이에 시작된 이전 후속 질문(중지 등으로 못 받은 것) */
   followup?: { question: string; previousResult?: string; earlier?: Followup[] };
 }): string {
   const { followup } = args;
-  const parts = [followup ? `[후속 질문 · 라운드 ${args.round}/${args.totalRounds}]` : `[라운드 ${args.round}/${args.totalRounds}]`];
+  const parts = [roundHeader(!!followup, args.round, args.totalRounds, args.untilConsensus)];
   if (followup) {
     parts.push(`사용자가 지금까지의 토론과 결론을 보고 후속 질문을 했다. 이 질문을 중심으로 토론을 이어가.\n후속 질문: ${followup.question}`);
     if (followup.previousResult) parts.push(`직전 결론:\n\n${followup.previousResult}`);
@@ -81,7 +93,7 @@ export function buildTurnPrompt(args: {
     parts.push(`직전 내 발언 이후 진행된 내용(다른 참가자 발언${earlier.length ? "과 그사이 있었던 이전 후속 질문" : ""}):\n\n${formatMessages(args.newMessages, earlier)}`);
   }
   else if (args.round === 1 && !followup) parts.push(`주제: ${args.topic}\n네가 첫 발언자다.`);
-  parts.push(`지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds)}`);
+  parts.push(`지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args.untilConsensus)}`);
   return parts.join("\n\n");
 }
 
@@ -98,15 +110,15 @@ function formatTranscript(t: TranscriptMsg[], followups: Followup[] = []): strin
 
 export function buildFallbackPrompt(args: {
   participant: Participant; round: number; totalRounds: number; topic: string; transcript: TranscriptMsg[];
-  followups?: Followup[]; previousResult?: string;
+  followups?: Followup[]; previousResult?: string; untilConsensus?: boolean;
 }): string {
-  const head = args.followups?.length ? `[후속 질문 · 라운드 ${args.round}/${args.totalRounds}]` : `[라운드 ${args.round}/${args.totalRounds}]`;
+  const head = roundHeader(!!args.followups?.length, args.round, args.totalRounds, args.untilConsensus);
   return [
     `${head} (이전 대화 세션을 이어갈 수 없어 전체 기록을 다시 전달한다)`,
     `주제: ${args.topic}`,
     `지금까지의 전체 토론:\n\n${formatTranscript(args.transcript, args.followups)}`,
     ...(args.previousResult ? [`직전 결론:\n\n${args.previousResult}`] : []),
-    `지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds)}`,
+    `지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args.untilConsensus)}`,
   ].join("\n\n");
 }
 

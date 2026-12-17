@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { MAX_CONSENSUS_ROUNDS, parseAgreement, stripAgreement } from "../../server/orchestrator/consensus.ts";
+
+describe("parseAgreement", () => {
+  it("마지막 줄 [합의: 예] → agreed", () => {
+    expect(parseAgreement("본문\n\n[합의: 예]")).toEqual({ agreed: true });
+  });
+  it("[합의: 아니오 - 쟁점] → issue 포함", () => {
+    expect(parseAgreement("본문\n[합의: 아니오 - 비용 추정 근거]")).toEqual({ agreed: false, issue: "비용 추정 근거" });
+  });
+  it("굵게·백틱·공백 장식을 허용한다", () => {
+    for (const t of ["x\n**[합의: 예]**", "x\n`[합의: 예]`", "x\n[합의:예]  ", "x\n[합의: 예]\n\n"]) {
+      expect(parseAgreement(t)).toEqual({ agreed: true });
+    }
+  });
+  it("표시가 마지막 비어있지 않은 줄이 아니면 무시", () => {
+    expect(parseAgreement("[합의: 예]\n이후 문장")).toBeUndefined();
+  });
+  it("표시 없음 → undefined", () => {
+    expect(parseAgreement("그냥 발언")).toBeUndefined();
+  });
+});
+
+describe("stripAgreement", () => {
+  it("표시 줄을 떼고 끝 공백 정리", () => {
+    expect(stripAgreement("본문\n\n[합의: 예]\n")).toBe("본문");
+  });
+  it("표시 없으면 그대로", () => {
+    expect(stripAgreement("본문\n[합의: 예]는 중간")).toBe("본문\n[합의: 예]는 중간");
+  });
+});
+
+it("상한은 10", () => expect(MAX_CONSENSUS_ROUNDS).toBe(10));

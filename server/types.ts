@@ -40,6 +40,8 @@ export interface Participant {
   label: string;
 }
 
+export type Agreement = { agreed: boolean; issue?: string };
+
 export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
 
 export type SessionEvent =
