@@ -16,6 +16,13 @@ if (mode === "split") {
 } else if (mode === "stderr") {
   process.stderr.write("boom happened");
   process.exit(3);
+} else if (mode === "final-slow-exit") {
+  // final을 출력한 뒤 정리 작업(세션 저장 등)을 하고 종료한다
+  const { writeFileSync } = await import("node:fs");
+  process.stdout.write('{"a":1}\n');
+  await sleep(300);
+  writeFileSync(process.argv[3], "saved");
+  process.exit(0);
 } else if (mode === "linger") {
   // 한 줄 쓰고 출력 없이 계속 살아있는다
   process.stdout.write('{"a":1}\n');

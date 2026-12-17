@@ -17,7 +17,7 @@ export function spawnJsonl(
   cmd: string,
   args: string[],
   opts: { cwd: string; signal: AbortSignal; stdin?: string },
-): { lines: AsyncIterable<unknown>; done: Promise<JsonlRunResult> } {
+): { lines: AsyncIterable<unknown>; done: Promise<JsonlRunResult>; terminate: () => void } {
   const child = spawn(cmd, args, {
     cwd: opts.cwd,
     shell: false,
@@ -99,7 +99,7 @@ export function spawnJsonl(
     }
   }
 
-  return { lines: lines(), done };
+  return { lines: lines(), done, terminate };
 }
 
 function parseLine(line: string): unknown {

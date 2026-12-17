@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runCli } from "../../server/agents/runCli.ts";
 
 const helper = fileURLToPath(new URL("../helpers/echo-jsonl.mjs", import.meta.url));
@@ -26,5 +29,26 @@ describe("runCli", () => {
     const map = (l: any) => [{ type: "final" as const, text: String(l.stdin?.length ?? -1) }];
     for await (const e of runCli(process.execPath, [helper, "stdin"], { cwd: process.cwd(), signal: new AbortController().signal, stdin: big }, map)) evs.push(e);
     expect(evs).toEqual([{ type: "final", text: String(big.length) }]);
+  });
+
+  const finalOnA = (l: any) => (l.a ? [{ type: "final" as const, text: "끝" }] : []);
+
+  it("final 후 CLI가 정리 작업을 마치고 스스로 종료할 때까지 기다린다 (SIGTERM으로 끊지 않음)", async () => {
+    const marker = join(mkdtempSync(join(tmpdir(), "runcli-")), "saved");
+    const evs = [];
+    for await (const e of runCli(process.execPath, [helper, "final-slow-exit", marker], { cwd: process.cwd(), signal: new AbortController().signal }, finalOnA)) {
+      evs.push(e);
+      if (e.type === "final") break; // 오케스트레이터처럼 final을 받으면 바로 멈춘다
+    }
+    expect(evs).toEqual([{ type: "final", text: "끝" }]);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it("final 후 종료하지 않는 CLI는 유예 시간 뒤 강제 종료하고 final을 돌려준다", async () => {
+    const started = Date.now();
+    const evs = [];
+    for await (const e of runCli(process.execPath, [helper, "linger"], { cwd: process.cwd(), signal: new AbortController().signal, exitGraceMs: 200 }, finalOnA)) evs.push(e);
+    expect(evs).toEqual([{ type: "final", text: "끝" }]);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 });
