@@ -33,6 +33,20 @@ describe("buildCodexArgs", () => {
     expect(args.slice(-2)).toEqual(["tid", "-"]);
   });
 
+  it("참고 폴더가 없으면 셸 도구를 끈다 (신규·resume 모두)", () => {
+    for (const args of [buildCodexArgs(base), buildCodexArgs({ ...base, resumeId: "tid" })]) {
+      expect(args.join(" ")).toContain("--disable shell_tool");
+      expect(args.join(" ")).toContain("--disable unified_exec");
+      expect(args.at(-1)).toBe("-");
+    }
+  });
+
+  it("참고 폴더가 있으면 셸을 켜 둔다 (Codex는 셸로만 파일을 읽는다, 쓰기는 read-only 샌드박스가 막음)", () => {
+    const args = buildCodexArgs({ ...base, referenceDir: "/repo" });
+    expect(args).not.toContain("--disable");
+    expect(args.join(" ")).toContain('-c sandbox_mode="read-only"');
+  });
+
   it("model이 있으면 -m을 붙인다", () => {
     const args = buildCodexArgs(base, "gpt-x");
     expect(args.slice(args.indexOf("-m"), args.indexOf("-m") + 2)).toEqual(["-m", "gpt-x"]);

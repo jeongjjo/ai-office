@@ -11,6 +11,9 @@ const ITEM_LABELS: Record<string, string> = {
 export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
   const common = ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+  // read-only 샌드박스는 쓰기만 막고 셸 명령 실행은 허용한다. 참고 폴더가 없으면 읽을 것도 없으니 셸 도구를 끈다.
+  // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
+  if (!input.referenceDir) common.push("--disable", "shell_tool", "--disable", "unified_exec");
   if (model) common.push("-m", model);
   // 프롬프트는 "-"로 stdin에서 읽게 한다: 누적 기록이 길어지면 argv 한도(E2BIG)를 넘는다
   return input.resumeId
