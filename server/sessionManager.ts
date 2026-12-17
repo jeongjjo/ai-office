@@ -30,7 +30,8 @@ interface Running {
   partial: { slotId: string; text: string } | null; // 진행 중 턴의 누적 텍스트 (재접속 복원용)
   done: Promise<void>; // 점유 시점부터 최종 저장(또는 준비 실패)까지 — shutdown이 이것을 기다린다
   settle: () => void;
-  interrupted: boolean; // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
+  interrupted: boolean;
+  storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
 export class SessionManager {
@@ -61,7 +62,7 @@ export class SessionManager {
     const done = new Promise<void>((r) => (settle = r));
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
-      lastSeq: 0, partial: null, done, settle, interrupted: false,
+      lastSeq: 0, partial: null, done, settle, interrupted: false, storageFailed: false,
     };
     this.running = run;
     return run;
@@ -121,10 +122,20 @@ export class SessionManager {
     const emit = (e: SessionEvent) => {
       // 종료 이벤트는 결과 저장이 확정된 뒤 finish가 기록·전파한다 (저장 실패인데 화면엔 완료로 보이는 것 방지)
       if (e.type === "session_end") return;
-      run.pipe = run.pipe.then(() => this.record(run, e)).catch((err) => console.error("[session] 이벤트 저장 실패", err));
+      run.pipe = run.pipe.then(() => this.record(run, e)).catch((err) => {
+        console.error("[session] 이벤트 저장 실패 — 세션을 중단하고 실패로 종료", err);
+        // 빠진 이벤트가 있으면 화면·기록이 어긋나고 후속 질문의 맥락 복원도 틀어진다 → 더 진행하지 않는다
+        run.storageFailed = true;
+        run.controller.abort();
+      });
     };
     const end = async (status: SessionStatus, result?: string) => {
-      run.pipe = run.pipe.then(() => this.end(run, status, result));
+      // 저장 실패 여부는 체인 안에서 판정한다: 앞선 이벤트 저장이 아직 끝나지 않았을 수 있다
+      run.pipe = run.pipe.then(async () => {
+        if (!run.storageFailed) return this.end(run, status, result);
+        await this.note(run, "이벤트 저장 실패: 세션을 실패로 종료합니다");
+        await this.end(run, "failed");
+      });
       await run.pipe;
     };
     const onResume = (slotId: string, resumeId: string) => {
@@ -163,19 +174,24 @@ export class SessionManager {
     } catch (err) {
       console.error("[session] 종료 저장 실패", err);
     }
-    const error: SessionEvent = { type: "error", message: "결과 저장 실패: 세션을 실패로 종료합니다" };
-    try {
-      await this.record(run, error);
-    } catch (err) {
-      console.error("[session] 오류 이벤트 저장 실패", err);
-      this.broadcast(run, { ...error, seq: run.lastSeq + 1, ts: new Date().toISOString() });
-    }
+    await this.note(run, "결과 저장 실패: 세션을 실패로 종료합니다");
     try {
       this.broadcast(run, await this.deps.store.finish(run.id, "failed"));
     } catch (err) {
       console.error("[session] 실패 종료도 저장하지 못함 — 메모리에서만 failed 처리", err);
       const end = this.deps.store.endInMemory(run.id, "failed");
       this.broadcast(run, end ?? { type: "session_end", status: "failed", seq: run.lastSeq + 1, ts: new Date().toISOString() });
+    }
+  }
+
+  /** 오류를 기록·전파한다. 저장도 실패하면 현재 구독자에게라도 알린다 */
+  private async note(run: Running, message: string) {
+    const error: SessionEvent = { type: "error", message };
+    try {
+      await this.record(run, error);
+    } catch (err) {
+      console.error("[session] 오류 이벤트 저장 실패", err);
+      this.broadcast(run, { ...error, seq: run.lastSeq + 1, ts: new Date().toISOString() });
     }
   }
 

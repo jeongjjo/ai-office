@@ -307,3 +307,26 @@ describe("SessionManager 경계", () => {
     expect(manager.runningId()).toBeNull();
   });
 });
+
+describe("필수 이벤트 저장 실패", () => {
+  it("turn_end 저장이 실패하면 세션을 done이 아니라 failed로 끝내고 오류를 남긴다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const append = store.append.bind(store);
+    let failed = false;
+    store.append = async (id, e) => {
+      if (e.type === "turn_end" && !failed) {
+        failed = true;
+        throw new Error("일시적 쓰기 실패");
+      }
+      return append(id, e);
+    };
+    const got: StoredEvent[] = [];
+    const { id } = await manager.start(input());
+    await manager.subscribe(id, (e) => got.push(e));
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    expect(rec.events.some((e) => e.type === "error" && e.message.includes("저장 실패"))).toBe(true);
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+  });
+});
