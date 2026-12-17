@@ -63,8 +63,12 @@ export class SessionStore {
     this.seqs.set(id, seq);
     const stored: StoredEvent = { ...e, seq, ts: new Date().toISOString() };
     if (e.type === "text_delta") return stored;
-    rec.events.push(stored);
-    await this.enqueue(id, () => this.write(rec));
+    // 복제본을 먼저 저장하고 성공한 뒤에만 캐시에 넣는다: 실패한 이벤트가 캐시에 남으면 실시간 화면엔 없는데
+    // 다음 저장 때 디스크에 섞여 들어가 재접속 화면에만 나타난다
+    await this.enqueue(id, async () => {
+      await this.write({ meta: rec.meta, events: [...rec.events, stored] });
+      rec.events.push(stored);
+    });
     return stored;
   }
 

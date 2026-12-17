@@ -226,3 +226,20 @@ describe("reconcileResults (결론 파일 교체 직후 강제 종료 복구)", 
     expect(readFileSync(join(dir, "a.result.md"), "utf8")).toBe("결론1");
   });
 });
+
+describe("append 저장 실패", () => {
+  it("쓰기 실패한 이벤트는 캐시에 남지 않아 다음 저장에 섞여 들어가지 않는다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    chmodSync(dir, 0o500);
+    try {
+      await expect(store.append("a", { type: "turn_end", slotId: "s1", round: 1, text: "실패" })).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    await store.append("a", { type: "turn_end", slotId: "s1", round: 1, text: "성공" });
+    const texts = (r: any) => r.events.map((e: any) => e.text);
+    expect(texts((await store.get("a"))!)).toEqual(["성공"]);
+    expect(texts((await new SessionStore(dir).get("a"))!)).toEqual(["성공"]);
+  });
+});
