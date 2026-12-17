@@ -28,3 +28,27 @@ describe("demoAdapter", () => {
     expect(await finalText(buildSummaryPrompt({ topic: "주제", transcript: t, followups: [{ question: "q", startRound: 2 }], previousResult: "## 결론 요약\n이전" }))).toContain("## 결론 요약");
   });
 });
+
+describe("demoAdapter 합의 모드", () => {
+  const prompt = (round: number, untilConsensus?: boolean) =>
+    buildTurnPrompt({ participant: p, round, totalRounds: 10, topic: "주제", newMessages: [], untilConsensus });
+  async function texts(prompts: string[]) {
+    const a = demoAdapter(cfg, 0);
+    const out: string[] = [];
+    for (const pr of prompts) {
+      for await (const e of a.run({ prompt: pr, systemPrompt: "", cwd: "/tmp", mode: "discuss", signal: new AbortController().signal })) {
+        if (e.type === "final") out.push(e.text);
+      }
+    }
+    return out;
+  }
+  it("첫 발언 아니오, 둘째부터 예", async () => {
+    const [t1, t2] = await texts([prompt(1, true), prompt(2, true)]);
+    expect(t1.trim().endsWith("[합의: 아니오 - 데모 쟁점]")).toBe(true);
+    expect(t2.trim().endsWith("[합의: 예]")).toBe(true);
+  });
+  it("숫자 모드엔 표시 없음", async () => {
+    const [t] = await texts([prompt(1)]);
+    expect(t).not.toContain("[합의:");
+  });
+});

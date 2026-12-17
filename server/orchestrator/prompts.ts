@@ -47,6 +47,8 @@ export function buildSystemPrompt(p: Participant, topic: string, all: Participan
 
 const AGREEMENT_INSTRUCTION =
   "발언 맨 마지막 줄에 지금 결론을 내도 될 만큼 합의됐으면 [합의: 예], 아니면 [합의: 아니오 - 남은 핵심 쟁점 한 줄]을 써라.";
+/** 합의 모드 턴 프롬프트인지 (데모 어댑터가 합의 표시를 붙일지 판별) */
+export const isConsensusPrompt = (prompt: string) => prompt.includes(AGREEMENT_INSTRUCTION);
 const CRITIC_AGREEMENT_INSTRUCTION = "비판자라도 남은 쟁점이 결론을 바꿀 정도가 아니면 [합의: 예]로 답해라.";
 
 function roundInstruction(role: Role, round: number, total: number, untilConsensus = false): string {

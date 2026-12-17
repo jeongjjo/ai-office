@@ -1,20 +1,23 @@
-import type { Participant, SessionStatus, StoredEvent } from "../server/types.ts";
+import type { Agreement, Participant, SessionStatus, StoredEvent } from "../server/types.ts";
 
 export type SlotState = "idle" | "thinking" | "tool" | "writing" | "error";
 export interface ViewMessage {
   slotId: string;
-  round: number | "summary" | "followup"; // followup: 후속 질문 구분선 (slotId "", text = 질문)
+  // followup: 후속 질문 구분선 (slotId "", text = 질문), rounds_end: 결론으로 넘어간 사유 구분선 (text = reason)
+  round: number | "summary" | "followup" | "rounds_end";
   text: string;
   done: boolean;
   ordinal?: number; // summary: 몇 번째 결론, followup: 몇 번째 후속 질문
+  agreement?: Agreement; // 합의 모드 발언의 합의 표시
 }
 export interface SessionView {
   topic: string;
   referenceDir?: string;
   participants: Participant[];
-  rounds: number;
+  rounds: number; // 합의 모드면 상한
+  untilConsensus: boolean;
   currentRound: number;
-  segment?: { index: number; startRound: number; rounds: number }; // 진행 중/마지막 후속 구간
+  segment?: { index: number; startRound: number; rounds: number; untilConsensus?: true }; // 진행 중/마지막 후속 구간
   slotStates: Record<string, { state: SlotState; detail?: string }>;
   messages: ViewMessage[];
   status: SessionStatus | "idle";
@@ -24,7 +27,7 @@ export interface SessionView {
 }
 
 export const initialView: SessionView = {
-  topic: "", participants: [], rounds: 0, currentRound: 0, slotStates: {}, messages: [], status: "idle", lastSeq: 0,
+  topic: "", participants: [], rounds: 0, untilConsensus: false, currentRound: 0, slotStates: {}, messages: [], status: "idle", lastSeq: 0,
 };
 
 const countOf = (v: SessionView, round: ViewMessage["round"]) => v.messages.filter((m) => m.round === round).length;
@@ -45,7 +48,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
   const base = { ...v, lastSeq: e.seq };
   switch (e.type) {
     case "session_start":
-      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, status: "running", slotStates: allIdle(e.participants) };
+      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, untilConsensus: !!e.untilConsensus, status: "running", slotStates: allIdle(e.participants) };
     case "turn_start":
       return {
         ...base,
@@ -71,7 +74,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       return {
         ...base,
         slotStates: { ...v.slotStates, [e.slotId]: { state: "idle" } },
-        messages: patchOpen(v, e.slotId, (m) => ({ ...m, text: e.text, done: true })),
+        messages: patchOpen(v, e.slotId, (m) => ({ ...m, text: e.text, done: true, ...(e.agreement ? { agreement: e.agreement } : {}) })),
       };
     case "session_end": {
       const messages = v.messages.map((m) =>
@@ -90,7 +93,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         ...base,
         status: "running",
         error: undefined,
-        segment: { index, startRound: e.startRound, rounds: e.rounds },
+        segment: { index, startRound: e.startRound, rounds: e.rounds, ...(e.untilConsensus ? { untilConsensus: true as const } : {}) },
         slotStates: allIdle(v.participants),
         messages: [...v.messages, { slotId: "", round: "followup", text: e.question, done: true, ordinal: index }],
       };
@@ -102,6 +105,6 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         slotStates: e.slotId ? { ...v.slotStates, [e.slotId]: { state: "error" } } : v.slotStates,
       };
     case "rounds_end":
-      return base; // Task 4에서 구분선 처리
+      return { ...base, messages: [...v.messages, { slotId: "", round: "rounds_end", text: e.reason, done: true }] };
   }
 }

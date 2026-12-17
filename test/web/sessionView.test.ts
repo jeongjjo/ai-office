@@ -144,3 +144,35 @@ describe("reduceView 후속 구간", () => {
     expect(all.reduce(reduceView, v)).toBe(v);
   });
 });
+
+describe("reduceView 합의 모드", () => {
+  it("session_start untilConsensus → true, 필드 없으면 false", () => {
+    expect(started().untilConsensus).toBe(false);
+    seq = 0;
+    expect(run(ev({ type: "session_start", topic: "t", participants: ps, rounds: 10, untilConsensus: true })).untilConsensus).toBe(true);
+  });
+
+  it("turn_end agreement 보존", () => {
+    const v = [
+      ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }),
+      ev({ type: "turn_end", slotId: "s1", round: 1, text: "x\n[합의: 아니오 - y]", agreement: { agreed: false, issue: "y" } }),
+    ].reduce(reduceView, started());
+    expect(v.messages[0].agreement).toEqual({ agreed: false, issue: "y" });
+  });
+
+  it("rounds_end → 구분 항목, 이후 summary 정상", () => {
+    const v = [
+      ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }),
+      ev({ type: "turn_end", slotId: "s1", round: 1, text: "x" }),
+      ev({ type: "rounds_end", reason: "consensus", round: 1 }),
+      ev({ type: "summary_start", slotId: "s1" }),
+    ].reduce(reduceView, started());
+    expect(v.messages[1]).toEqual({ slotId: "", round: "rounds_end", text: "consensus", done: true });
+    expect(v.messages[2]).toMatchObject({ round: "summary", ordinal: 1 });
+  });
+
+  it("후속 구간 untilConsensus는 segment에", () => {
+    const v = [ev({ type: "followup_start", question: "q", rounds: 10, startRound: 4, untilConsensus: true })].reduce(reduceView, started());
+    expect(v.segment).toMatchObject({ rounds: 10, untilConsensus: true });
+  });
+});
