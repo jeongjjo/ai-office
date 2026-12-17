@@ -9,6 +9,9 @@
 - Claude `--allowedTools`에 `Read`를 넣으면 cwd 밖도 읽힌다. 빼야 cwd 밖 읽기가 거부된다.
 - Claude headless는 `--setting-sources project --strict-mcp-config` 없으면 사용자 훅/플러그인이 매 턴 돌고 비용 4배. `--bare`는 OAuth 미지원이라 못 씀.
 - `codex exec resume`은 `-s`/`-C`를 받지 않는다 → `-c sandbox_mode=...` + 프로세스 cwd로 통일.
+- 프롬프트는 stdin으로 넘긴다(argv 한도 E2BIG 회피). Claude는 `-p`만 주고 stdin, Codex는 `exec`/`exec resume`의 PROMPT 자리에 `-`. 시스템 프롬프트는 인자 유지.
+- 종료 이벤트(`session_end`)는 runSession이 emit해도 SessionManager가 버리고 `store.finish`가 저장·전파한다(저장 확정 전 완료 표시 방지). 새 종료 경로를 만들면 finish를 거쳐야 한다.
+- `COMM_FAKE=1` 데모 서버는 `data/demo-sessions`·`workspaces/demo`를 쓴다(실제 기록과 분리).
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
 - 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).
@@ -16,5 +19,5 @@
 - CLI는 `detached`로 띄우고 `process.kill(-pid)`로 그룹째 죽인다. 직계 자식만 죽이면 손자 프로세스가 stdout을 물고 있어 스트림이 안 끝난다.
 - Vite 프록시 키는 `"/api/"`(슬래시 포함). `"/api"`면 `web/api.ts` 모듈 요청까지 서버로 가서 흰 화면이 된다.
 - 후속 질문으로 한 세션에 `session_end`가 여러 번 기록된다. 클라이언트가 스트림 종료를 판단할 때는 "마지막으로 받은 이벤트가 session_end인지"로 봐야 한다. session_end를 한 번이라도 봤는지로 판단하면, 후속 진행 중 연결이 끊겼을 때 재접속하지 않는다.
-- 실 CLI 서버(4317)가 떠 있을 때 UI 확인은 임시 데이터 폴더 + FakeAgent 서버를 다른 포트로 띄워 한다(같은 `data/`를 쓰면 시작 시 `markInterrupted`가 진행 중 세션을 끊는다). scratchpad 스크립트는 `.mts`로 둬야 top-level await가 된다.
+- 실 CLI 서버(4317)가 떠 있을 때 UI 확인은 `COMM_FAKE=1 PORT=<다른 포트>`(데모 저장소 분리됨) 또는 임시 데이터 폴더 + FakeAgent 서버로 한다. scratchpad 스크립트는 `.mts`로 둬야 top-level await가 된다.
 - UI 확인은 API curl로 끝내지 말고 헤드리스 Edge로 렌더링까지 본다: `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --headless=new --dump-dom` / `--screenshot` (Chrome 없음).
