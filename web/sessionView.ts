@@ -60,7 +60,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       return {
         ...base,
         slotStates: { ...v.slotStates, [e.slotId]: { state: "writing" } },
-        messages: patchOpen(v, e.slotId, (m) => ({ ...m, text: m.text + e.text })),
+        messages: patchOpen(v, e.slotId, (m) => ({ ...m, text: e.replace ? e.text : m.text + e.text })),
       };
     case "turn_end":
       return {

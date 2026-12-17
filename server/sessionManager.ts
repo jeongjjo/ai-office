@@ -22,6 +22,7 @@ interface Running {
   lastSeq: number;
   partial: { slotId: string; text: string } | null; // 진행 중 턴의 누적 텍스트 (재접속 복원용)
   done: Promise<void>;
+  interrupted: boolean; // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
 export class SessionManager {
@@ -53,7 +54,7 @@ export class SessionManager {
     // await 전에 자리를 잡아 동시 요청의 이중 시작을 막는다
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
-      lastSeq: 0, partial: null, done: Promise.resolve(),
+      lastSeq: 0, partial: null, done: Promise.resolve(), interrupted: false,
     };
     this.running = run;
     try {
@@ -75,6 +76,12 @@ export class SessionManager {
       signal: run.controller.signal, emit, turnTimeoutMs: this.deps.turnTimeoutMs,
     })
       .then(async (r) => {
+        if (run.interrupted && r.status === "stopped") {
+          emit({ type: "session_end", status: "interrupted" });
+          await run.pipe;
+          await this.deps.store.finish(id, "interrupted");
+          return;
+        }
         await run.pipe;
         await this.deps.store.finish(id, r.status, r.result);
       })
@@ -110,6 +117,7 @@ export class SessionManager {
   async shutdown(): Promise<void> {
     const run = this.running;
     if (!run) return;
+    run.interrupted = true;
     run.controller.abort();
     await run.done;
   }
@@ -131,7 +139,8 @@ export class SessionManager {
       rec?.events.forEach(onEvent);
       if (run.partial?.text) {
         // 저장되지 않는 델타를 복원: 다음 라이브 이벤트(lastSeq+1)보다 앞서도록 소수 seq를 쓴다
-        onEvent({ type: "text_delta", slotId: run.partial.slotId, text: run.partial.text, seq: run.lastSeq + 0.5, ts: new Date().toISOString() });
+        // replace: 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적이 아니라 교체해야 한다
+        onEvent({ type: "text_delta", slotId: run.partial.slotId, text: run.partial.text, replace: true, seq: run.lastSeq + 0.5, ts: new Date().toISOString() });
       }
       if (this.running === run) run.listeners.add(listener);
       else onEnd?.();

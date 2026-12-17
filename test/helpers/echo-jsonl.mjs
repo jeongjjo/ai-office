@@ -16,6 +16,16 @@ if (mode === "split") {
 } else if (mode === "stderr") {
   process.stderr.write("boom happened");
   process.exit(3);
+} else if (mode === "linger") {
+  // 한 줄 쓰고 출력 없이 계속 살아있는다
+  process.stdout.write('{"a":1}\n');
+  setInterval(() => {}, 1000);
+} else if (mode === "grandchild") {
+  // stdout을 물려받은 손자 프로세스를 남기고(5초 후 자체 종료), 부모는 계속 산다
+  const { spawn } = await import("node:child_process");
+  spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", "inherit", "inherit"] });
+  process.stdout.write('{"a":1}\n');
+  setInterval(() => {}, 1000);
 } else if (mode === "stdin") {
   let s = "";
   process.stdin.on("data", (d) => (s += d));

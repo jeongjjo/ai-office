@@ -43,7 +43,7 @@ export type SessionEvent =
   | { type: "session_start"; topic: string; participants: Participant[]; rounds: number }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
-  | { type: "text_delta"; slotId: string; text: string }
+  | { type: "text_delta"; slotId: string; text: string; replace?: boolean } // replace: 재접속 복원용 전체 텍스트
   | { type: "turn_end"; slotId: string; round: number; text: string }
   | { type: "summary_start"; slotId: string }
   | { type: "session_end"; status: SessionStatus; result?: string }

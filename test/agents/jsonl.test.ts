@@ -39,4 +39,23 @@ describe("spawnJsonl", () => {
     const { lines } = run("stdin", undefined, "안녕 \"따옴표\"\n개행");
     expect(await collect(lines)).toEqual([{ stdin: "안녕 \"따옴표\"\n개행" }]);
   });
+
+  it("소비자가 중간에 멈추면 자식 프로세스를 종료한다", async () => {
+    const { lines, done } = run("linger");
+    for await (const _ of lines) break;
+    const r = await Promise.race([done, new Promise((res) => setTimeout(() => res("hang"), 2000))]);
+    expect(r).not.toBe("hang");
+  });
+
+  it("abort 시 stdout을 물고 있는 손자 프로세스까지 종료해 스트림이 끝난다", async () => {
+    const ac = new AbortController();
+    const { lines } = run("grandchild", ac.signal);
+    setTimeout(() => ac.abort(), 300);
+    const finished = (async () => {
+      for await (const _ of lines);
+      return "ended";
+    })();
+    const r = await Promise.race([finished, new Promise((res) => setTimeout(() => res("hang"), 2500))]);
+    expect(r).toBe("ended");
+  });
 });

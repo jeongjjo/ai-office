@@ -21,6 +21,8 @@ export function spawnJsonl(
   const child = spawn(cmd, args, {
     cwd: opts.cwd,
     shell: false,
+    // 자식을 새 프로세스 그룹으로 띄워, 종료 시 손자 프로세스(셸 명령 등)까지 그룹째 죽인다
+    detached: true,
     stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
 
@@ -29,11 +31,24 @@ export function spawnJsonl(
   let spawnError: Error | null = null;
   let killTimer: NodeJS.Timeout | undefined;
 
+  let exited = false;
+  child.on("exit", () => (exited = true));
+  const killGroup = (sig: NodeJS.Signals) => {
+    try {
+      if (child.pid) process.kill(-child.pid, sig);
+    } catch {
+      child.kill(sig);
+    }
+  };
+  const terminate = () => {
+    if (killTimer) return;
+    killGroup("SIGTERM");
+    killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+    killTimer.unref();
+  };
   const onAbort = () => {
     aborted = true;
-    child.kill("SIGTERM");
-    killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
-    killTimer.unref();
+    terminate();
   };
   if (opts.signal.aborted) onAbort();
   else opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -62,19 +77,26 @@ export function spawnJsonl(
 
   async function* lines(): AsyncIterable<unknown> {
     let buf = "";
+    let drained = false;
     child.stdout!.setEncoding("utf8");
-    for await (const chunk of child.stdout! as AsyncIterable<string>) {
-      buf += chunk;
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        const parsed = parseLine(line);
-        if (parsed !== undefined) yield parsed;
+    try {
+      for await (const chunk of child.stdout! as AsyncIterable<string>) {
+        buf += chunk;
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          const parsed = parseLine(line);
+          if (parsed !== undefined) yield parsed;
+        }
       }
+      const parsed = parseLine(buf.trim());
+      if (parsed !== undefined) yield parsed;
+      drained = true;
+    } finally {
+      // 소비자가 중간에 멈췄는데(final/error 후 return) 프로세스가 남아 있으면 정리한다
+      if (!drained && !exited) terminate();
     }
-    const parsed = parseLine(buf.trim());
-    if (parsed !== undefined) yield parsed;
   }
 
   return { lines: lines(), done };

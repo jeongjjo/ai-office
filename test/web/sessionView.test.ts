@@ -75,4 +75,11 @@ describe("reduceView", () => {
     v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "+라이브" }, 3));
     expect(v.messages[0].text).toBe("복원+라이브");
   });
+
+  it("replace 델타는 누적하지 않고 텍스트를 교체한다 (진행 중 자동 재접속)", () => {
+    let v = reduceView(started(), ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }, 2));
+    v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "abc" }, 3));
+    v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "abc", replace: true }, 3.5));
+    expect(v.messages[0].text).toBe("abc");
+  });
 });

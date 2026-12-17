@@ -37,7 +37,7 @@ describe("SessionManager", () => {
     let ended = false;
     await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
     expect(got.map((e) => e.type)).toEqual(["session_start", "turn_start", "status", "text_delta"]);
-    expect(got.at(-1)).toMatchObject({ type: "text_delta", slotId: expect.any(String), text: "안녕하세요" });
+    expect(got.at(-1)).toMatchObject({ type: "text_delta", slotId: expect.any(String), text: "안녕하세요", replace: true });
     // 결론 정리 턴도 같은 GateAgent(제안자)라 매 폴링마다 풀어준다
     await waitFor(() => (gate.release(), ended));
     const seqs = got.map((e) => e.seq);
@@ -74,5 +74,16 @@ describe("SessionManager", () => {
     expect(second.id).not.toBe(id);
     manager.stop(second.id);
     await waitFor(() => manager.runningId() === null);
+  });
+
+  it("shutdown(서버 종료)은 세션을 interrupted로 기록한다", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) !== "");
+    await manager.shutdown();
+    const rec = await store.get(id);
+    expect(rec!.meta.status).toBe("interrupted");
+    expect(rec!.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
   });
 });
