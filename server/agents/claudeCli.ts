@@ -1,0 +1,54 @@
+import type { AgentAdapter, AgentEvent, AgentRunInput } from "../types.ts";
+import { runCli } from "./runCli.ts";
+
+const TOOL_LABELS: Record<string, string> = { WebSearch: "웹 검색", WebFetch: "웹 페이지 읽기" };
+const HIDDEN_TOOLS = new Set(["ToolSearch"]);
+
+export function buildClaudeArgs(input: Omit<AgentRunInput, "signal" | "cwd">, model?: string): string[] {
+  const args = [
+    "-p", input.prompt,
+    "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+    // 사용자 훅·플러그인·MCP를 불러오지 않는다 (부작용·비용 차단, 실측)
+    "--setting-sources", "project", "--strict-mcp-config",
+    // Read를 허용 목록에 넣지 않아야 cwd 밖 읽기가 기본 권한 규칙으로 거부된다 (실측)
+    "--allowedTools", "WebSearch", "WebFetch",
+    "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit",
+    "--append-system-prompt", input.systemPrompt,
+  ];
+  if (input.resumeId) args.push("--resume", input.resumeId);
+  if (model) args.push("--model", model);
+  return args;
+}
+
+export function mapClaudeLine(line: unknown): AgentEvent[] {
+  if (!line || typeof line !== "object") return [];
+  const o = line as any;
+  if (o.type === "system" && o.subtype === "init") return [{ type: "status", state: "thinking" }];
+  if (o.type === "stream_event") {
+    const ev = o.event ?? {};
+    if (ev.type === "content_block_start") {
+      const block = ev.content_block ?? {};
+      if (block.type === "tool_use") {
+        if (HIDDEN_TOOLS.has(block.name)) return [];
+        return [{ type: "status", state: "tool", detail: TOOL_LABELS[block.name] ?? block.name }];
+      }
+      if (block.type === "thinking") return [{ type: "status", state: "thinking" }];
+    }
+    if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {
+      return [{ type: "text_delta", text: ev.delta.text }];
+    }
+    return [];
+  }
+  if (o.type === "result") {
+    if (o.is_error || o.subtype !== "success") return [{ type: "error", message: String(o.result ?? o.subtype ?? "오류") }];
+    return [{ type: "final", text: String(o.result ?? ""), resumeId: o.session_id }];
+  }
+  return [];
+}
+
+export class ClaudeCliAgent implements AgentAdapter {
+  constructor(public id: string, private model?: string) {}
+  run(input: AgentRunInput): AsyncIterable<AgentEvent> {
+    return runCli("claude", buildClaudeArgs(input, this.model), input, mapClaudeLine);
+  }
+}
