@@ -241,6 +241,11 @@ describe("SessionManager 저장 실패", () => {
     expect(got.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
     expect(got.some((e) => e.type === "error")).toBe(true);
     expect((await store.get(id))!.meta.status).toBe("failed");
+    // 다시 열어도(재구독) 같은 실패 종료가 리플레이돼야 화면이 실행 중으로 남지 않는다
+    const replay: StoredEvent[] = [];
+    await manager.subscribe(id, (e) => replay.push(e));
+    expect(replay.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+    expect(replay.at(-1)!.seq).toBe(got.at(-1)!.seq);
     await manager.continue(id, fq);
     await waitFor(() => (gate.release(), manager.runningId() === null));
     expect((await store.get(id))!.meta.status).toBe("done");

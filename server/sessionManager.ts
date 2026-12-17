@@ -167,8 +167,8 @@ export class SessionManager {
       this.broadcast(run, await this.deps.store.finish(run.id, "failed"));
     } catch (err) {
       console.error("[session] 실패 종료도 저장하지 못함 — 메모리에서만 failed 처리", err);
-      this.deps.store.markEndedInMemory(run.id, "failed");
-      this.broadcast(run, { type: "session_end", status: "failed", seq: run.lastSeq + 1, ts: new Date().toISOString() });
+      const end = this.deps.store.endInMemory(run.id, "failed");
+      this.broadcast(run, end ?? { type: "session_end", status: "failed", seq: run.lastSeq + 1, ts: new Date().toISOString() });
     }
   }
 

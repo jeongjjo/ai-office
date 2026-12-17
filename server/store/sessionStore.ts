@@ -104,10 +104,19 @@ export class SessionStore {
     });
   }
 
-  /** 저장이 계속 실패할 때 메모리(캐시)에서만 종료 상태로 바꾼다. 디스크는 재시작 시 markInterrupted가 정리한다 */
-  markEndedInMemory(id: string, status: SessionStatus): void {
+  /**
+   * 저장이 계속 실패할 때 메모리(캐시)에서만 세션을 끝낸다: 종료 이벤트를 seq와 함께 캐시 기록에 넣어
+   * 재구독 리플레이에도 나오게 한다. 디스크는 재시작 시 markInterrupted가 정리한다.
+   */
+  endInMemory(id: string, status: SessionStatus): StoredEvent | null {
     const rec = this.cache.get(id);
-    if (rec) rec.meta = { ...rec.meta, status, endedAt: new Date().toISOString() };
+    if (!rec) return null;
+    const seq = (this.seqs.get(id) ?? 0) + 1;
+    this.seqs.set(id, seq);
+    const end: StoredEvent = { type: "session_end", status, seq, ts: new Date().toISOString() };
+    rec.events.push(end);
+    rec.meta = { ...rec.meta, status, endedAt: end.ts };
+    return end;
   }
 
   /** 임시 파일 → rename으로 원자적으로 교체한다 */
