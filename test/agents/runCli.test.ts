@@ -19,4 +19,12 @@ describe("runCli", () => {
     for await (const e of runCli(process.execPath, [helper, "split"], { cwd: process.cwd(), signal: new AbortController().signal }, map)) evs.push(e);
     expect(evs).toEqual([{ type: "final", text: "끝" }]);
   });
+
+  it("stdin으로 argv 한도(macOS 1MB)를 넘는 프롬프트도 전달한다", async () => {
+    const big = "가".repeat(1_200_000); // UTF-8 3.6MB
+    const evs = [];
+    const map = (l: any) => [{ type: "final" as const, text: String(l.stdin?.length ?? -1) }];
+    for await (const e of runCli(process.execPath, [helper, "stdin"], { cwd: process.cwd(), signal: new AbortController().signal, stdin: big }, map)) evs.push(e);
+    expect(evs).toEqual([{ type: "final", text: String(big.length) }]);
+  });
 });

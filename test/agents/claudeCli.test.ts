@@ -5,10 +5,12 @@ import { loadFixture, replay } from "../helpers/fixtures.ts";
 const base = { prompt: "주제", systemPrompt: "SYS", mode: "discuss" as const };
 
 describe("buildClaudeArgs", () => {
-  it("특수문자·개행·긴 프롬프트를 단일 인자로 그대로 보존한다", () => {
+  it("프롬프트는 인자에 넣지 않는다 (stdin으로 전달해 argv 길이 한도 회피)", () => {
     const prompt = "따옴표\" '와'\n개행 $(rm -rf /) " + "가".repeat(5000);
     const args = buildClaudeArgs({ ...base, prompt });
-    expect(args.filter((a) => a === prompt)).toHaveLength(1);
+    expect(args).not.toContain(prompt);
+    expect(args.some((a) => a.includes("가가가"))).toBe(false);
+    expect(args[0]).toBe("-p");
   });
 
   it("stream-json·verbose·시스템 프롬프트·격리 플래그를 포함한다", () => {

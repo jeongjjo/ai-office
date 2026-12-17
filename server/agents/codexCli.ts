@@ -12,11 +12,15 @@ export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: str
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
   const common = ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
   if (model) common.push("-m", model);
-  // Codex에는 시스템 프롬프트 플래그가 없어 매 턴 프롬프트 앞에 붙인다
-  const prompt = `${input.systemPrompt}\n\n---\n\n${input.prompt}`;
+  // 프롬프트는 "-"로 stdin에서 읽게 한다: 누적 기록이 길어지면 argv 한도(E2BIG)를 넘는다
   return input.resumeId
-    ? ["exec", "resume", ...common, input.resumeId, prompt]
-    : ["exec", ...common, prompt];
+    ? ["exec", "resume", ...common, input.resumeId, "-"]
+    : ["exec", ...common, "-"];
+}
+
+/** stdin으로 보낼 프롬프트. Codex에는 시스템 프롬프트 플래그가 없어 매 턴 앞에 붙인다 */
+export function codexPrompt(input: Pick<AgentRunInput, "systemPrompt" | "prompt">): string {
+  return `${input.systemPrompt}\n\n---\n\n${input.prompt}`;
 }
 
 /** 참고 폴더가 있으면 그 폴더에서 실행해 상대경로로 코드를 읽게 한다 (read-only 샌드박스는 유지) */
@@ -63,6 +67,6 @@ export function createCodexMapper(resumeId?: string): (line: unknown) => AgentEv
 export class CodexCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
-    return runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal }, createCodexMapper(input.resumeId));
+    return runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input) }, createCodexMapper(input.resumeId));
   }
 }

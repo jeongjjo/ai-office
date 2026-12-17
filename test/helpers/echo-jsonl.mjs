@@ -28,6 +28,7 @@ if (mode === "split") {
   setInterval(() => {}, 1000);
 } else if (mode === "stdin") {
   let s = "";
+  process.stdin.setEncoding("utf8"); // 청크 경계에서 멀티바이트 문자가 깨지지 않게
   process.stdin.on("data", (d) => (s += d));
   process.stdin.on("end", () => process.stdout.write(JSON.stringify({ stdin: s }) + "\n"));
 }

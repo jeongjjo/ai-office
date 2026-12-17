@@ -5,7 +5,7 @@ import type { AgentEvent } from "../types.ts";
 export async function* runCli(
   cmd: string,
   args: string[],
-  opts: { cwd: string; signal: AbortSignal },
+  opts: { cwd: string; signal: AbortSignal; stdin?: string },
   map: (line: unknown) => AgentEvent[],
 ): AsyncIterable<AgentEvent> {
   const { lines, done } = spawnJsonl(cmd, args, opts);

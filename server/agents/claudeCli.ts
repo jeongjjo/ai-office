@@ -6,7 +6,8 @@ const HIDDEN_TOOLS = new Set(["ToolSearch"]);
 
 export function buildClaudeArgs(input: Omit<AgentRunInput, "signal" | "cwd">, model?: string): string[] {
   const args = [
-    "-p", input.prompt,
+    // 프롬프트는 stdin으로 준다: 누적 기록이 길어지면 argv 한도(E2BIG)를 넘는다
+    "-p",
     "--output-format", "stream-json", "--verbose", "--include-partial-messages",
     // 사용자 훅·플러그인·MCP를 불러오지 않는다 (부작용·비용 차단, 실측)
     "--setting-sources", "project", "--strict-mcp-config",
@@ -51,6 +52,6 @@ export function mapClaudeLine(line: unknown): AgentEvent[] {
 export class ClaudeCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
-    return runCli("claude", buildClaudeArgs(input, this.model), input, mapClaudeLine);
+    return runCli("claude", buildClaudeArgs(input, this.model), { cwd: input.cwd, signal: input.signal, stdin: input.prompt }, mapClaudeLine);
   }
 }

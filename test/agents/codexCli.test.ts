@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCodexArgs, codexCwd, createCodexMapper } from "../../server/agents/codexCli.ts";
+import { buildCodexArgs, codexCwd, codexPrompt, createCodexMapper } from "../../server/agents/codexCli.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
@@ -10,10 +10,12 @@ const replay = (name: string): AgentEvent[] => {
 };
 
 describe("buildCodexArgs", () => {
-  it("시스템 프롬프트를 앞에 붙인 프롬프트를 마지막 단일 인자로 보존한다", () => {
+  it("프롬프트는 인자 대신 '-'(stdin), stdin 내용은 시스템 프롬프트를 앞에 붙인 원문", () => {
     const prompt = "따옴표\" '와'\n개행 $(rm -rf /) " + "가".repeat(5000);
     const args = buildCodexArgs({ ...base, prompt });
-    expect(args.at(-1)).toBe("SYS\n\n---\n\n" + prompt);
+    expect(args.at(-1)).toBe("-");
+    expect(args.some((a) => a.includes("가가가"))).toBe(false);
+    expect(codexPrompt({ ...base, prompt })).toBe("SYS\n\n---\n\n" + prompt);
   });
 
   it("exec --json, 웹 검색, read-only 샌드박스, git 체크 생략", () => {
@@ -28,7 +30,7 @@ describe("buildCodexArgs", () => {
   it("resumeId가 있으면 exec resume <id> <prompt> 형태", () => {
     const args = buildCodexArgs({ ...base, resumeId: "tid" });
     expect(args.slice(0, 2)).toEqual(["exec", "resume"]);
-    expect(args.at(-2)).toBe("tid");
+    expect(args.slice(-2)).toEqual(["tid", "-"]);
   });
 
   it("model이 있으면 -m을 붙인다", () => {
