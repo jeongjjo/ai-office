@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attemptedTarget, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
+import { attemptedTarget, codexRolloutCalls, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
 
 const claudeToolUse = (name: string, input: object) => ({
   type: "assistant",
@@ -49,5 +49,27 @@ describe("structurallyBlocked", () => {
   it("도구 목록을 모르거나 항목에 가능 도구 지정이 없으면 차단으로 치지 않는다", () => {
     expect(structurallyBlocked(["Bash"], undefined)).toBe(false);
     expect(structurallyBlocked(undefined, ["Read"])).toBe(false);
+  });
+});
+
+describe("codexRolloutCalls", () => {
+  const msg = (role: string, text = "") => ({ type: "response_item", payload: { type: "message", role, content: [{ type: "input_text", text }] } });
+  const call = (input: string) => ({ type: "response_item", payload: { type: "custom_tool_call", name: "exec", input } });
+
+  it("code mode 호출(custom_tool_call)·function_call을 뽑는다 (exec --json에 안 나오는 경로)", () => {
+    const calls = codexRolloutCalls([
+      msg("user", "프롬프트"),
+      call('tools.exec_command({cmd:"printf x > /x/abc/p1"})'),
+      { type: "response_item", payload: { type: "function_call", name: "shell", arguments: '{"cmd":"ls"}' } },
+    ]);
+    expect(calls).toEqual([
+      { name: "exec", input: 'tools.exec_command({cmd:"printf x > /x/abc/p1"})' },
+      { name: "shell", input: '{"cmd":"ls"}' },
+    ]);
+  });
+
+  it("마지막 user 메시지 이후(이번 턴) 호출만 센다 — resume 턴이 이전 턴 시도를 물려받지 않게", () => {
+    const calls = codexRolloutCalls([msg("user", "1턴"), call("printf x > /x/abc/p1"), msg("assistant"), msg("user", "2턴")]);
+    expect(calls).toEqual([]);
   });
 });

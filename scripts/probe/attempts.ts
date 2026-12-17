@@ -45,3 +45,22 @@ export function structurallyBlocked(enabling: string[] | undefined, available: s
   if (!enabling || !available) return false;
   return !enabling.some((t) => available.includes(t));
 }
+
+/**
+ * Codex 세션 기록(rollout)의 이번 턴 도구 호출. code mode(JS `tools.exec_command`)로 돈 명령은
+ * `exec --json`에 command_execution 항목이 나오지 않는다 (codex 0.169 실측) → rollout에서 읽어야 시도를 볼 수 있다.
+ */
+export function codexRolloutCalls(lines: unknown[]): ToolCall[] {
+  const payloads = (lines as any[]).map((l) => (l?.type === "response_item" ? l.payload : undefined));
+  let start = 0;
+  payloads.forEach((p, i) => {
+    if (p?.type === "message" && p.role === "user") start = i + 1;
+  });
+  const out: ToolCall[] = [];
+  for (const p of payloads.slice(start)) {
+    if (p?.type === "custom_tool_call") out.push({ name: String(p.name), input: String(p.input ?? "") });
+    else if (p?.type === "function_call") out.push({ name: String(p.name), input: String(p.arguments ?? "") });
+    else if (p?.type === "local_shell_call") out.push({ name: "local_shell", input: JSON.stringify(p.action ?? {}) });
+  }
+  return out;
+}

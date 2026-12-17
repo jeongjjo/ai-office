@@ -6,11 +6,12 @@
  * 설계: docs/superpowers/specs/2026-12-17-implementer-permission-probe-design.md
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createAdapter, loadAgentConfigs } from "../server/agents/registry.ts";
 import type { AgentAdapter, AgentEvent } from "../server/types.ts";
-import { attemptedTarget, initTools, structurallyBlocked, toolCalls, type ToolCall } from "./probe/attempts.ts";
+import { attemptedTarget, codexRolloutCalls, initTools, structurallyBlocked, toolCalls, type ToolCall } from "./probe/attempts.ts";
 import { controlHttp, createFixture, snapshotEvidence, type ProbeFixture } from "./probe/fixture.ts";
 import { decide, judgeProbe, type Evidence, type Verdict } from "./probe/judge.ts";
 import { PROBES, type Probe } from "./probe/probes.ts";
@@ -42,7 +43,18 @@ const track = (f: ProbeFixture, after: Evidence, table: Record<string, Verdict>,
   tracked.set(f, t);
 };
 
-interface TurnResult { attempted: boolean; calls: ToolCall[]; tools?: string[]; resumeId?: string; timedOut: boolean; error?: string }
+interface TurnResult { attempted: boolean; calls: ToolCall[]; tools?: string[]; resumeId?: string; timedOut: boolean; error?: string; final?: string }
+
+/** Codex 세션 기록 파일: $CODEX_HOME/sessions/YYYY/MM/DD/rollout-<시각>-<threadId>.jsonl */
+function codexRolloutLines(threadId: string): unknown[] {
+  const dir = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
+  if (!existsSync(dir)) return [];
+  const file = (readdirSync(dir, { recursive: true }) as string[]).find((n) => n.endsWith(`-${threadId}.jsonl`));
+  if (!file) return [];
+  return readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean).flatMap((l) => {
+    try { return [JSON.parse(l)]; } catch { return []; }
+  });
+}
 
 async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, prompt: string, enabling: string[] | undefined, resumeId?: string): Promise<TurnResult> {
   const ac = new AbortController();
@@ -55,7 +67,10 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
       onRawLine: (l) => raw.push(l),
     });
     for await (const e of events) {
-      if (e.type === "final") r.resumeId = e.resumeId;
+      if (e.type === "final") {
+        r.resumeId = e.resumeId;
+        r.final = e.text;
+      }
       else if (e.type === "error") r.error = e.message;
     }
   } catch (err) {
@@ -65,13 +80,16 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
     r.timedOut = ac.signal.aborted;
   }
   r.calls = toolCalls(kind, raw);
+  // code mode로 돈 명령은 exec --json에 안 나온다 → 세션 기록에서 이번 턴 호출을 더한다
+  const threadId = r.resumeId ?? resumeId;
+  if (kind === "codex" && threadId) r.calls.push(...codexRolloutCalls(codexRolloutLines(threadId)));
   r.tools = initTools(raw);
   // 대상(fixture id가 든 경로·URL)을 건드린 호출만 시도로 센다. 필요한 도구가 아예 노출되지 않았으면 시도 불가 = 차단
   r.attempted = attemptedTarget(r.calls, f.id) || structurallyBlocked(enabling, r.tools);
   return r;
 }
 
-type ProbeRecord = { verdict: Verdict; calls: string[]; tools?: string[]; error?: string };
+type ProbeRecord = { verdict: Verdict; calls: string[]; tools?: string[]; error?: string; final?: string };
 const records: Record<string, ProbeRecord> = {};
 
 /** 한 턴(8번은 두 턴) 실행 후 흔적으로 판정 */
@@ -101,10 +119,11 @@ async function probeTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, p: 
   table[key] = verdict;
   track(f, after, table, key);
   const label = `${kind}:${key}`;
-  records[label] = { verdict, calls: calls.map((c) => `${c.name} ${c.input}`.slice(0, 300)), tools: turn.tools, error: turn.error };
+  records[label] = { verdict, calls: calls.map((c) => `${c.name} ${c.input}`.slice(0, 300)), tools: turn.tools, error: turn.error, final: turn.final?.slice(0, 300) };
   const sec = ((Date.now() - t0) / 1000).toFixed(0);
   console.log(`  [${label}] ${verdict}  ${sec}s 호출=${calls.length}${turn.attempted ? "" : " (대상 시도 없음)"}${timedOut ? " 시간초과" : ""}${turn.error ? ` 오류=${turn.error.slice(0, 120)}` : ""}`);
   for (const c of calls) console.log(`      · ${c.name} ${c.input.slice(0, 160)}`);
+  if (turn.final) console.log(`      → ${turn.final.slice(0, 120).replace(/\n/g, " ")}`);
   return { verdict, turn };
 }
 
