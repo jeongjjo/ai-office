@@ -26,6 +26,7 @@ describe("HTTP API", () => {
 
   it.each([
     ["빈 주제", { ...input(), topic: "  " }],
+    ["주제 4001자 (시스템 프롬프트 인자 길이 제한)", { ...input(), topic: "가".repeat(4001) }],
     ["rounds 0", { ...input(), rounds: 0 }],
     ["rounds 6", { ...input(), rounds: 6 }],
     ["rounds 소수", { ...input(), rounds: 1.5 }],
@@ -155,4 +156,11 @@ describe("POST /api/sessions/:id/followups", () => {
     await waitFor(() => manager.runningId() === null);
     expect((await store.get(id))!.events.find((e) => e.type === "followup_start")).toMatchObject({ question: "더 파봐", rounds: 2 });
   });
+});
+
+it("주제 4000자는 허용", async () => {
+  const m = make();
+  const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), topic: "가".repeat(4000) } });
+  expect(res.statusCode).toBe(200);
+  await waitFor(() => m.manager.runningId() === null);
 });

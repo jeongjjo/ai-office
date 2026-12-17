@@ -51,7 +51,7 @@ export function NewSessionForm(props: {
     <form className="new-session" onSubmit={submit}>
       <label className="field">
         <span>주제</span>
-        <textarea value={topic} onChange={(e) => setTopic(e.target.value)} rows={3} placeholder="예: 사내 위키 검색을 어떻게 개선할까?" />
+        <textarea value={topic} onChange={(e) => setTopic(e.target.value)} rows={3} maxLength={4000} placeholder="예: 사내 위키 검색을 어떻게 개선할까?" />
       </label>
       <div className="field">
         <span>참가자 (발언 순서)</span>

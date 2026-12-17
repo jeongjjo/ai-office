@@ -10,6 +10,8 @@ import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.
 const ROLES: Role[] = ["proposer", "critic", "free"];
 const PING_MS = 15_000;
 
+// 주제는 Claude 시스템 프롬프트(--append-system-prompt 인자)에 들어간다 → argv 한도(E2BIG)에 닿지 않게 상한
+export const MAX_TOPIC_LENGTH = 4000;
 const ROUNDS_ERROR = "라운드는 1~5 사이 정수여야 합니다";
 const validRounds = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 5;
 
@@ -25,6 +27,7 @@ function validate(body: any, cfgs: AgentConfig[], availability: Record<string, b
   if (!body || typeof body !== "object") return "요청 본문이 없습니다";
   const topic = typeof body.topic === "string" ? body.topic.trim() : "";
   if (!topic) return "주제를 입력하세요";
+  if (topic.length > MAX_TOPIC_LENGTH) return `주제는 ${MAX_TOPIC_LENGTH}자 이내로 입력하세요 (긴 자료는 참고 폴더로)`;
   if (!validRounds(body.rounds)) return ROUNDS_ERROR;
   const ps = body.participants;
   if (!Array.isArray(ps) || ps.length < MIN_PARTICIPANTS || ps.length > MAX_PARTICIPANTS) {
