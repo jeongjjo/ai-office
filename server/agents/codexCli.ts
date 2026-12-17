@@ -31,12 +31,19 @@ export function codexCwd(input: Pick<AgentRunInput, "cwd" | "referenceDir">): st
   return input.referenceDir ?? input.cwd;
 }
 
-/** Codex는 델타가 없고 한 턴에 agent_message가 여러 개 올 수 있어 상태가 필요하다. final = 마지막 agent_message. */
-export function createCodexMapper(resumeId?: string): (line: unknown) => AgentEvent[] {
+export type CodexMapper = ((line: unknown) => AgentEvent[]) & { lastError(): string | undefined };
+
+/**
+ * Codex는 델타가 없고 한 턴에 agent_message가 여러 개 올 수 있어 상태가 필요하다. final = 마지막 agent_message.
+ * `error` 이벤트는 스트림 재연결(Reconnecting…) 때도 나오고 이후 정상 완료될 수 있다 → 턴을 끝내지 않고 상태로만 보인다.
+ * 실패 확정은 turn.failed 또는 final 없는 프로세스 종료(runCli)이고, 그때 메시지는 마지막 error를 쓴다(preferLastError).
+ */
+export function createCodexMapper(resumeId?: string): CodexMapper {
   let threadId = resumeId;
+  let lastError: string | undefined;
   let lastMessage = "";
   let messageCount = 0;
-  return (line) => {
+  const map = (line: unknown): AgentEvent[] => {
     if (!line || typeof line !== "object") return [];
     const o = line as any;
     switch (o.type) {
@@ -60,16 +67,29 @@ export function createCodexMapper(resumeId?: string): (line: unknown) => AgentEv
       case "turn.failed":
         return [{ type: "error", message: String(o.error?.message ?? "turn.failed") }];
       case "error":
-        return [{ type: "error", message: String(o.message ?? "error") }];
+        lastError = String(o.message ?? "error");
+        return [{ type: "status", state: "tool", detail: "연결 재시도 중" }];
       default:
         return [];
     }
   };
+  return Object.assign(map, { lastError: () => lastError });
+}
+
+/** final 없이 끝나 runCli가 만든 "종료 코드" 오류는, Codex가 남긴 마지막 error 메시지가 있으면 그것으로 바꾼다 */
+export async function* preferLastError(src: AsyncIterable<AgentEvent>, lastError: () => string | undefined): AsyncIterable<AgentEvent> {
+  for await (const e of src) {
+    // runCli가 final 없는 종료에 만드는 메시지만 바꾼다 (turn.failed 메시지·중단은 그대로)
+    const last = e.type === "error" && e.message.startsWith("codex 종료 코드") ? lastError() : undefined;
+    yield last ? { type: "error", message: last } : e;
+  }
 }
 
 export class CodexCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
-    return runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input) }, createCodexMapper(input.resumeId));
+    const map = createCodexMapper(input.resumeId);
+    const events = runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input) }, map);
+    return preferLastError(events, map.lastError);
   }
 }

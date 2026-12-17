@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCodexArgs, codexCwd, codexPrompt, createCodexMapper } from "../../server/agents/codexCli.ts";
+import { buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
@@ -73,9 +73,43 @@ describe("createCodexMapper", () => {
     expect(last.type === "final" && last.text).toBe(msgs.at(-1));
   });
 
-  it("turn.failed / error는 error로 매핑한다", () => {
+  it("turn.failed는 error로 매핑한다", () => {
     expect(createCodexMapper()({ type: "turn.failed", error: { message: "limit" } })).toEqual([{ type: "error", message: "limit" }]);
-    expect(createCodexMapper()({ type: "error", message: "bad" })).toEqual([{ type: "error", message: "bad" }]);
+  });
+
+  it("error 이벤트(재연결 등)는 턴을 끝내지 않는다: 상태로 보이고 이후 turn.completed면 정상 final", () => {
+    const map = createCodexMapper();
+    const evs = [
+      { type: "thread.started", thread_id: "t1" },
+      { type: "turn.started" },
+      { type: "error", message: "Reconnecting... 1/5 (stream disconnected)" },
+      { type: "item.completed", item: { type: "agent_message", text: "답" } },
+      { type: "turn.completed" },
+    ].flatMap((l) => map(l));
+    expect(evs.some((e) => e.type === "error")).toBe(false);
+    expect(evs).toContainEqual({ type: "status", state: "tool", detail: "연결 재시도 중" });
+    expect(evs.at(-1)).toEqual({ type: "final", text: "답", resumeId: "t1" });
+    expect(map.lastError()).toBe("Reconnecting... 1/5 (stream disconnected)");
+  });
+
+  it("final 없이 끝나면 프로세스 종료 오류 대신 마지막 error 메시지로 실패", async () => {
+    async function* src(): AsyncIterable<AgentEvent> {
+      yield { type: "status", state: "thinking" };
+      yield { type: "error", message: "codex 종료 코드 1: " };
+    }
+    const out: AgentEvent[] = [];
+    for await (const e of preferLastError(src(), () => "usage limit reached")) out.push(e);
+    expect(out.at(-1)).toEqual({ type: "error", message: "usage limit reached" });
+  });
+
+  it("turn.failed 메시지와 중단 오류는 바꾸지 않는다", async () => {
+    async function* src(): AsyncIterable<AgentEvent> {
+      yield { type: "error", message: "limit" };
+      yield { type: "error", message: "중단됨" };
+    }
+    const out: AgentEvent[] = [];
+    for await (const e of preferLastError(src(), () => "Reconnecting... 1/5")) out.push(e);
+    expect(out).toEqual([{ type: "error", message: "limit" }, { type: "error", message: "중단됨" }]);
   });
 
   it("agent_message 없이 turn.completed면 빈 final (오케스트레이터가 빈 응답 처리)", () => {
