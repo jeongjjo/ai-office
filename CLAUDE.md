@@ -1,7 +1,7 @@
 # comm — AI 회의실
 
 - 스펙: `docs/superpowers/specs/2026-12-17-ai-roundtable-design.md`, 계획: `docs/superpowers/plans/2026-12-17-ai-roundtable.md`
-- 검증: `npm run typecheck && npm test` (실제 CLI 호출 없음). 실제 CLI 확인은 `npx tsx scripts/smoke.ts`.
+- 검증: `npm run typecheck && npm test` (실제 CLI 호출 없음). 실제 CLI 확인은 `npx tsx scripts/smoke.ts`. 구현자 권한 실측은 `npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only]` (`--sandbox-only`는 사용량 없음, 결과 `data/probe/<ts>/result.json`).
 - CHANGELOG: 루트 `CHANGELOG.md`
 
 ## Gotchas (실측)
