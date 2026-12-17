@@ -21,6 +21,8 @@
 - `runCli`는 final을 프로세스 종료 후에 내보낸다(유예 15초). 소비자가 final 직후 멈춰도 CLI 정리 작업(세션 저장)이 끊기지 않게 하려는 것이다.
 - 결론 요청 판별은 `isSummaryPrompt`(결론 프롬프트 시작 문구)로 한다. 섹션 제목으로 찾으면 직전 결론을 담은 후속 턴과 헷갈린다.
 - SessionStore 쓰기 규칙: 캐시는 디스크 저장이 성공한 뒤에만 바꾼다(append·finish·reopen·setResumeId 모두). 예외는 `endInMemory` 하나다.
+- 필수 이벤트 저장이 실패하면 세션을 중단하고 failed로 끝낸다(`storageFailed`). 판정은 반드시 `run.pipe` 체인 안에서 한다. 밖에서 읽으면 아직 저장이 진행 중일 수 있다.
+- SessionStore `load`는 `meta.id !== id`면 거부한다(macOS 대소문자 무시 파일 시스템에서 같은 파일을 두 캐시가 덮어씀).
 - 같은 턴 안에서 출력을 다시 시작할 때(resume 폴백 등)는 `text_delta{text:"", replace:true}`로 열린 발언을 먼저 비운다.
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
