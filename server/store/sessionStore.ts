@@ -40,6 +40,8 @@ export class SessionStore {
     if (cached) return cached;
     try {
       const rec = JSON.parse(await readFile(this.path(id), "utf8")) as SessionRecord;
+      // 대소문자 무시 파일 시스템(macOS 기본)에선 대소문자만 다른 id도 같은 파일을 연다 → 별도 캐시가 생겨 서로 덮어쓰므로 거부
+      if (rec.meta.id !== id) return null;
       this.cache.set(id, rec);
       this.seqs.set(id, rec.events.at(-1)?.seq ?? 0);
       return rec;

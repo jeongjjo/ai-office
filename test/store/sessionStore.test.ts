@@ -243,3 +243,14 @@ describe("append 저장 실패", () => {
     expect(texts((await new SessionStore(dir).get("a"))!)).toEqual(["성공"]);
   });
 });
+
+describe("세션 id 대소문자", () => {
+  it("대소문자만 다른 id로는 기존 기록을 열지 않는다 (대소문자 무시 파일 시스템에서 같은 파일을 두 캐시가 덮어쓰는 것 방지)", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("abcDEF", "2026-01-01"));
+    const fresh = new SessionStore(dir);
+    expect(await fresh.get("ABCdef")).toBeNull();
+    expect(await fresh.get("abcDEF")).not.toBeNull();
+    await expect(fresh.append("ABCdef", { type: "error", message: "x" })).rejects.toThrow();
+  });
+});
