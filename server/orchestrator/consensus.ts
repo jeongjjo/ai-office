@@ -3,14 +3,16 @@ import type { Agreement } from "../types.ts";
 /** 합의 모드 라운드 상한 (진짜 무제한은 비용이 끝없이 나가서 두지 않는다) */
 export const MAX_CONSENSUS_ROUNDS = 10;
 
-const MARK = /^\[합의:\s*(예|아니오)\s*(?:[-–—:]\s*(.+?))?\s*\]$/;
+// 콜론 앞 공백·전각 콜론, 쟁점 앞 구분자 생략까지 허용 (놓치면 다 동의해도 상한까지 돌아 비용이 커진다)
+const MARK = /^\[합의\s*[:：]\s*(예|아니오)\s*(?:[-–—:：]?\s*(.+?))?\s*\]$/;
 
 /** 마지막 비어있지 않은 줄 위치와 장식(굵게·백틱)을 벗긴 내용 */
 function lastLine(text: string): { index: number; body: string } | undefined {
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     const t = lines[i].trim();
-    if (t) return { index: i, body: t.replace(/^[*`]+|[*`]+$/g, "").trim() };
+    // 목록(-)·인용(>)·굵게/기울임/백틱 장식과 끝 마침표를 벗긴다
+    if (t) return { index: i, body: t.replace(/^[-*>_`\s]+|[*_`.\s]+$/g, "") };
   }
   return undefined;
 }

@@ -13,6 +13,13 @@ describe("parseAgreement", () => {
       expect(parseAgreement(t)).toEqual({ agreed: true });
     }
   });
+  it("흔한 변형(끝 마침표·콜론 앞 공백·전각 콜론·목록/인용/기울임 표시)도 인정", () => {
+    for (const t of ["x\n[합의: 예].", "x\n[합의 : 예]", "x\n[합의：예]", "x\n- [합의: 예]", "x\n> [합의: 예]", "x\n_[합의: 예]_"]) {
+      expect(parseAgreement(t), t).toEqual({ agreed: true });
+    }
+    expect(parseAgreement("x\n[합의: 아니오 비용]")).toEqual({ agreed: false, issue: "비용" });
+    expect(stripAgreement("본문\n- [합의: 예].")).toBe("본문");
+  });
   it("표시가 마지막 비어있지 않은 줄이 아니면 무시", () => {
     expect(parseAgreement("[합의: 예]\n이후 문장")).toBeUndefined();
   });
