@@ -131,13 +131,15 @@ describe("SessionManager.continue", () => {
     expect((await store.get(id))!.meta.resumeIds).toEqual({ [s1]: "rc3", [s2]: "rx1" });
   });
 
-  it("resumeIds 없는 세션(구버전)도 폴백 없이 새 세션으로 완료", async () => {
+  it("resumeIds 없는 세션(구버전)은 전체 기록 폴백으로 완료", async () => {
     const claude = new FakeAgent("claude", (_i, n) => say(`c${n}`, `rc${n}`));
     const { manager, store, id } = await finished({ claude, codex: quick("codex") });
     delete (await store.get(id))!.meta.resumeIds;
     await manager.continue(id, fq);
     await waitFor(() => manager.runningId() === null);
     expect(claude.calls[2].resumeId).toBeUndefined();
+    expect(claude.calls[2].prompt).toContain("전체 기록");
+    expect(claude.calls[2].prompt).toContain("c0"); // 원래 토론의 내 발언
     expect((await store.get(id))!.meta.status).toBe("done");
   });
 

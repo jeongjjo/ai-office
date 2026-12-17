@@ -88,7 +88,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   /** resume 실패 시 1회 폴백. 성공하면 텍스트를 돌려주고, 실패하면 Stop을 던진다. */
   async function speak(p: Participant, prompt: string, fallbackPrompt: () => string): Promise<string> {
     const resumeId = resumeIds.get(p.slotId);
-    let r = await runOnce(p, prompt, resumeId);
+    // 후속 구간인데 이어갈 CLI 세션이 없으면(구버전 세션 등) 맥락이 없으므로 처음부터 전체 기록을 준다
+    let r = await runOnce(p, resume && !resumeId ? fallbackPrompt() : prompt, resumeId);
     if (r.kind === "error" && resumeId) {
       resumeIds.delete(p.slotId);
       r = await runOnce(p, fallbackPrompt(), undefined);

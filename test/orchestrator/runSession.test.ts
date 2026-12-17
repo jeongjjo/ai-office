@@ -197,6 +197,17 @@ describe("runSession 후속 재개", () => {
     expect(got).toEqual(["s1=ra0", "s2=rb0", "s1=ra1"]);
   });
 
+  it("resume인데 슬롯 resumeId가 없으면 처음부터 폴백 프롬프트(전체 기록)로 새 세션", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    await setup({ a, b }, ps, { rounds: 1, resume: { ...resume, resumeIds: {} } }).promise;
+    expect(a.calls[0].resumeId).toBeUndefined();
+    expect(a.calls[0].prompt).toContain("전체 기록");
+    expect(a.calls[0].prompt).toContain("A2");
+    expect(a.calls[0].prompt).toContain("후속 질문: 권한 더 파봐");
+    expect(a.calls).toHaveLength(2); // 첫 턴 + 결론, 재시도 없음
+  });
+
   it("resume 폴백: resumeId 턴 error → 폴백 프롬프트에 이전 기록과 후속 질문 구분선", async () => {
     const a = new FakeAgent("a", (i, n) => (i.resumeId ? [{ type: "error", message: "resume 실패" }] : speak(`a${n}`)));
     const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
