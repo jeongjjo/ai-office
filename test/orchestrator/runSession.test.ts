@@ -239,4 +239,14 @@ describe("runSession 후속 재개", () => {
     expect(fb).toContain("후속 질문: 권한 더 파봐");
     expect(fb).toContain("직전결론본문");
   });
+
+  it("resume 실패 턴의 부분 출력은 폴백 재시도 전에 비운다 (replace 빈 델타)", async () => {
+    const a = new FakeAgent("a", (i, n) => (i.resumeId ? [{ type: "text_delta", text: "망가진" }, { type: "error", message: "resume 실패" }] : speak(`a${n}`)));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const { events, promise } = setup({ a, b }, ps, { rounds: 1, resume });
+    await promise;
+    const s1 = events.filter((e) => e.type === "text_delta" && e.slotId === "s1");
+    const broken = s1.findIndex((e) => e.type === "text_delta" && e.text === "망가진");
+    expect(s1[broken + 1]).toEqual({ type: "text_delta", slotId: "s1", text: "", replace: true });
+  });
 });

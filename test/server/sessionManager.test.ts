@@ -251,3 +251,59 @@ describe("SessionManager 저장 실패", () => {
     expect((await store.get(id))!.meta.status).toBe("done");
   });
 });
+
+describe("SessionManager 경계", () => {
+  it("resume 실패 후 폴백 중에는 서버 누적 텍스트(재접속 복원용)도 비어 있다", async () => {
+    const claude = new FakeAgent("claude", (i, n) => {
+      if (n < 2) return say(`c${n}`, `rc${n}`);
+      return i.resumeId ? [{ type: "text_delta", text: "망가진" }, { type: "error", message: "resume 실패" }] : "hang";
+    });
+    const { manager, id } = await (async () => {
+      const m = makeManager({ claude, codex: quick("codex") });
+      const { id } = await m.manager.start(input());
+      await waitFor(() => m.manager.runningId() === null);
+      return { ...m, id };
+    })();
+    await manager.continue(id, fq);
+    await waitFor(() => claude.calls.length === 4); // 2번 resume 실패 → 3번 폴백(hang)
+    await new Promise((r) => setTimeout(r, 30));
+    expect(manager.partialText(id)).toBe("");
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("세션 준비 중 shutdown은 interrupted 종료가 저장될 때까지 기다린다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const create = store.create.bind(store);
+    store.create = async (m) => {
+      await gate;
+      return create(m);
+    };
+    const started = manager.start(input());
+    let shutDown = false;
+    const sd = manager.shutdown().then(() => (shutDown = true));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(shutDown).toBe(false);
+    release();
+    const { id } = await started;
+    await sd;
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("interrupted");
+    expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
+  });
+
+  it("준비 단계가 실패해도 shutdown은 끝난다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    let fail!: (e: Error) => void;
+    store.create = () => new Promise((_, rej) => (fail = rej));
+    const started = manager.start(input()).catch((e) => e);
+    await new Promise((r) => setTimeout(r, 10));
+    const sd = manager.shutdown();
+    fail(new Error("디스크 오류"));
+    expect(await started).toBeInstanceOf(Error);
+    await sd;
+    expect(manager.runningId()).toBeNull();
+  });
+});

@@ -98,6 +98,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     let r = await runOnce(p, resume && !resumeId ? fallbackPrompt() : prompt, resumeId);
     if (r.kind === "error" && resumeId) {
       resumeIds.delete(p.slotId);
+      // 실패한 resume 실행의 부분 출력에 폴백 출력이 이어 붙지 않도록 열린 발언을 비운다
+      emit({ type: "text_delta", slotId: p.slotId, text: "", replace: true });
       r = await runOnce(p, fallbackPrompt(), undefined);
     }
     if (r.kind === "aborted") throw new Stop("stopped");

@@ -28,7 +28,8 @@ interface Running {
   pipe: Promise<void>; // 이벤트 저장·전파 순서를 보장하는 체인
   lastSeq: number;
   partial: { slotId: string; text: string } | null; // 진행 중 턴의 누적 텍스트 (재접속 복원용)
-  done: Promise<void>;
+  done: Promise<void>; // 점유 시점부터 최종 저장(또는 준비 실패)까지 — shutdown이 이것을 기다린다
+  settle: () => void;
   interrupted: boolean; // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -55,9 +56,12 @@ export class SessionManager {
 
   private occupy(id: string): Running {
     // await 전에 자리를 잡아 동시 요청의 이중 시작을 막는다
+    // done은 준비 단계(디렉터리·저장소 작업) 중 shutdown이 와도 기다릴 수 있도록 점유 시점에 만든다
+    let settle!: () => void;
+    const done = new Promise<void>((r) => (settle = r));
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
-      lastSeq: 0, partial: null, done: Promise.resolve(), interrupted: false,
+      lastSeq: 0, partial: null, done, settle, interrupted: false,
     };
     this.running = run;
     return run;
@@ -77,6 +81,7 @@ export class SessionManager {
       });
     } catch (e) {
       this.running = null;
+      run.settle();
       throw e;
     }
     this.launch(run, { topic: input.topic, participants, rounds: input.rounds, workspaceDir, referenceDir: input.referenceDir });
@@ -102,6 +107,7 @@ export class SessionManager {
       });
     } catch (e) {
       this.running = null;
+      run.settle();
       throw e;
     }
     return { id };
@@ -125,7 +131,7 @@ export class SessionManager {
       run.pipe = run.pipe.then(() => this.deps.store.setResumeId(id, slotId, resumeId)).catch((err) => console.error("[session] resumeId 저장 실패", err));
     };
 
-    run.done = runSession({
+    void runSession({
       ...opts, adapters: this.deps.adapters, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
     })
       .then(async (r) => {
@@ -140,6 +146,7 @@ export class SessionManager {
         this.running = null;
         for (const l of run.listeners) l.onEnd?.();
         run.listeners.clear();
+        run.settle();
       });
   }
 
@@ -180,7 +187,7 @@ export class SessionManager {
     const e = stored;
     run.lastSeq = stored.seq;
     if (e.type === "turn_start" || e.type === "summary_start") run.partial = { slotId: e.slotId, text: "" };
-    else if (e.type === "text_delta" && run.partial?.slotId === e.slotId) run.partial.text += e.text;
+    else if (e.type === "text_delta" && run.partial?.slotId === e.slotId) run.partial.text = e.replace ? e.text : run.partial.text + e.text;
     else if (e.type === "turn_end" || e.type === "session_end") run.partial = null;
     for (const l of run.listeners) l.onEvent(stored);
   }
