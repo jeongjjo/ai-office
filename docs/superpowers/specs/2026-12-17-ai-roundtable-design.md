@@ -103,6 +103,24 @@ type AgentEvent =
   - 알려진 한계: Codex `read-only` 샌드박스는 쓰기만 막고 읽기는 막지 않을 수 있음. 실측 후
     샌드박스 설정으로 막을 수 없으면 시스템 프롬프트 지시로 보완하고 README에 한계로 명시.
 - 작업 디렉터리: 세션마다 빈 `workspaces/<sessionId>/` 생성, 그 안에서만 실행.
+
+#### 실측 결과 (2026-12-17, Claude Code 2.1.351 / codex-cli 0.169.0)
+
+- **Claude 확정 플래그**: `-p <prompt> --output-format stream-json --verbose --include-partial-messages
+  --setting-sources project --strict-mcp-config --allowedTools WebSearch WebFetch
+  --disallowedTools Bash Edit Write NotebookEdit --append-system-prompt <sys> [--resume <session_id>]`
+  - `--setting-sources project --strict-mcp-config`: 사용자 훅·플러그인·MCP 미로딩 → 첫 턴 비용 약 1/4로 감소,
+    tmux 상태 훅 등 부작용 없음. (`--bare`는 OAuth 미지원이라 사용 불가)
+  - `Read`를 allowedTools에 넣으면 cwd 밖 파일도 읽음. **넣지 않으면** cwd 안은 읽고 밖은 권한 거부됨 → 읽기 제한 달성.
+  - 이벤트: `system/init`(session_id) → `stream_event`(content_block_start: text|thinking|tool_use{name},
+    content_block_delta: text_delta) → `assistant`/`user`(툴 결과) → `result`(result, is_error, session_id).
+    웹 검색 전 `ToolSearch` 도구 호출이 먼저 나올 수 있음.
+- **Codex 확정 플래그**: `exec --json -c web_search="live" -c sandbox_mode="read-only" --skip-git-repo-check <prompt>`,
+  resume은 `exec resume --json -c … <thread_id> <prompt>`. `resume`은 `-s`/`-C`를 받지 않아 둘 다 `-c`와 프로세스 cwd로 통일.
+  - 이벤트: `thread.started`(thread_id) → `turn.started` → `item.started|item.completed`(item.type: agent_message{text} |
+    web_search{query} | reasoning | command_execution …) → `turn.completed` | `turn.failed`/`error`.
+    텍스트 델타 없음. 한 턴에 agent_message가 여러 개(중간 안내 + 최종) 올 수 있음 → 최종 = 마지막 agent_message.
+  - **한계**: `read-only` 샌드박스에서도 cwd 밖 파일(예: `~/.zshrc`)을 읽을 수 있음 → 시스템 프롬프트 금지 지시로 보완, README에 명시.
 - **builder가 먼저 할 일**: 두 CLI의 실제 JSONL 출력을 샘플 주제로 캡처해 `test/fixtures/`에 저장하고,
   정규화 매핑(`AgentEvent`)을 그 샘플 기준으로 확정. 위 플래그 조합도 이때 실측 검증.
 

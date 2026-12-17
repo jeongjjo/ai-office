@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a281f4-1df2-7b30-a3de-0e7992f7b91f"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"각자 추천한 메뉴 중 모두가 먹을 수 있는 후보를 무작위로 추첨하고, 이전에 뽑히지 않은 사람에게 우선권을 주세요."}}
+{"type":"turn.completed","usage":{"input_tokens":34952,"cached_input_tokens":25862,"cache_write_input_tokens":0,"output_tokens":142,"reasoning_output_tokens":0}}
