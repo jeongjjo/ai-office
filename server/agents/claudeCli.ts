@@ -5,6 +5,8 @@ const TOOL_LABELS: Record<string, string> = { WebSearch: "웹 검색", WebFetch:
 const HIDDEN_TOOLS = new Set(["ToolSearch"]);
 
 export function buildClaudeArgs(input: Omit<AgentRunInput, "signal" | "cwd">, model?: string): string[] {
+  // acceptEdits는 --add-dir 폴더 편집까지 자동 승인한다 → 구현자에게 참고 폴더(원본)를 붙이면 원본에 쓸 수 있다
+  if (input.writable && input.referenceDir) throw new Error("구현자는 참고 폴더를 받을 수 없다 (참고 폴더 쓰기 방지)");
   const args = [
     // 프롬프트는 stdin으로 준다: 누적 기록이 길어지면 argv 한도(E2BIG)를 넘는다
     "-p",
@@ -13,9 +15,9 @@ export function buildClaudeArgs(input: Omit<AgentRunInput, "signal" | "cwd">, mo
     "--setting-sources", "project", "--strict-mcp-config",
     // Read를 허용 목록에 넣지 않아야 cwd 밖 읽기가 기본 권한 규칙으로 거부된다 (실측)
     ...(input.writable
-      ? // 구현자(B 기준): cwd 안 편집만 허용. 명령·네트워크·하위 에이전트(Bash 상속 가능)는 막는다
+      ? // 구현자(B 기준): acceptEdits가 cwd 안 편집만 자동 승인한다. 명령·네트워크·하위 에이전트(Bash 상속 가능)는 막는다.
+        // Edit/Write를 --allowedTools에 넣지 않는다: 경로 없는 허용 규칙은 Read처럼 cwd 밖까지 열 수 있다
         ["--permission-mode", "acceptEdits",
-         "--allowedTools", "Edit", "Write",
          "--disallowedTools", "Bash", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]
       : ["--allowedTools", "WebSearch", "WebFetch",
          "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit"]),
@@ -57,6 +59,6 @@ export function mapClaudeLine(line: unknown): AgentEvent[] {
 export class ClaudeCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
-    return runCli("claude", buildClaudeArgs(input, this.model), { cwd: input.cwd, signal: input.signal, stdin: input.prompt }, mapClaudeLine);
+    return runCli("claude", buildClaudeArgs(input, this.model), { cwd: input.cwd, signal: input.signal, stdin: input.prompt, onRawLine: input.onRawLine }, mapClaudeLine);
   }
 }

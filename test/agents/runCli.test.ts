@@ -23,6 +23,14 @@ describe("runCli", () => {
     expect(evs).toEqual([{ type: "final", text: "끝" }]);
   });
 
+  it("onRawLine은 매핑 전 원본 JSONL 줄을 모두 받는다 (final 이후 줄 포함)", async () => {
+    const raw: unknown[] = [];
+    const map = (l: any) => (l.a ? [{ type: "final" as const, text: "끝" }] : []);
+    for await (const _ of runCli(process.execPath, [helper, "split"], { cwd: process.cwd(), signal: new AbortController().signal, onRawLine: (l) => raw.push(l) }, map));
+    expect(raw.length).toBeGreaterThanOrEqual(2);
+    expect(raw[0]).toMatchObject({ a: expect.anything() });
+  });
+
   it("stdin으로 argv 한도(macOS 1MB)를 넘는 프롬프트도 전달한다", async () => {
     const big = "가".repeat(1_200_000); // UTF-8 3.6MB
     const evs = [];

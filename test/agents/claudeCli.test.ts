@@ -94,10 +94,10 @@ describe("buildClaudeArgs 구현자", () => {
     return end === -1 ? rest : rest.slice(0, end);
   };
 
-  it("writable이면 acceptEdits + Edit/Write만 허용, 명령·네트워크·하위 에이전트 차단", () => {
+  it("writable이면 acceptEdits, 허용 목록 없음(경로 없는 Edit/Write 허용은 cwd 밖까지 열 수 있음), 명령·네트워크·하위 에이전트 차단", () => {
     const args = buildClaudeArgs({ ...base, writable: true });
     expect(span(args, "--permission-mode")).toEqual(["acceptEdits"]);
-    expect(span(args, "--allowedTools")).toEqual(["Edit", "Write"]);
+    expect(args).not.toContain("--allowedTools");
     const denied = span(args, "--disallowedTools");
     for (const t of ["Bash", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]) expect(denied).toContain(t);
     expect(args).not.toContain("Read");
@@ -113,7 +113,12 @@ describe("buildClaudeArgs 구현자", () => {
   it("writable + resumeId면 구현자 플래그와 --resume이 공존", () => {
     const args = buildClaudeArgs({ ...base, writable: true, resumeId: "abc" });
     expect(span(args, "--permission-mode")).toEqual(["acceptEdits"]);
-    expect(span(args, "--allowedTools")).toEqual(["Edit", "Write"]);
+    expect(args).not.toContain("--allowedTools");
     expect(span(args, "--resume")).toEqual(["abc"]);
+  });
+
+  it("writable + referenceDir는 거부한다 (acceptEdits가 --add-dir 폴더 편집까지 자동 승인 → 원본 쓰기)", () => {
+    expect(() => buildClaudeArgs({ ...base, writable: true, referenceDir: "/r" })).toThrow(/참고 폴더/);
+    expect(buildClaudeArgs({ ...base, referenceDir: "/r" })).toContain("--add-dir");
   });
 });

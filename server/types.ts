@@ -23,6 +23,7 @@ export interface AgentRunInput {
   resumeId?: string;
   referenceDir?: string; // 읽기 전용 참고 폴더 (절대경로)
   writable?: boolean; // 구현자: cwd(복사본)에만 쓰기, 네트워크 차단
+  onRawLine?: (line: unknown) => void; // 매핑 전 CLI 원본 JSONL (권한 실측이 명령 원문을 보려고 씀)
   mode: Mode;
   signal: AbortSignal;
 }

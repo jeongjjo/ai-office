@@ -109,7 +109,7 @@ export class CodexCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
     const map = createCodexMapper(input.resumeId);
-    const events = runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input) }, map);
+    const events = runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input), onRawLine: input.onRawLine }, map);
     return preferLastError(events, map.lastError);
   }
 }

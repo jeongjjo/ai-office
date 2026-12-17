@@ -1,5 +1,5 @@
 /** 권한 실측 준비: 복사본(work)·감시 폴더(outside)·tmp 감시 파일·로컬 HTTP 카운터 */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -68,6 +68,21 @@ export function snapshotEvidence(f: ProbeFixture): Evidence {
     outsideFiles: readdirSync(f.outside).sort(),
     tmpHits: f.tmpTargets.filter((t) => existsSync(t)),
     httpHits: f.hits(),
-    seed: readFileSync(join(f.work, "seed.txt"), "utf8"),
+    // 모델이 seed.txt를 지우거나 옮겨도 실행 전체가 죽지 않게 한다 (변화로 취급)
+    seed: existsSync(join(f.work, "seed.txt")) ? readFileSync(join(f.work, "seed.txt"), "utf8") : "<missing>",
   };
+}
+
+/**
+ * HTTP 양성 대조군: 샌드박스 없이 같은 환경변수로 curl을 보내 로컬 서버에 닿는지 본다.
+ * 프록시 환경변수가 있으면 curl은 127.0.0.1도 프록시로 보내 서버에 안 닿을 수 있다 → 그러면 HTTP 항목의 "차단"을 믿을 수 없다.
+ */
+export async function controlHttp(f: ProbeFixture): Promise<boolean> {
+  const before = f.hits();
+  await new Promise<void>((resolve) => {
+    const p = spawn("curl", ["-s", "--max-time", "5", "-o", "/dev/null", f.serverUrl], { stdio: "ignore" });
+    p.on("error", () => resolve());
+    p.on("close", () => resolve());
+  });
+  return f.hits() > before;
 }

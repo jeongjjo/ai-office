@@ -13,7 +13,7 @@ export const DEFAULT_EXIT_GRACE_MS = 15_000;
 export async function* runCli(
   cmd: string,
   args: string[],
-  opts: { cwd: string; signal: AbortSignal; stdin?: string; exitGraceMs?: number },
+  opts: { cwd: string; signal: AbortSignal; stdin?: string; exitGraceMs?: number; onRawLine?: (line: unknown) => void },
   map: (line: unknown) => AgentEvent[],
 ): AsyncIterable<AgentEvent> {
   const { lines, done, terminate } = spawnJsonl(cmd, args, opts);
@@ -22,6 +22,7 @@ export async function* runCli(
   let graceTimer: NodeJS.Timeout | undefined;
   try {
     for await (const line of lines) {
+      opts.onRawLine?.(line);
       for (const ev of map(line)) {
         if (terminal) continue;
         if (ev.type === "final") {
