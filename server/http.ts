@@ -118,15 +118,19 @@ export function buildApp(deps: {
       clearInterval(ping);
       res.end();
     };
-    const unsubscribe = await manager.subscribe(
+    // close는 구독을 기다리기 전에 등록한다: subscribe가 저장 체인을 기다리는 동안 연결이 닫히면 이벤트를 놓친다
+    let unsubscribe: (() => void) | null = null;
+    res.on("close", () => {
+      unsubscribe?.();
+      end();
+    });
+    unsubscribe = await manager.subscribe(
       req.params.id,
       (e) => !closed && res.write(`data: ${JSON.stringify(e)}\n\n`),
       end,
     );
-    req.raw.on("close", () => {
-      unsubscribe?.();
-      end();
-    });
+    // 기다리는 사이 이미 닫혔으면 방금 등록된 구독을 바로 해제한다
+    if (closed) unsubscribe?.();
   });
 
   if (deps.webDist) {

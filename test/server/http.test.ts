@@ -3,6 +3,7 @@ import { buildApp } from "../../server/http.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
 import { cfgs, GateAgent, input, makeManager, waitFor } from "./helpers.ts";
 import type { FastifyInstance } from "fastify";
+import { request } from "node:http";
 
 const quick = (id: string) => new FakeAgent(id, () => [{ type: "text_delta", text: id }, { type: "final", text: id }]);
 let app: FastifyInstance;
@@ -163,4 +164,25 @@ it("주제 4000자는 허용", async () => {
   const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), topic: "가".repeat(4000) } });
   expect(res.statusCode).toBe(200);
   await waitFor(() => m.manager.runningId() === null);
+});
+
+describe("SSE 연결 종료", () => {
+  it("구독이 끝나기 전에 연결이 닫혀도 구독을 해제한다 (리스너·ping 누수 방지)", async () => {
+    const m = make();
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
+    await waitFor(() => m.manager.runningId() === null);
+    let resolveSub!: (u: () => void) => void;
+    let unsubscribed = false;
+    m.manager.subscribe = () => new Promise((r) => (resolveSub = r)) as any;
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const port = (app.server.address() as any).port;
+    const req = request({ host: "127.0.0.1", port, path: `/api/sessions/${id}/events` });
+    req.on("error", () => {});
+    req.end();
+    await waitFor(() => resolveSub !== undefined);
+    req.destroy();
+    await new Promise((r) => setTimeout(r, 50));
+    resolveSub(() => (unsubscribed = true));
+    await waitFor(() => unsubscribed);
+  });
 });
