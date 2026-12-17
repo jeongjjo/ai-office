@@ -1,7 +1,7 @@
 import type { AgentAdapter, Participant, Role, SessionEvent, SessionStatus } from "../types.ts";
 import { buildFallbackPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt } from "./prompts.ts";
 import { pickSummarizer } from "./participants.ts";
-import type { Said } from "./history.ts";
+import type { Followup, History, Said } from "./history.ts";
 
 export interface RunSessionOptions {
   topic: string;
@@ -13,6 +13,10 @@ export interface RunSessionOptions {
   signal: AbortSignal;
   emit: (e: SessionEvent) => void;
   turnTimeoutMs?: number;
+  /** 후속 질문: 이전 토론 상태에서 이어간다. rounds = 이번 후속 라운드 수 */
+  resume?: { question: string; history: History; resumeIds: Record<string, string> };
+  /** 턴이 새 CLI 세션 id를 돌려줄 때마다 호출 (영속화용) */
+  onResume?: (slotId: string, resumeId: string) => void;
 }
 
 export const DEFAULT_TURN_TIMEOUT_MS = 300_000;
@@ -32,12 +36,17 @@ class Stop extends Error {
 export async function runSession(opts: RunSessionOptions): Promise<{ status: SessionStatus; result?: string }> {
   const { topic, participants, rounds, emit, signal } = opts;
   const timeoutMs = opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
-  const resumeIds = new Map<string, string>();
-  const transcript: Said[] = [];
+  const { referenceDir, resume } = opts;
+  const resumeIds = new Map<string, string>(Object.entries(resume?.resumeIds ?? {}));
+  const transcript: Said[] = [...(resume?.history.transcript ?? [])];
   const lastSpokeAt = new Map<string, number>(); // slotId → 자기 발언 직후 transcript 길이
+  transcript.forEach((m, i) => lastSpokeAt.set(m.slotId, i + 1));
+  const startRound = resume?.history.nextRound ?? 1;
+  const previousResult = resume?.history.previousResult;
+  const followups: Followup[] = resume ? [...resume.history.followups, { question: resume.question, startRound }] : [];
 
-  const { referenceDir } = opts;
-  emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}) });
+  if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound });
+  else emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}) });
 
   async function runOnce(p: Participant, prompt: string, resumeId: string | undefined): Promise<TurnResult> {
     const adapter = opts.adapters[p.agentId];
@@ -88,7 +97,10 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     if (r.kind === "timeout") return fail(p, `응답 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
     if (r.kind === "error") return fail(p, r.message);
     if (!r.text.trim()) return fail(p, "빈 응답");
-    if (r.resumeId) resumeIds.set(p.slotId, r.resumeId);
+    if (r.resumeId) {
+      resumeIds.set(p.slotId, r.resumeId);
+      opts.onResume?.(p.slotId, r.resumeId);
+    }
     return r.text;
   }
 
@@ -98,16 +110,18 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   }
 
   try {
-    for (let round = 1; round <= rounds; round++) {
+    for (let local = 1; local <= rounds; local++) {
+      const round = startRound + local - 1; // 세션 전체 라운드 번호, 프롬프트는 구간 기준(local)
       for (const p of participants) {
         if (signal.aborted) throw new Stop("stopped");
         emit({ type: "turn_start", slotId: p.slotId, agentId: p.agentId, round, role: p.role });
         const since = lastSpokeAt.get(p.slotId) ?? 0;
         const newMessages = transcript.slice(since).filter((m) => m.slotId !== p.slotId);
+        const followup = resume && local === 1 ? { question: resume.question, previousResult } : undefined;
         const text = await speak(
           p,
-          buildTurnPrompt({ participant: p, round, totalRounds: rounds, topic, newMessages }),
-          () => buildFallbackPrompt({ participant: p, round, totalRounds: rounds, topic, transcript }),
+          buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup }),
+          () => buildFallbackPrompt({ participant: p, round: local, totalRounds: rounds, topic, transcript, followups, previousResult }),
         );
         transcript.push({ slotId: p.slotId, label: p.label, role: p.role, round, text });
         lastSpokeAt.set(p.slotId, transcript.length);
@@ -118,7 +132,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     if (signal.aborted) throw new Stop("stopped");
     const summarizer = pickSummarizer(participants);
     emit({ type: "summary_start", slotId: summarizer.slotId });
-    const summaryPrompt = buildSummaryPrompt({ topic, transcript });
+    const summaryPrompt = buildSummaryPrompt({ topic, transcript, followups, previousResult });
     const result = await speak(summarizer, summaryPrompt, () => summaryPrompt);
     emit({ type: "session_end", status: "done", result });
     return { status: "done", result };

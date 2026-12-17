@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { runSession, type RunSessionOptions } from "../../server/orchestrator/runSession.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
+import { CONVERGE_MARKER } from "../../server/orchestrator/prompts.ts";
+import type { History } from "../../server/orchestrator/history.ts";
 import type { AgentEvent, Participant, SessionEvent } from "../../server/types.ts";
 
 const P = (slotId: string, agentId: string, role: Participant["role"]): Participant => ({ slotId, agentId, role, label: slotId.toUpperCase() });
@@ -125,4 +127,85 @@ describe("runSession 참고 폴더", () => {
     expect(events[0]).toMatchObject({ type: "session_start", referenceDir: "/repo" });
   });
 });
+});
+
+describe("runSession 후속 재개", () => {
+  const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
+  const history: History = {
+    transcript: [
+      { slotId: "s1", label: "S1", role: "proposer", round: 2, text: "A2" },
+      { slotId: "s2", label: "S2", role: "critic", round: 2, text: "B2" },
+    ],
+    followups: [],
+    previousResult: "직전결론본문",
+    nextRound: 3,
+  };
+  const resume = { question: "권한 더 파봐", history, resumeIds: { s1: "ra", s2: "rb" } };
+
+  it("resume: session_start 대신 followup_start 먼저, turn_start 라운드 3,4", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const { events, promise } = setup({ a, b }, ps, { rounds: 2, resume });
+    await promise;
+    expect(events[0]).toEqual({ type: "followup_start", question: "권한 더 파봐", rounds: 2, startRound: 3 });
+    expect(events.some((e) => e.type === "session_start")).toBe(false);
+    expect(events.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && `${e.slotId}:${e.round}`))
+      .toEqual(["s1:3", "s2:3", "s1:4", "s2:4"]);
+  });
+
+  it("resume: 첫 호출에 저장된 resumeId 전달, 첫 턴 프롬프트에 질문과 직전 결론", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    await setup({ a, b }, ps, { rounds: 1, resume }).promise;
+    expect(a.calls[0].resumeId).toBe("ra");
+    expect(b.calls[0].resumeId).toBe("rb");
+    for (const c of [a.calls[0], b.calls[0]]) {
+      expect(c.prompt).toContain("권한 더 파봐");
+      expect(c.prompt).toContain("직전결론본문");
+    }
+  });
+
+  it("resume: 직전 구간에서 내 마지막 발언 이후 상대 발언이 첫 턴 프롬프트에 포함", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    await setup({ a, b }, ps, { rounds: 1, resume }).promise;
+    expect(a.calls[0].prompt).toContain("B2");
+    expect(a.calls[0].prompt).not.toContain("A2");
+    expect(b.calls[0].prompt).toContain("a0");
+    expect(b.calls[0].prompt).not.toContain("B2");
+  });
+
+  it("resume: 마지막 후속 라운드에만 수렴 지시, 결론 프롬프트에 직전 결론·질문", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    await setup({ a, b }, ps, { rounds: 2, resume }).promise;
+    expect(a.calls[0].prompt).not.toContain(CONVERGE_MARKER);
+    expect(a.calls[0].prompt).toContain("[후속 질문 · 라운드 1/2]");
+    expect(a.calls[1].prompt).toContain(CONVERGE_MARKER);
+    expect(a.calls[1].prompt).not.toContain("직전결론본문");
+    const summary = a.calls[2].prompt;
+    expect(summary).toContain("최신 결론 전체");
+    expect(summary).toContain("권한 더 파봐");
+    expect(summary).toContain("직전결론본문");
+  });
+
+  it("onResume: 성공 턴의 resumeId마다 (slotId, id) 호출, 결론 턴 포함", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`, `ra${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`, `rb${n}`));
+    const got: string[] = [];
+    await setup({ a, b }, ps, { rounds: 1, onResume: (s, r) => got.push(`${s}=${r}`) }).promise;
+    expect(got).toEqual(["s1=ra0", "s2=rb0", "s1=ra1"]);
+  });
+
+  it("resume 폴백: resumeId 턴 error → 폴백 프롬프트에 이전 기록과 후속 질문 구분선", async () => {
+    const a = new FakeAgent("a", (i, n) => (i.resumeId ? [{ type: "error", message: "resume 실패" }] : speak(`a${n}`)));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const { promise } = setup({ a, b }, ps, { rounds: 1, resume });
+    expect((await promise).status).toBe("done");
+    const fb = a.calls[1].prompt;
+    expect(a.calls[1].resumeId).toBeUndefined();
+    expect(fb).toContain("A2");
+    expect(fb).toContain("후속 질문: 권한 더 파봐");
+    expect(fb).toContain("직전결론본문");
+  });
 });
