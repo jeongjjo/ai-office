@@ -79,6 +79,8 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       );
       return { ...base, status: e.status, result: e.result, messages, slotStates };
     }
+    case "followup_start":
+      return base;
     case "error":
       return {
         ...base,

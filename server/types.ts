@@ -47,6 +47,7 @@ export type SessionEvent =
   | { type: "text_delta"; slotId: string; text: string; replace?: boolean } // replace: 재접속 복원용 전체 텍스트
   | { type: "turn_end"; slotId: string; round: number; text: string }
   | { type: "summary_start"; slotId: string }
+  | { type: "followup_start"; question: string; rounds: number; startRound: number }
   | { type: "session_end"; status: SessionStatus; result?: string }
   | { type: "error"; slotId?: string; message: string };
 
@@ -58,6 +59,7 @@ export interface SessionMeta {
   participants: Participant[];
   rounds: number;
   referenceDir?: string;
+  resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
   status: SessionStatus;
   createdAt: string;
   endedAt?: string;
@@ -73,4 +75,9 @@ export interface CreateSessionInput {
   participants: { agentId: string; role: Role }[];
   rounds: number;
   referenceDir?: string;
+}
+
+export interface FollowupInput {
+  question: string;
+  rounds: number;
 }

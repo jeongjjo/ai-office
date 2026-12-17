@@ -1,6 +1,7 @@
 import type { AgentAdapter, Participant, Role, SessionEvent, SessionStatus } from "../types.ts";
 import { buildFallbackPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt } from "./prompts.ts";
 import { pickSummarizer } from "./participants.ts";
+import type { Said } from "./history.ts";
 
 export interface RunSessionOptions {
   topic: string;
@@ -16,7 +17,6 @@ export interface RunSessionOptions {
 
 export const DEFAULT_TURN_TIMEOUT_MS = 300_000;
 
-type Said = { slotId: string; label: string; role: Role; round: number; text: string };
 type TurnResult =
   | { kind: "ok"; text: string; resumeId?: string }
   | { kind: "error"; message: string }
