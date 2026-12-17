@@ -1,4 +1,4 @@
-import type { AgentConfig, CreateSessionInput, SessionMeta } from "../server/types.ts";
+import type { AgentConfig, CreateSessionInput, FollowupInput, SessionMeta } from "../server/types.ts";
 
 export type AgentInfo = AgentConfig & { available: boolean };
 
@@ -12,6 +12,10 @@ export const fetchAgents = () => fetch("/api/agents").then((r) => json<AgentInfo
 export const listSessions = () => fetch("/api/sessions").then((r) => json<SessionMeta[]>(r));
 export const createSession = (input: CreateSessionInput) =>
   fetch("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) }).then((r) =>
+    json<{ id: string }>(r),
+  );
+export const followupSession = (id: string, input: FollowupInput) =>
+  fetch(`/api/sessions/${id}/followups`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) }).then((r) =>
     json<{ id: string }>(r),
   );
 export const stopSession = (id: string) => fetch(`/api/sessions/${id}/stop`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);

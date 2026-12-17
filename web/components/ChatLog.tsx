@@ -33,6 +33,14 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
         </div>
       )}
       {view.messages.map((m, i) => {
+        if (m.round === "followup") {
+          return (
+            <div key={i} className="followup-divider">
+              <span>💬 후속 질문 {m.ordinal}</span>
+              <p>{m.text}</p>
+            </div>
+          );
+        }
         const p = bySlot.get(m.slotId);
         const a = p ? byAgent.get(p.agentId) : undefined;
         return (
@@ -41,7 +49,7 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
             <div className="msg-body">
               <div className="msg-head">
                 <b>{p?.label}</b>
-                <span>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? "결론 정리" : `R${m.round}`}</span>
+                <span>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? `결론 정리 (${m.ordinal ?? 1}차)` : `R${m.round}`}</span>
               </div>
               {m.text ? <Markdown>{m.text}</Markdown> : <p className="typing">생각 중…</p>}
             </div>

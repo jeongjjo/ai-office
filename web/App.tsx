@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { createSession, fetchAgents, listSessions, stopSession, type AgentInfo } from "./api.ts";
+import { createSession, fetchAgents, followupSession, listSessions, stopSession, type AgentInfo } from "./api.ts";
 import { useSessionStream } from "./useSessionStream.ts";
 import { NewSessionForm } from "./components/NewSessionForm.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { ChatLog } from "./components/ChatLog.tsx";
 import { ResultCard } from "./components/ResultCard.tsx";
 import { SessionList } from "./components/SessionList.tsx";
+import { FollowupForm } from "./components/FollowupForm.tsx";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [selected, setSelected] = useState<string | null>(() => new URLSearchParams(location.search).get("s"));
   const [showForm, setShowForm] = useState(!selected);
-  const view = useSessionStream(showForm ? null : selected);
+  const [generation, setGeneration] = useState(0);
+  const view = useSessionStream(showForm ? null : selected, generation);
 
   const refresh = useCallback(() => listSessions().then(setSessions).catch(() => {}), []);
   useEffect(() => {
@@ -66,6 +68,16 @@ export function App() {
             <StatusBar view={view} agents={agents} onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined} />
             <ChatLog view={view} agents={agents} />
             <ResultCard view={view} />
+            {selected && view.status !== "running" && view.status !== "idle" && (
+              <FollowupForm
+                disabled={running}
+                onSubmit={async (question, rounds) => {
+                  await followupSession(selected, { question, rounds });
+                  await refresh();
+                  setGeneration((g) => g + 1);
+                }}
+              />
+            )}
           </>
         )}
       </main>

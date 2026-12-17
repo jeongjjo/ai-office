@@ -5,7 +5,12 @@ import { ROLE_LABELS, SLOT_LABELS } from "../labels.ts";
 export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onStop?: () => void }) {
   const { view, agents } = props;
   const byId = new Map(agents.map((a) => [a.id, a]));
-  const progress = view.rounds ? Math.min(view.currentRound / view.rounds, 1) : 0;
+  // 후속 구간이면 진행 표시를 구간 기준으로
+  const seg = view.segment;
+  const done = seg ? Math.max(view.currentRound - seg.startRound + 1, 0) : view.currentRound;
+  const total = seg ? seg.rounds : view.rounds;
+  const progress = total ? Math.min(done / total, 1) : 0;
+  const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}R${done || 0} / ${total}`;
   return (
     <div className="status-bar">
       {view.participants.map((p) => {
@@ -25,7 +30,7 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
         );
       })}
       <div className="round">
-        <span>{view.messages.at(-1)?.round === "summary" ? "결론 정리" : `R${view.currentRound || 0} / ${view.rounds}`}</span>
+        <span>{view.messages.at(-1)?.round === "summary" ? "결론 정리" : roundLabel}</span>
         <div className="progress"><div style={{ width: `${progress * 100}%` }} /></div>
       </div>
       {view.status === "running" && props.onStop && (
