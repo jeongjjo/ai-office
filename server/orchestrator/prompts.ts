@@ -2,6 +2,9 @@ import type { Participant, Role } from "../types.ts";
 import type { Followup } from "./history.ts";
 
 export const CONVERGE_MARKER = "[마지막 라운드: 수렴]";
+/** 결론 프롬프트는 항상 이 문장으로 시작한다 (데모 어댑터 등이 결론 요청을 판별하는 기준) */
+export const SUMMARY_PROMPT_PREFIX = "토론이 끝났다.";
+export const isSummaryPrompt = (prompt: string) => prompt.startsWith(SUMMARY_PROMPT_PREFIX);
 export const SUMMARY_SECTIONS = ["## 결론 요약", "## 근거", "## 남은 이견", "## 다음 액션"] as const;
 
 const ROLE_NAMES: Record<Role, string> = { proposer: "제안자", critic: "비판자", free: "자유 토론자" };

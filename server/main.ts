@@ -6,29 +6,11 @@ import { acquireLock, LockedError } from "./lock.ts";
 import { SessionManager } from "./sessionManager.ts";
 import { SessionStore } from "./store/sessionStore.ts";
 import { checkAvailability, createAdapter, loadAgentConfigs } from "./agents/registry.ts";
-import { FakeAgent } from "./agents/fake.ts";
-import type { AgentAdapter, AgentConfig, AgentEvent } from "./types.ts";
+import { demoAdapter } from "./agents/demo.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const PORT = Number(process.env.PORT ?? 4317);
 const FAKE = process.env.COMM_FAKE === "1";
-
-/** COMM_FAKE=1: 실제 CLI 대신 지연 있는 가짜 발언으로 UI를 확인하는 데모 모드 */
-function demoAdapter(cfg: AgentConfig): AgentAdapter {
-  return new FakeAgent(cfg.id, (input, n) => {
-    const text = input.prompt.includes("## 결론 요약")
-      ? "## 결론 요약\n데모 결론입니다.\n\n## 근거\n- 데모 근거\n\n## 남은 이견\n- 없음\n\n## 다음 액션\n- 실제 CLI로 실행해보기"
-      : `**${cfg.displayName}** 데모 발언 #${n + 1}. 이 문장은 스트리밍처럼 조금씩 나타납니다. 실제 실행에서는 CLI 응답이 여기에 표시됩니다.`;
-    const chunks = text.match(/.{1,12}/gs) ?? [text];
-    const events: AgentEvent[] = [
-      { type: "status", state: "thinking" },
-      { type: "status", state: "tool", detail: "웹 검색" },
-      ...chunks.map((c) => ({ type: "text_delta" as const, text: c })),
-      { type: "final", text, resumeId: `demo-${cfg.id}` },
-    ];
-    return events;
-  }, 120);
-}
 
 const agentConfigs = loadAgentConfigs(join(ROOT, "agents.json"));
 const availability = FAKE
