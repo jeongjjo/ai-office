@@ -104,6 +104,12 @@ export class SessionStore {
     });
   }
 
+  /** 저장이 계속 실패할 때 메모리(캐시)에서만 종료 상태로 바꾼다. 디스크는 재시작 시 markInterrupted가 정리한다 */
+  markEndedInMemory(id: string, status: SessionStatus): void {
+    const rec = this.cache.get(id);
+    if (rec) rec.meta = { ...rec.meta, status, endedAt: new Date().toISOString() };
+  }
+
   /** 임시 파일 → rename으로 원자적으로 교체한다 */
   private async replaceFile(target: string, content: string): Promise<void> {
     const tmp = `${target}.${process.pid}.tmp`;

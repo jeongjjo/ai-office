@@ -143,7 +143,12 @@ export class SessionManager {
       });
   }
 
-  /** 종료 이벤트·결과를 저장하고 전파한다. 결과 저장에 실패하면 오류를 남기고 failed로 끝낸다. */
+  /**
+   * 종료 이벤트·결과를 저장하고 전파한다. 결과 저장에 실패하면 오류를 남기고 failed로 끝낸다.
+   * 오류 기록과 실패 종료 저장은 각각 따로 시도하고, 둘 다 못 쓰면(디스크 가득 참 등) 메모리 상태라도
+   * failed로 바꾸고 구독자에게 종료를 알린다 — running으로 남으면 후속 질문·새 세션이 막히고 SSE가 재접속을 반복한다.
+   * 디스크엔 running으로 남을 수 있지만 재시작 시 markInterrupted가 정리한다.
+   */
   private async end(run: Running, status: SessionStatus, result?: string) {
     try {
       this.broadcast(run, await this.deps.store.finish(run.id, status, result));
@@ -151,11 +156,19 @@ export class SessionManager {
     } catch (err) {
       console.error("[session] 종료 저장 실패", err);
     }
+    const error: SessionEvent = { type: "error", message: "결과 저장 실패: 세션을 실패로 종료합니다" };
     try {
-      await this.record(run, { type: "error", message: `결과 저장 실패: 세션을 실패로 종료합니다` });
+      await this.record(run, error);
+    } catch (err) {
+      console.error("[session] 오류 이벤트 저장 실패", err);
+      this.broadcast(run, { ...error, seq: run.lastSeq + 1, ts: new Date().toISOString() });
+    }
+    try {
       this.broadcast(run, await this.deps.store.finish(run.id, "failed"));
     } catch (err) {
-      console.error("[session] 실패 종료도 저장하지 못함", err);
+      console.error("[session] 실패 종료도 저장하지 못함 — 메모리에서만 failed 처리", err);
+      this.deps.store.markEndedInMemory(run.id, "failed");
+      this.broadcast(run, { type: "session_end", status: "failed", seq: run.lastSeq + 1, ts: new Date().toISOString() });
     }
   }
 

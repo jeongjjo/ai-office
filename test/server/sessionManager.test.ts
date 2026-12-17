@@ -221,4 +221,28 @@ describe("SessionManager 저장 실패", () => {
     await waitFor(() => manager.runningId() === null);
     expect((await store.get(id))!.meta.status).toBe("done");
   });
+
+  it("저장소에 전혀 못 쓰면: 메모리 상태는 failed, 구독자는 failed 종료 수신, 복구 후 후속 가능", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store, root } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) !== "");
+    const got: StoredEvent[] = [];
+    let ended = false;
+    await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
+    const dir = join(root, "data");
+    chmodSync(dir, 0o500);
+    try {
+      await waitFor(() => (gate.release(), manager.runningId() === null));
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(ended).toBe(true);
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+    expect(got.some((e) => e.type === "error")).toBe(true);
+    expect((await store.get(id))!.meta.status).toBe("failed");
+    await manager.continue(id, fq);
+    await waitFor(() => (gate.release(), manager.runningId() === null));
+    expect((await store.get(id))!.meta.status).toBe("done");
+  });
 });
