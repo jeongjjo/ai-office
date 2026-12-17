@@ -1,0 +1,4 @@
+[
+  { "id": "claude", "displayName": "Claude", "adapter": "claude-cli", "color": "#d97757", "avatar": "🧑‍💻" },
+  { "id": "codex", "displayName": "Codex", "adapter": "codex-cli", "color": "#10a37f", "avatar": "🧑‍🔧" }
+]
