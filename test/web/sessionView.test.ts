@@ -51,7 +51,7 @@ describe("reduceView", () => {
 
   it("summary_start: summary 메시지 추가, session_end done: 결과·모든 슬롯 idle", () => {
     let v = reduceView(started(), ev({ type: "summary_start", slotId: "s1" }));
-    expect(v.messages.at(-1)).toEqual({ slotId: "s1", round: "summary", text: "", done: false });
+    expect(v.messages.at(-1)).toEqual({ slotId: "s1", round: "summary", text: "", done: false, ordinal: 1 });
     v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "결" }));
     v = reduceView(v, ev({ type: "session_end", status: "done", result: "결론" }));
     expect(v.status).toBe("done");
@@ -89,4 +89,58 @@ describe("reduceView 참고 폴더", () => {
     expect(v.referenceDir).toBe("/repo");
   });
 });
+});
+
+describe("reduceView 후속 구간", () => {
+  const firstSegment = (): StoredEvent[] => {
+    seq = 0;
+    return [
+      ev({ type: "session_start", topic: "주제", participants: ps, rounds: 1 }),
+      ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }),
+      ev({ type: "turn_end", slotId: "s1", round: 1, text: "a1" }),
+      ev({ type: "turn_start", slotId: "s2", agentId: "codex", round: 1, role: "critic" }),
+      ev({ type: "turn_end", slotId: "s2", round: 1, text: "b1" }),
+      ev({ type: "summary_start", slotId: "s1" }),
+      ev({ type: "session_end", status: "done", result: "결론1" }),
+    ];
+  };
+  const followup = () => ev({ type: "followup_start", question: "더 파봐", rounds: 2, startRound: 2 });
+
+  it("followup_start: running, error 초기화, 구분선 메시지(ordinal 1), segment 설정, 슬롯 idle", () => {
+    const before = { ...run(...firstSegment()), error: "이전 오류", slotStates: { s1: { state: "error" as const }, s2: { state: "idle" as const } } };
+    const v = reduceView(before, followup());
+    expect(v.status).toBe("running");
+    expect(v.error).toBeUndefined();
+    expect(v.messages.at(-1)).toEqual({ slotId: "", round: "followup", text: "더 파봐", done: true, ordinal: 1 });
+    expect(v.segment).toEqual({ index: 1, startRound: 2, rounds: 2 });
+    expect(v.slotStates).toEqual({ s1: { state: "idle" }, s2: { state: "idle" } });
+    expect(v.result).toBe("결론1");
+  });
+
+  it("summary 메시지 ordinal 1, 2 증가", () => {
+    const v = run(...firstSegment(), followup(), ev({ type: "summary_start", slotId: "s1" }));
+    expect(v.messages.filter((m) => m.round === "summary").map((m) => m.ordinal)).toEqual([1, 2]);
+  });
+
+  it("후속 session_end{stopped} (result 없음): view.result는 직전 결론 유지", () => {
+    const v = run(...firstSegment(), followup(), ev({ type: "session_end", status: "stopped" }));
+    expect(v.status).toBe("stopped");
+    expect(v.result).toBe("결론1");
+  });
+
+  it("2구간 전체 리플레이 = 라이브 결과, 같은 이벤트 재수신 시 변화 없음", () => {
+    const all = [
+      ...firstSegment(), followup(),
+      ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 2, role: "proposer" }),
+      ev({ type: "turn_end", slotId: "s1", round: 2, text: "a2" }),
+      ev({ type: "summary_start", slotId: "s1" }),
+      ev({ type: "session_end", status: "done", result: "결론2" }),
+    ];
+    const v = run(...all);
+    expect(v.status).toBe("done");
+    expect(v.result).toBe("결론2");
+    expect(v.messages.map((m) => (m.round === "summary" ? `S${m.ordinal}:${m.text}` : m.round === "followup" ? `F:${m.text}` : m.text)))
+      .toEqual(["a1", "b1", "S1:결론1", "F:더 파봐", "a2", "S2:결론2"]);
+    expect(all.reduce(reduceView, v)).toBe(v);
+  });
 });

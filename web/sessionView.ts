@@ -3,9 +3,10 @@ import type { Participant, SessionStatus, StoredEvent } from "../server/types.ts
 export type SlotState = "idle" | "thinking" | "tool" | "writing" | "error";
 export interface ViewMessage {
   slotId: string;
-  round: number | "summary";
+  round: number | "summary" | "followup"; // followup: 후속 질문 구분선 (slotId "", text = 질문)
   text: string;
   done: boolean;
+  ordinal?: number; // summary: 몇 번째 결론, followup: 몇 번째 후속 질문
 }
 export interface SessionView {
   topic: string;
@@ -13,6 +14,7 @@ export interface SessionView {
   participants: Participant[];
   rounds: number;
   currentRound: number;
+  segment?: { index: number; startRound: number; rounds: number }; // 진행 중/마지막 후속 구간
   slotStates: Record<string, { state: SlotState; detail?: string }>;
   messages: ViewMessage[];
   status: SessionStatus | "idle";
@@ -24,6 +26,8 @@ export interface SessionView {
 export const initialView: SessionView = {
   topic: "", participants: [], rounds: 0, currentRound: 0, slotStates: {}, messages: [], status: "idle", lastSeq: 0,
 };
+
+const countOf = (v: SessionView, round: ViewMessage["round"]) => v.messages.filter((m) => m.round === round).length;
 
 const allIdle = (ps: Participant[]) => Object.fromEntries(ps.map((p) => [p.slotId, { state: "idle" as SlotState }]));
 
@@ -53,7 +57,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       return {
         ...base,
         slotStates: { ...allIdle(v.participants), [e.slotId]: { state: "thinking" } },
-        messages: [...v.messages, { slotId: e.slotId, round: "summary", text: "", done: false }],
+        messages: [...v.messages, { slotId: e.slotId, round: "summary", text: "", done: false, ordinal: countOf(v, "summary") + 1 }],
       };
     case "status":
       return { ...base, slotStates: { ...v.slotStates, [e.slotId]: e.detail ? { state: e.state, detail: e.detail } : { state: e.state } } };
@@ -77,10 +81,20 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       const slotStates = Object.fromEntries(
         Object.entries(v.slotStates).map(([k, s]) => [k, s.state === "error" ? s : { state: "idle" as SlotState }]),
       );
-      return { ...base, status: e.status, result: e.result, messages, slotStates };
+      // 결론 없이 끝난 후속 구간(중지·실패)은 직전 결론을 유지한다
+      return { ...base, status: e.status, result: e.result ?? v.result, messages, slotStates };
     }
-    case "followup_start":
-      return base;
+    case "followup_start": {
+      const index = countOf(v, "followup") + 1;
+      return {
+        ...base,
+        status: "running",
+        error: undefined,
+        segment: { index, startRound: e.startRound, rounds: e.rounds },
+        slotStates: allIdle(v.participants),
+        messages: [...v.messages, { slotId: "", round: "followup", text: e.question, done: true, ordinal: index }],
+      };
+    }
     case "error":
       return {
         ...base,
