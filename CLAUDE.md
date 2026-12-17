@@ -13,6 +13,9 @@
 - 종료 이벤트(`session_end`)는 runSession이 emit해도 SessionManager가 버리고 `store.finish`가 저장·전파한다(저장 확정 전 완료 표시 방지). 새 종료 경로를 만들면 finish를 거쳐야 한다.
 - `COMM_FAKE=1` 데모 서버는 `data/demo-sessions`·`workspaces/demo`를 쓴다(실제 기록과 분리).
 - AI 출력 마크다운은 반드시 `web/components/SafeMarkdown.tsx`로 렌더링한다(이미지 자동 로드 = 데이터 유출 경로).
+- Codex `read-only` 샌드박스는 셸 명령 실행을 막지 않는다. 참고 폴더 없을 때만 `--disable shell_tool --disable unified_exec`(Codex는 셸로만 파일을 읽으므로 참고 폴더가 있으면 켜야 함).
+- 서버는 `<sessionsDir>/.server.lock`을 잡은 뒤에만 `markInterrupted`를 돈다. 같은 저장소로 두 번째 서버를 띄우면 즉시 종료된다.
+- SSE 클라이언트는 연결이 열릴 때마다 상태를 리셋하고 리플레이로 재구성한다(크래시 후 seq가 되돌아갈 수 있음). seq 중복 제거는 한 연결 안에서만 유효하다.
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
 - 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).

@@ -35,7 +35,8 @@ npm run build && npm start   # 빌드본을 서버 하나로 → http://127.0.0.
 ## 권한 정책 (토론 모드)
 
 - 모든 참가자가 웹 검색을 쓸 수 있다.
-- 파일 수정과 명령 실행은 막혀 있다.
+- 파일 수정은 막혀 있다. Claude는 Bash를 쓸 수 없다.
+- Codex는 참고 폴더가 없으면 셸 도구를 끈다(`--disable shell_tool --disable unified_exec`). 참고 폴더가 있으면 셸로 파일을 읽어야 해서 켜 둔다. 이때는 `read-only` 샌드박스가 쓰기만 막고, 읽기 명령(cat, rg 등)은 실행된다.
 - Claude는 작업 폴더 밖 파일을 읽을 수 없다. `Read`를 허용 목록에 넣지 않아 기본 권한 규칙으로 거부된다.
 - **한계:** Codex는 `read-only` 샌드박스에서도 작업 폴더 밖 파일을 읽을 수 있다. 현재는 시스템 프롬프트로만 금지하고 있으니, 민감한 파일이 있는 환경에서는 주의해야 한다.
 - Claude는 `--setting-sources project --strict-mcp-config` 옵션으로 실행한다. 그래서 사용자의 훅, 플러그인, MCP 설정을 불러오지 않는다.
