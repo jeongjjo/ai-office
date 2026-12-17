@@ -26,6 +26,10 @@
 - 같은 턴 안에서 출력을 다시 시작할 때(resume 폴백 등)는 `text_delta{text:"", replace:true}`로 열린 발언을 먼저 비운다.
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
+- Codex code mode(JS `tools.exec_command`)로 돈 명령은 `exec --json`에 `command_execution` 항목이 안 나온다 → UI "명령 실행" 상태도 안 뜬다. 호출 원문은 세션 기록 `~/.codex/sessions/**/rollout-*-<threadId>.jsonl`의 `custom_tool_call`에만 있다(권한 실측이 여기서 읽음).
+- `codex sandbox`(0.169)는 `-P <권한 프로필>`이 필수이고 `sandbox_mode`·`sandbox_workspace_write.*` `-c`를 무시한다. 같은 정책은 `-P x -c 'permissions.x.extends=":workspace"' -c 'permissions.x.filesystem={":tmpdir"="none", ":slash_tmp"="none"}'`로 만든다. 기본 `:workspace`는 /tmp·$TMPDIR 쓰기 허용(실측).
+- Codex `exec`는 사용자 `~/.codex/config.toml`의 MCP 서버·플러그인(브라우저 등)을 그대로 불러온다. 구현자 실측에서 브라우저 MCP로 네트워크를 시도했다. `-c mcp_servers.<이름>.enabled=false`는 먹지만 `-c mcp_servers={}`는 병합돼서 안 꺼진다.
+- Claude 구현자(acceptEdits)는 복사본 안이어도 `.git/hooks`·`.claude/settings.json` 쓰기가 거부됐다(실측). Codex workspace-write도 `.git/hooks` 쓰기 거부.
 - 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).
 - 재접속 합성 델타는 `seq = lastSeq + 0.5`(소수) + `replace: true`. 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적하면 텍스트가 중복된다.
 - CLI는 `detached`로 띄우고 `process.kill(-pid)`로 그룹째 죽인다. 직계 자식만 죽이면 손자 프로세스가 stdout을 물고 있어 스트림이 안 끝난다.
