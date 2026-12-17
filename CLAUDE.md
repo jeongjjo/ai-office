@@ -17,6 +17,9 @@
 - 서버는 저장소 잠금(경로 해시로 정한 127.0.0.1:40000~49999 포트 독점, `server/lock.ts`)을 잡은 뒤에만 `markInterrupted`·`reconcileResults`를 돈다. PID 파일 잠금은 생성~기록·회수 경쟁이 있어 버렸다. 무관한 프로그램이 그 포트를 쓰면 잠긴 것으로 보인다.
 - 주제는 Claude `--append-system-prompt` 인자에 들어가므로 4000자 상한(`MAX_TOPIC_LENGTH`)을 지킨다. 가변 길이 입력을 인자로 넘기는 코드를 새로 만들지 말 것.
 - SSE 클라이언트는 연결이 열릴 때마다 상태를 리셋하고 리플레이로 재구성한다(크래시 후 seq가 되돌아갈 수 있음). seq 중복 제거는 한 연결 안에서만 유효하다.
+- Codex JSONL `error`는 재연결 중에도 나온다 → 턴 실패가 아니다. 실패는 `turn.failed`나 final 없는 종료로만 확정한다.
+- `runCli`는 final을 프로세스 종료 후에 내보낸다(유예 15초). 소비자가 final 직후 멈춰도 CLI 정리 작업(세션 저장)이 끊기지 않게 하려는 것이다.
+- 결론 요청 판별은 `isSummaryPrompt`(결론 프롬프트 시작 문구)로 한다. 섹션 제목으로 찾으면 직전 결론을 담은 후속 턴과 헷갈린다.
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
 - Codex `read-only` 샌드박스는 읽기를 막지 않는다.
 - 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).
