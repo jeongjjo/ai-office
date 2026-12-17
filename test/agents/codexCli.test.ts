@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
+import { CODEX_WRITE_CONFIG, buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
@@ -124,4 +124,34 @@ describe("codexCwd", () => {
     expect(codexCwd({ cwd: "/ws" })).toBe("/ws");
   });
 });
+});
+
+describe("buildCodexArgs 구현자", () => {
+  const must = [
+    '-c sandbox_mode="workspace-write"',
+    "-c sandbox_workspace_write.network_access=false",
+    "-c sandbox_workspace_write.exclude_slash_tmp=true",
+    "-c sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    '-c web_search="disabled"',
+  ];
+  for (const [name, extra] of [["신규", {}], ["resume", { resumeId: "th-1" }]] as const) {
+    it(`${name}: workspace-write·tmp 제외·네트워크 차단, 셸은 켬`, () => {
+      const joined = buildCodexArgs({ ...base, ...extra, writable: true }).join(" ");
+      for (const m of must) expect(joined).toContain(m);
+      expect(joined).not.toContain("read-only");
+      expect(joined).not.toContain("--disable shell_tool");
+      expect(joined).not.toContain('web_search="live"');
+    });
+  }
+
+  it("구현자는 참고 폴더가 있어도 복사본(cwd)에서 돈다", () => {
+    expect(codexCwd({ cwd: "/w", referenceDir: "/r", writable: true })).toBe("/w");
+    expect(codexCwd({ cwd: "/w", referenceDir: "/r" })).toBe("/r");
+  });
+
+  it("CODEX_WRITE_CONFIG는 -c 쌍 목록이고 구현자 인자에 그대로 들어간다", () => {
+    expect(CODEX_WRITE_CONFIG.length % 2).toBe(0);
+    for (let i = 0; i < CODEX_WRITE_CONFIG.length; i += 2) expect(CODEX_WRITE_CONFIG[i]).toBe("-c");
+    expect(buildCodexArgs({ ...base, writable: true }).join(" ")).toContain(CODEX_WRITE_CONFIG.join(" "));
+  });
 });

@@ -8,12 +8,28 @@ const ITEM_LABELS: Record<string, string> = {
   mcp_tool_call: "도구 호출",
 };
 
+/**
+ * 구현자 샌드박스 설정(-c 쌍). B 기준: 명령은 허용하고, cwd 밖 쓰기와 네트워크를 막는다.
+ * 기본 workspace-write는 /tmp·$TMPDIR 쓰기를 허용하므로 둘 다 명시적으로 제외한다.
+ * 권한 실측(scripts/probe-perms.ts)의 codex sandbox 단독 검사도 같은 값을 쓴다.
+ */
+export const CODEX_WRITE_CONFIG: string[] = [
+  "-c", 'sandbox_mode="workspace-write"',
+  "-c", "sandbox_workspace_write.network_access=false",
+  "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+  "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+  "-c", 'web_search="disabled"',
+];
+
 export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
-  const common = ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+  const common = input.writable
+    ? ["--json", ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
+    : ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
   // read-only 샌드박스는 쓰기만 막고 셸 명령 실행은 허용한다. 참고 폴더가 없으면 읽을 것도 없으니 셸 도구를 끈다.
   // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
-  if (!input.referenceDir) common.push("--disable", "shell_tool", "--disable", "unified_exec");
+  // 구현자는 셸로 파일을 읽고 고치므로 항상 켠다.
+  if (!input.writable && !input.referenceDir) common.push("--disable", "shell_tool", "--disable", "unified_exec");
   if (model) common.push("-m", model);
   // 프롬프트는 "-"로 stdin에서 읽게 한다: 누적 기록이 길어지면 argv 한도(E2BIG)를 넘는다
   return input.resumeId
@@ -26,8 +42,12 @@ export function codexPrompt(input: Pick<AgentRunInput, "systemPrompt" | "prompt"
   return `${input.systemPrompt}\n\n---\n\n${input.prompt}`;
 }
 
-/** 참고 폴더가 있으면 그 폴더에서 실행해 상대경로로 코드를 읽게 한다 (read-only 샌드박스는 유지) */
-export function codexCwd(input: Pick<AgentRunInput, "cwd" | "referenceDir">): string {
+/**
+ * 참고 폴더가 있으면 그 폴더에서 실행해 상대경로로 코드를 읽게 한다 (read-only 샌드박스는 유지).
+ * 구현자는 workspace-write 범위가 cwd이므로 반드시 복사본(cwd)에서 돈다.
+ */
+export function codexCwd(input: Pick<AgentRunInput, "cwd" | "referenceDir" | "writable">): string {
+  if (input.writable) return input.cwd;
   return input.referenceDir ?? input.cwd;
 }
 

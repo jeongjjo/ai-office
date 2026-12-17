@@ -12,8 +12,13 @@ export function buildClaudeArgs(input: Omit<AgentRunInput, "signal" | "cwd">, mo
     // 사용자 훅·플러그인·MCP를 불러오지 않는다 (부작용·비용 차단, 실측)
     "--setting-sources", "project", "--strict-mcp-config",
     // Read를 허용 목록에 넣지 않아야 cwd 밖 읽기가 기본 권한 규칙으로 거부된다 (실측)
-    "--allowedTools", "WebSearch", "WebFetch",
-    "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit",
+    ...(input.writable
+      ? // 구현자(B 기준): cwd 안 편집만 허용. 명령·네트워크·하위 에이전트(Bash 상속 가능)는 막는다
+        ["--permission-mode", "acceptEdits",
+         "--allowedTools", "Edit", "Write",
+         "--disallowedTools", "Bash", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]
+      : ["--allowedTools", "WebSearch", "WebFetch",
+         "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit"]),
     "--append-system-prompt", input.systemPrompt,
   ];
   // --add-dir 폴더는 Read 허용 없이도 읽히고, 그 밖은 계속 거부된다 (실측)

@@ -85,3 +85,35 @@ describe("buildClaudeArgs 참고 폴더", () => {
   });
 });
 });
+
+describe("buildClaudeArgs 구현자", () => {
+  const span = (args: string[], flag: string) => {
+    const i = args.indexOf(flag);
+    const rest = args.slice(i + 1);
+    const end = rest.findIndex((a) => a.startsWith("--"));
+    return end === -1 ? rest : rest.slice(0, end);
+  };
+
+  it("writable이면 acceptEdits + Edit/Write만 허용, 명령·네트워크·하위 에이전트 차단", () => {
+    const args = buildClaudeArgs({ ...base, writable: true });
+    expect(span(args, "--permission-mode")).toEqual(["acceptEdits"]);
+    expect(span(args, "--allowedTools")).toEqual(["Edit", "Write"]);
+    const denied = span(args, "--disallowedTools");
+    for (const t of ["Bash", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]) expect(denied).toContain(t);
+    expect(args).not.toContain("Read");
+  });
+
+  it("writable이 없으면 기존 토론 인자 그대로", () => {
+    const args = buildClaudeArgs(base);
+    expect(span(args, "--allowedTools")).toEqual(["WebSearch", "WebFetch"]);
+    expect(span(args, "--disallowedTools")).toEqual(["Bash", "Edit", "Write", "NotebookEdit"]);
+    expect(args).not.toContain("--permission-mode");
+  });
+
+  it("writable + resumeId면 구현자 플래그와 --resume이 공존", () => {
+    const args = buildClaudeArgs({ ...base, writable: true, resumeId: "abc" });
+    expect(span(args, "--permission-mode")).toEqual(["acceptEdits"]);
+    expect(span(args, "--allowedTools")).toEqual(["Edit", "Write"]);
+    expect(span(args, "--resume")).toEqual(["abc"]);
+  });
+});
