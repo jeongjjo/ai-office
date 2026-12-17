@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { createSession, fetchAgents, followupSession, listSessions, stopSession, type AgentInfo } from "./api.ts";
+import { concludeSession, createSession, fetchAgents, followupSession, listSessions, stopSession, type AgentInfo } from "./api.ts";
 import { useSessionStream } from "./useSessionStream.ts";
 import { NewSessionForm } from "./components/NewSessionForm.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
@@ -90,14 +90,16 @@ export function App() {
           )
         ) : (
           <>
-            <StatusBar view={view} agents={agents} onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined} />
+            <StatusBar key={`status-${selected}`} view={view} agents={agents}
+              onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined}
+              onConclude={selected ? () => concludeSession(selected) : undefined} />
             <ChatLog key={selected} view={view} agents={agents} />
             <ResultCard key={`result-${selected}`} view={view} />
             {selected && view.status !== "running" && view.status !== "idle" && (
               <FollowupForm
                 disabled={running}
                 onSubmit={async (question, rounds) => {
-                  await followupSession(selected, { question, rounds });
+                  await followupSession(selected, { question, ...rounds });
                   await refresh();
                   setGeneration((g) => g + 1);
                 }}

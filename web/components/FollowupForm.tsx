@@ -1,9 +1,10 @@
 import { useState } from "react";
+import { parseRoundsChoice, RoundsSelect, type RoundsChoice } from "./RoundsSelect.tsx";
 
 /** 끝난 세션 아래에서 후속 질문 + 라운드 수를 보내 같은 세션을 이어간다 */
-export function FollowupForm(props: { disabled: boolean; onSubmit: (question: string, rounds: number) => Promise<void> }) {
+export function FollowupForm(props: { disabled: boolean; onSubmit: (question: string, rounds: RoundsChoice) => Promise<void> }) {
   const [question, setQuestion] = useState("");
-  const [rounds, setRounds] = useState(2);
+  const [rounds, setRounds] = useState("2");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -12,7 +13,7 @@ export function FollowupForm(props: { disabled: boolean; onSubmit: (question: st
     setError(null);
     setBusy(true);
     try {
-      await props.onSubmit(question.trim(), rounds);
+      await props.onSubmit(question.trim(), parseRoundsChoice(rounds));
       setQuestion("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -33,9 +34,7 @@ export function FollowupForm(props: { disabled: boolean; onSubmit: (question: st
       <div className="followup-actions">
         <label>
           라운드{" "}
-          <select value={rounds} onChange={(e) => setRounds(Number(e.target.value))}>
-            {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
+          <RoundsSelect value={rounds} onChange={setRounds} />
         </label>
         <button type="submit" className="primary" disabled={props.disabled || busy || !question.trim()}>
           {props.disabled ? "다른 세션 진행 중" : "이어서 토론"}

@@ -1,16 +1,22 @@
+import { useEffect, useState } from "react";
 import type { AgentInfo } from "../api.ts";
 import type { SessionView } from "../sessionView.ts";
 import { ROLE_LABELS, SLOT_LABELS } from "../labels.ts";
 
-export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onStop?: () => void }) {
+export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onStop?: () => void; onConclude?: () => Promise<void> }) {
   const { view, agents } = props;
+  const [concluding, setConcluding] = useState(false);
   const byId = new Map(agents.map((a) => [a.id, a]));
   // 후속 구간이면 진행 표시를 구간 기준으로
   const seg = view.segment;
   const done = seg ? Math.max(view.currentRound - seg.startRound + 1, 0) : view.currentRound;
   const total = seg ? seg.rounds : view.rounds;
   const progress = total ? Math.min(done / total, 1) : 0;
-  const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}R${done || 0} / ${total}`;
+  const untilConsensus = seg ? !!seg.untilConsensus : view.untilConsensus;
+  const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}R${done || 0} / ${untilConsensus ? "최대 " : ""}${total}`;
+  const summarizing = view.messages.at(-1)?.round === "summary";
+  // 결론 요청 상태는 다음 구간(후속 질문)에서 다시 쓸 수 있게 running이 끝나면 풀린다
+  useEffect(() => { if (view.status !== "running") setConcluding(false); }, [view.status]);
   return (
     <div className="status-bar">
       {view.participants.map((p) => {
@@ -30,9 +36,15 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
         );
       })}
       <div className="round">
-        <span>{view.messages.at(-1)?.round === "summary" ? "결론 정리" : roundLabel}</span>
+        <span>{summarizing ? "결론 정리" : roundLabel}</span>
         <div className="progress"><div style={{ width: `${progress * 100}%` }} /></div>
       </div>
+      {view.status === "running" && !summarizing && props.onConclude && (
+        <button className="conclude" disabled={concluding}
+          onClick={() => { setConcluding(true); props.onConclude!().catch(() => setConcluding(false)); }}>
+          {concluding ? "결론 요청됨" : "지금 결론 내기"}
+        </button>
+      )}
       {view.status === "running" && props.onStop && (
         <button className="stop" onClick={props.onStop}>중지</button>
       )}

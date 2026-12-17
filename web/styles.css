@@ -62,6 +62,12 @@ textarea, select, input { font: inherit; padding: 6px 8px; border: 1px solid #cc
 .followup-divider { margin: 16px 0; padding: 8px 12px; border-top: 2px dashed #3b5bdb; color: #3b5bdb; }
 .followup-divider span { font-weight: 600; font-size: 0.9em; }
 .followup-divider p { margin: 4px 0 0; color: #222; white-space: pre-wrap; }
+.rounds-end-divider { margin: 16px 0; padding: 6px 12px; border-top: 2px solid #2b8a3e; color: #2b8a3e; font-weight: 600; font-size: 0.9em; }
+.agreement { font-size: 12px; padding: 1px 8px; border-radius: 10px; }
+.agreement.agreed { background: #e6f4ea; color: #2b8a3e; }
+.agreement.disagreed { background: #fff4e6; color: #c05a00; }
+.conclude { background: #2b8a3e; color: #fff; border: none; margin-left: 8px; }
+.conclude:disabled { opacity: 0.6; }
 .interrupted { color: #999; font-style: italic; margin: 0; }
 .img-blocked { color: #888; font-size: 0.9em; }
 

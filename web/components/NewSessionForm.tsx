@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Role } from "../../server/types.ts";
 import type { AgentInfo } from "../api.ts";
 import { ROLE_LABELS } from "../labels.ts";
+import { parseRoundsChoice, RoundsSelect, type RoundsChoice } from "./RoundsSelect.tsx";
 
 type Slot = { agentId: string; role: Role };
 const MIN = 2;
@@ -10,13 +11,13 @@ const MAX = 4;
 export function NewSessionForm(props: {
   agents: AgentInfo[];
   disabled: boolean;
-  onSubmit: (input: { topic: string; participants: Slot[]; rounds: number; referenceDir?: string }) => Promise<void>;
+  onSubmit: (input: { topic: string; participants: Slot[]; referenceDir?: string } & RoundsChoice) => Promise<void>;
 }) {
   const { agents } = props;
   const first = agents.find((a) => a.available)?.id ?? agents[0]?.id ?? "";
   const second = agents.filter((a) => a.available)[1]?.id ?? first;
   const [topic, setTopic] = useState("");
-  const [rounds, setRounds] = useState(3);
+  const [rounds, setRounds] = useState("3");
   const [referenceDir, setReferenceDir] = useState("");
   const [slots, setSlots] = useState<Slot[]>([
     { agentId: first, role: "proposer" },
@@ -38,7 +39,7 @@ export function NewSessionForm(props: {
     setError(null);
     setBusy(true);
     try {
-      await props.onSubmit({ topic, participants: slots, rounds, ...(referenceDir.trim() ? { referenceDir: referenceDir.trim() } : {}) });
+      await props.onSubmit({ topic, participants: slots, ...parseRoundsChoice(rounds), ...(referenceDir.trim() ? { referenceDir: referenceDir.trim() } : {}) });
       setTopic("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -93,7 +94,7 @@ export function NewSessionForm(props: {
       </label>
       <label className="field inline">
         <span>라운드</span>
-        <input type="number" min={1} max={5} value={rounds} onChange={(e) => setRounds(Number(e.target.value))} />
+        <RoundsSelect value={rounds} onChange={setRounds} />
       </label>
       <button type="submit" className="primary" disabled={props.disabled || busy || !topic.trim()}>
         {props.disabled ? "다른 세션 진행 중" : "토론 시작"}

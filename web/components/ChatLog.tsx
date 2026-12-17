@@ -3,6 +3,13 @@ import { MarkdownCard } from "./MarkdownCard.tsx";
 import type { AgentInfo } from "../api.ts";
 import type { SessionView } from "../sessionView.ts";
 import { ROLE_LABELS } from "../labels.ts";
+import { stripAgreement } from "../../server/orchestrator/consensus.ts";
+
+const ROUNDS_END_LABELS: Record<string, string> = {
+  consensus: "🤝 합의 도달 — 결론 정리",
+  max: "⏱ 최대 라운드 도달 — 결론 정리",
+  user: "⏩ 사용자 요청 — 결론 정리",
+};
 
 export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
   const { view, agents } = props;
@@ -48,15 +55,23 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
               </div>
             );
           }
+          if (m.round === "rounds_end") {
+            return <div key={i} className="rounds-end-divider">{ROUNDS_END_LABELS[m.text] ?? m.text}</div>;
+          }
           const p = bySlot.get(m.slotId);
           const a = p ? byAgent.get(p.agentId) : undefined;
           return (
             <div key={i} className={`msg ${m.done ? "" : "msg-live"} ${m.round === "summary" ? "msg-summary" : ""}`}>
               <div className="msg-avatar" style={{ background: a?.color }}>{a?.avatar}</div>
               <div className="msg-body">
-                <MarkdownCard text={m.text}>
+                <MarkdownCard text={m.agreement ? stripAgreement(m.text) : m.text}>
                   <b>{p?.label}</b>
                   <span>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? `결론 정리 (${m.ordinal ?? 1}차)` : `R${m.round}`}</span>
+                  {m.agreement && (
+                    <span className={`agreement ${m.agreement.agreed ? "agreed" : "disagreed"}`}>
+                      {m.agreement.agreed ? "🤝 합의" : `⚔ 쟁점${m.agreement.issue ? `: ${m.agreement.issue}` : " 남음"}`}
+                    </span>
+                  )}
                 </MarkdownCard>
                 {!m.text && (m.done ? (
                   // 끝난 세션의 빈 발언 = 도중에 중지·실패해 저장되지 않은 발언 (델타는 저장하지 않는다)

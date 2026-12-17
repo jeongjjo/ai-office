@@ -36,3 +36,45 @@ describe("ChatLog 미완료 발언", () => {
     expect(html).toContain("중단된 발언");
   });
 });
+
+import { RoundsSelect, parseRoundsChoice } from "../../web/components/RoundsSelect.tsx";
+import { StatusBar } from "../../web/components/StatusBar.tsx";
+
+describe("합의 모드 UI", () => {
+  it("라운드 선택지: 1~5 + 합의할 때까지 (최대 10)", () => {
+    const html = renderToStaticMarkup(createElement(RoundsSelect, { value: "3", onChange: () => {} }));
+    for (const n of [1, 2, 3, 4, 5]) expect(html).toContain(`<option value="${n}"`);
+    expect(html).toContain("합의할 때까지 (최대 10)");
+  });
+  it("선택값 → 요청 값", () => {
+    expect(parseRoundsChoice("consensus")).toEqual({ untilConsensus: true });
+    expect(parseRoundsChoice("3")).toEqual({ rounds: 3 });
+  });
+  it("합의 표시가 있는 발언은 표시 줄 대신 배지", () => {
+    const html = chat(view({ status: "done", messages: [
+      { slotId: "s1", round: 1, text: "본문A\n\n[합의: 아니오 - 비용]", done: true, agreement: { agreed: false, issue: "비용" } },
+      { slotId: "s1", round: 2, text: "본문B\n[합의: 예]", done: true, agreement: { agreed: true } },
+    ] }));
+    expect(html).not.toContain("[합의:");
+    expect(html).toContain("⚔ 쟁점: 비용");
+    expect(html).toContain("🤝 합의");
+  });
+  it.each([
+    ["consensus", "🤝 합의 도달 — 결론 정리"],
+    ["max", "⏱ 최대 라운드 도달 — 결론 정리"],
+    ["user", "⏩ 사용자 요청 — 결론 정리"],
+  ])("rounds_end 구분선: %s", (reason, label) => {
+    expect(chat(view({ status: "done", messages: [{ slotId: "", round: "rounds_end", text: reason, done: true }] }))).toContain(label);
+  });
+  const bar = (v: SessionView, onConclude?: () => Promise<void>) =>
+    renderToStaticMarkup(createElement(StatusBar, { view: v, agents: [], onStop: () => {}, onConclude }));
+  it("합의 모드 진행 표시 R2 / 최대 10", () => {
+    expect(bar(view({ status: "running", rounds: 10, untilConsensus: true, currentRound: 2 }))).toContain("R2 / 최대 10");
+  });
+  it("진행 중이면 지금 결론 내기 버튼, 결론 정리 중이면 없음", () => {
+    const fn = async () => {};
+    expect(bar(view({ status: "running", rounds: 3, currentRound: 1, messages: [{ slotId: "s1", round: 1, text: "", done: false }] }), fn)).toContain("지금 결론 내기");
+    expect(bar(view({ status: "running", rounds: 3, currentRound: 3, messages: [{ slotId: "s1", round: "summary", text: "", done: false }] }), fn)).not.toContain("지금 결론 내기");
+    expect(bar(view({ status: "done", rounds: 3, currentRound: 3 }), fn)).not.toContain("지금 결론 내기");
+  });
+});
