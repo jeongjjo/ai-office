@@ -45,3 +45,5 @@
 - 후속 질문으로 한 세션에 `session_end`가 여러 번 기록된다. 클라이언트가 스트림 종료를 판단할 때는 "마지막으로 받은 이벤트가 session_end인지"로 봐야 한다. session_end를 한 번이라도 봤는지로 판단하면, 후속 진행 중 연결이 끊겼을 때 재접속하지 않는다.
 - 실 CLI 서버(4317)가 떠 있을 때 UI 확인은 `COMM_FAKE=1 PORT=<다른 포트>`(데모 저장소 분리됨) 또는 임시 데이터 폴더 + FakeAgent 서버로 한다. scratchpad 스크립트는 `.mts`로 둬야 top-level await가 된다.
 - UI 확인은 API curl로 끝내지 말고 헤드리스 Edge로 렌더링까지 본다: `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --headless=new --dump-dom` / `--screenshot` (Chrome 없음).
+- 합의 표시(`[합의: 예|아니오 - 쟁점]`)는 마지막 비어있지 않은 줄만 인정한다(본문 중간 인용은 무시). `turn_end.text`는 표시 포함 원문 그대로 저장·전달하고, 화면에서만 `stripAgreement`로 뗀다. 표시 누락 = 합의 아님.
+- 결론 요청(`conclude`)은 구간의 첫 발언이 끝나기 전엔 반영되지 않는다(턴 시작 직전에만 확인). 게이트 어댑터 테스트는 대기 등록 전 `release()`가 유실되므로 조건이 될 때까지 반복 release한다.
