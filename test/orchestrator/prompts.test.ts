@@ -48,4 +48,15 @@ describe("buildSummaryPrompt / buildFallbackPrompt", () => {
     expect(s).toContain("첫 발언");
     expect(s).toContain(CONVERGE_MARKER);
   });
+
+describe("buildSystemPrompt 참고 폴더", () => {
+  it("참고 폴더 경로와 읽기 전용 규칙을 알려준다", () => {
+    const s = buildSystemPrompt(A, "주제X", [A, B], "/repo");
+    expect(s).toContain("/repo");
+    expect(s).toContain("읽기 전용");
+  });
+  it("참고 폴더가 없으면 경로 안내가 없다", () => {
+    expect(buildSystemPrompt(A, "주제X", [A, B])).not.toContain("참고 폴더");
+  });
+});
 });

@@ -9,6 +9,7 @@ export interface ViewMessage {
 }
 export interface SessionView {
   topic: string;
+  referenceDir?: string;
   participants: Participant[];
   rounds: number;
   currentRound: number;
@@ -40,7 +41,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
   const base = { ...v, lastSeq: e.seq };
   switch (e.type) {
     case "session_start":
-      return { ...base, topic: e.topic, participants: e.participants, rounds: e.rounds, status: "running", slotStates: allIdle(e.participants) };
+      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, status: "running", slotStates: allIdle(e.participants) };
     case "turn_start":
       return {
         ...base,

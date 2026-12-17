@@ -8,6 +8,7 @@ export interface RunSessionOptions {
   rounds: number;
   adapters: Record<string, AgentAdapter>;
   workspaceDir: string;
+  referenceDir?: string;
   signal: AbortSignal;
   emit: (e: SessionEvent) => void;
   turnTimeoutMs?: number;
@@ -35,7 +36,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   const transcript: Said[] = [];
   const lastSpokeAt = new Map<string, number>(); // slotId → 자기 발언 직후 transcript 길이
 
-  emit({ type: "session_start", topic, participants, rounds });
+  const { referenceDir } = opts;
+  emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}) });
 
   async function runOnce(p: Participant, prompt: string, resumeId: string | undefined): Promise<TurnResult> {
     const adapter = opts.adapters[p.agentId];
@@ -51,8 +53,9 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     try {
       for await (const ev of adapter.run({
         prompt,
-        systemPrompt: buildSystemPrompt(p, topic, participants),
+        systemPrompt: buildSystemPrompt(p, topic, participants, referenceDir),
         cwd: opts.workspaceDir,
+        referenceDir,
         resumeId,
         mode: "discuss",
         signal: turn.signal,

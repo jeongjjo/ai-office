@@ -10,13 +10,14 @@ const MAX = 4;
 export function NewSessionForm(props: {
   agents: AgentInfo[];
   disabled: boolean;
-  onSubmit: (input: { topic: string; participants: Slot[]; rounds: number }) => Promise<void>;
+  onSubmit: (input: { topic: string; participants: Slot[]; rounds: number; referenceDir?: string }) => Promise<void>;
 }) {
   const { agents } = props;
   const first = agents.find((a) => a.available)?.id ?? agents[0]?.id ?? "";
   const second = agents.filter((a) => a.available)[1]?.id ?? first;
   const [topic, setTopic] = useState("");
   const [rounds, setRounds] = useState(3);
+  const [referenceDir, setReferenceDir] = useState("");
   const [slots, setSlots] = useState<Slot[]>([
     { agentId: first, role: "proposer" },
     { agentId: second, role: "critic" },
@@ -37,7 +38,7 @@ export function NewSessionForm(props: {
     setError(null);
     setBusy(true);
     try {
-      await props.onSubmit({ topic, participants: slots, rounds });
+      await props.onSubmit({ topic, participants: slots, rounds, ...(referenceDir.trim() ? { referenceDir: referenceDir.trim() } : {}) });
       setTopic("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -82,6 +83,14 @@ export function NewSessionForm(props: {
           + 참가자 추가
         </button>
       </div>
+      <label className="field">
+        <span>참고 폴더 (선택)</span>
+        <input
+          value={referenceDir}
+          onChange={(e) => setReferenceDir(e.target.value)}
+          placeholder="예: /Users/me/projects/my-repo — AI들이 이 폴더의 파일을 읽기 전용으로 참고"
+        />
+      </label>
       <label className="field inline">
         <span>라운드</span>
         <input type="number" min={1} max={5} value={rounds} onChange={(e) => setRounds(Number(e.target.value))} />

@@ -70,4 +70,16 @@ describe("mapClaudeLine", () => {
     expect(mapClaudeLine({ type: "rate_limit_event" })).toEqual([]);
     expect(mapClaudeLine(null)).toEqual([]);
   });
+
+describe("buildClaudeArgs 참고 폴더", () => {
+  it("referenceDir가 있으면 --add-dir로 그 폴더만 추가하고 Read는 허용 목록에 넣지 않는다", () => {
+    const args = buildClaudeArgs({ ...base, referenceDir: "/repo" });
+    expect(args.slice(args.indexOf("--add-dir"), args.indexOf("--add-dir") + 2)).toEqual(["--add-dir", "/repo"]);
+    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools"));
+    expect(allowed).toEqual(["WebSearch", "WebFetch"]);
+  });
+  it("referenceDir가 없으면 --add-dir 없음", () => {
+    expect(buildClaudeArgs(base)).not.toContain("--add-dir");
+  });
+});
 });

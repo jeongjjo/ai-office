@@ -26,7 +26,12 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       }}
     >
-      {view.topic && <div className="topic">📌 {view.topic}</div>}
+      {view.topic && (
+        <div className="topic">
+          📌 {view.topic}
+          {view.referenceDir && <div className="ref-dir">📁 참고 폴더: <code>{view.referenceDir}</code></div>}
+        </div>
+      )}
       {view.messages.map((m, i) => {
         const p = bySlot.get(m.slotId);
         const a = p ? byAgent.get(p.agentId) : undefined;

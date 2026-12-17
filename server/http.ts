@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import type { AgentConfig, CreateSessionInput, Role } from "./types.ts";
@@ -23,7 +25,20 @@ function validate(body: any, cfgs: AgentConfig[], availability: Record<string, b
     if (!availability[p.agentId]) return `사용할 수 없는 에이전트(CLI 미설치/미로그인): ${p.agentId}`;
     if (!ROLES.includes(p.role)) return `잘못된 역할: ${p.role}`;
   }
-  return { topic, rounds: body.rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })) };
+  let referenceDir: string | undefined;
+  if (body.referenceDir !== undefined && body.referenceDir !== "") {
+    if (typeof body.referenceDir !== "string" || !isAbsolute(body.referenceDir.trim())) return "참고 폴더는 절대경로여야 합니다";
+    referenceDir = resolve(body.referenceDir.trim());
+    try {
+      if (!statSync(referenceDir).isDirectory()) return "참고 폴더가 디렉터리가 아닙니다";
+    } catch {
+      return "참고 폴더가 존재하지 않습니다";
+    }
+  }
+  return {
+    topic, rounds: body.rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })),
+    ...(referenceDir ? { referenceDir } : {}),
+  };
 }
 
 export function buildApp(deps: {

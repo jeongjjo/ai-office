@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCodexArgs, createCodexMapper } from "../../server/agents/codexCli.ts";
+import { buildCodexArgs, codexCwd, createCodexMapper } from "../../server/agents/codexCli.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
@@ -67,4 +67,11 @@ describe("createCodexMapper", () => {
     m({ type: "thread.started", thread_id: "t" });
     expect(m({ type: "turn.completed" })).toEqual([{ type: "final", text: "", resumeId: "t" }]);
   });
+
+describe("codexCwd", () => {
+  it("참고 폴더가 있으면 그 폴더에서, 없으면 작업 폴더에서 실행", () => {
+    expect(codexCwd({ cwd: "/ws", referenceDir: "/repo" })).toBe("/repo");
+    expect(codexCwd({ cwd: "/ws" })).toBe("/ws");
+  });
+});
 });

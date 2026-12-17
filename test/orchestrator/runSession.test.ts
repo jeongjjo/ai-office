@@ -113,4 +113,16 @@ describe("runSession", () => {
     expect(events).toContainEqual({ type: "status", slotId: "s1", state: "tool", detail: "웹 검색" });
     expect(events).toContainEqual({ type: "text_delta", slotId: "s1", text: "a" });
   });
+
+describe("runSession 참고 폴더", () => {
+  it("referenceDir를 모든 호출과 session_start에 전달한다", async () => {
+    const a = new FakeAgent("a", () => speak("a"));
+    const b = new FakeAgent("b", () => speak("b"));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")], { rounds: 1, referenceDir: "/repo" });
+    await promise;
+    expect([...a.calls, ...b.calls].every((c) => c.referenceDir === "/repo")).toBe(true);
+    expect(a.calls[0].systemPrompt).toContain("/repo");
+    expect(events[0]).toMatchObject({ type: "session_start", referenceDir: "/repo" });
+  });
+});
 });

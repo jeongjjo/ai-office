@@ -82,4 +82,26 @@ describe("HTTP API", () => {
     make();
     expect((await app.inject("/api/sessions/nope/events")).statusCode).toBe(404);
   });
+
+describe("HTTP API 참고 폴더", () => {
+  it.each([
+    ["상대경로", "relative/dir"],
+    ["없는 경로", "/no/such/dir/xyz"],
+    ["파일", "/etc/hosts"],
+    ["문자열 아님", 123],
+  ])("referenceDir 400: %s", async (_n, referenceDir) => {
+    make();
+    const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), referenceDir } });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("유효한 폴더면 세션 메타에 저장된다", async () => {
+    const { manager } = make();
+    const dir = process.cwd();
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), referenceDir: dir } })).json();
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await app.inject(`/api/sessions/${id}`)).json();
+    expect(rec.meta.referenceDir).toBe(dir);
+  });
+});
 });

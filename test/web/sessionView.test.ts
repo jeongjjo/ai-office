@@ -82,4 +82,11 @@ describe("reduceView", () => {
     v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "abc", replace: true }, 3.5));
     expect(v.messages[0].text).toBe("abc");
   });
+
+describe("reduceView 참고 폴더", () => {
+  it("session_start의 referenceDir를 보관한다", () => {
+    const v = reduceView(initialView, { type: "session_start", topic: "t", participants: ps, rounds: 1, referenceDir: "/repo", seq: 1, ts: "t" });
+    expect(v.referenceDir).toBe("/repo");
+  });
+});
 });

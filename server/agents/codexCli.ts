@@ -19,6 +19,11 @@ export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: str
     : ["exec", ...common, prompt];
 }
 
+/** 참고 폴더가 있으면 그 폴더에서 실행해 상대경로로 코드를 읽게 한다 (read-only 샌드박스는 유지) */
+export function codexCwd(input: Pick<AgentRunInput, "cwd" | "referenceDir">): string {
+  return input.referenceDir ?? input.cwd;
+}
+
 /** Codex는 델타가 없고 한 턴에 agent_message가 여러 개 올 수 있어 상태가 필요하다. final = 마지막 agent_message. */
 export function createCodexMapper(resumeId?: string): (line: unknown) => AgentEvent[] {
   let threadId = resumeId;
@@ -58,6 +63,6 @@ export function createCodexMapper(resumeId?: string): (line: unknown) => AgentEv
 export class CodexCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
-    return runCli("codex", buildCodexArgs(input, this.model), input, createCodexMapper(input.resumeId));
+    return runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal }, createCodexMapper(input.resumeId));
   }
 }

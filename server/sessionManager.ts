@@ -61,6 +61,7 @@ export class SessionManager {
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.create({
         id, topic: input.topic, participants, rounds: input.rounds, status: "running", createdAt: new Date().toISOString(),
+        ...(input.referenceDir ? { referenceDir: input.referenceDir } : {}),
       });
     } catch (e) {
       this.running = null;
@@ -75,6 +76,7 @@ export class SessionManager {
 
     run.done = runSession({
       topic: input.topic, participants, rounds: input.rounds, adapters: this.deps.adapters, workspaceDir,
+      referenceDir: input.referenceDir,
       signal: run.controller.signal, emit, turnTimeoutMs: this.deps.turnTimeoutMs,
     })
       .then(async (r) => {

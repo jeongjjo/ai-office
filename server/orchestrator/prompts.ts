@@ -20,7 +20,7 @@ const ROUND_INSTRUCTIONS: Record<Role, { first: string; middle: string }> = {
 type Msg = { label: string; role: Role; text: string };
 type TranscriptMsg = Msg & { round: number };
 
-export function buildSystemPrompt(p: Participant, topic: string, all: Participant[]): string {
+export function buildSystemPrompt(p: Participant, topic: string, all: Participant[], referenceDir?: string): string {
   const others = all.filter((o) => o.slotId !== p.slotId).map((o) => `- ${o.label} (${ROLE_NAMES[o.role]})`).join("\n");
   return [
     `너는 여러 AI가 참여하는 토론의 참가자 "${p.label}"이고 역할은 ${ROLE_NAMES[p.role]}다.`,
@@ -30,7 +30,12 @@ export function buildSystemPrompt(p: Participant, topic: string, all: Participan
     "규칙:",
     "- 한 번 발언은 400단어 이내, 한국어, 마크다운 사용 가능.",
     "- 필요하면 웹 검색으로 근거를 찾고 출처를 밝혀라.",
-    "- 작업 폴더 밖의 파일은 절대 읽지 마라. 파일을 만들거나 수정하지 마라.",
+    ...(referenceDir
+      ? [
+          `- 참고 폴더 ${referenceDir} 의 파일은 근거로 읽어도 된다(읽기 전용). 주장할 때 파일 경로를 밝혀라.`,
+          "- 참고 폴더와 작업 폴더 밖의 파일은 절대 읽지 마라. 어떤 파일도 만들거나 수정하지 마라.",
+        ]
+      : ["- 작업 폴더 밖의 파일은 절대 읽지 마라. 파일을 만들거나 수정하지 마라."]),
     "- 인사말이나 자기소개 없이 바로 본론으로.",
   ].join("\n");
 }

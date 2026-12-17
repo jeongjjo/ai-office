@@ -15,6 +15,8 @@ export function buildClaudeArgs(input: Omit<AgentRunInput, "signal" | "cwd">, mo
     "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit",
     "--append-system-prompt", input.systemPrompt,
   ];
+  // --add-dir 폴더는 Read 허용 없이도 읽히고, 그 밖은 계속 거부된다 (실측)
+  if (input.referenceDir) args.push("--add-dir", input.referenceDir);
   if (input.resumeId) args.push("--resume", input.resumeId);
   if (model) args.push("--model", model);
   return args;

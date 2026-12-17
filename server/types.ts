@@ -21,6 +21,7 @@ export interface AgentRunInput {
   systemPrompt: string;
   cwd: string;
   resumeId?: string;
+  referenceDir?: string; // 읽기 전용 참고 폴더 (절대경로)
   mode: Mode;
   signal: AbortSignal;
 }
@@ -40,7 +41,7 @@ export interface Participant {
 export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
 
 export type SessionEvent =
-  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number }
+  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "text_delta"; slotId: string; text: string; replace?: boolean } // replace: 재접속 복원용 전체 텍스트
@@ -56,6 +57,7 @@ export interface SessionMeta {
   topic: string;
   participants: Participant[];
   rounds: number;
+  referenceDir?: string;
   status: SessionStatus;
   createdAt: string;
   endedAt?: string;
@@ -70,4 +72,5 @@ export interface CreateSessionInput {
   topic: string;
   participants: { agentId: string; role: Role }[];
   rounds: number;
+  referenceDir?: string;
 }
