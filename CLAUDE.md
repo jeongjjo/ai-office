@@ -15,4 +15,6 @@
 - 재접속 합성 델타는 `seq = lastSeq + 0.5`(소수) + `replace: true`. 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적하면 텍스트가 중복된다.
 - CLI는 `detached`로 띄우고 `process.kill(-pid)`로 그룹째 죽인다. 직계 자식만 죽이면 손자 프로세스가 stdout을 물고 있어 스트림이 안 끝난다.
 - Vite 프록시 키는 `"/api/"`(슬래시 포함). `"/api"`면 `web/api.ts` 모듈 요청까지 서버로 가서 흰 화면이 된다.
+- 후속 질문으로 한 세션에 `session_end`가 여러 번 기록된다. 클라이언트가 스트림 종료를 판단할 때는 "마지막으로 받은 이벤트가 session_end인지"로 봐야 한다. session_end를 한 번이라도 봤는지로 판단하면, 후속 진행 중 연결이 끊겼을 때 재접속하지 않는다.
+- 실 CLI 서버(4317)가 떠 있을 때 UI 확인은 임시 데이터 폴더 + FakeAgent 서버를 다른 포트로 띄워 한다(같은 `data/`를 쓰면 시작 시 `markInterrupted`가 진행 중 세션을 끊는다). scratchpad 스크립트는 `.mts`로 둬야 top-level await가 된다.
 - UI 확인은 API curl로 끝내지 말고 헤드리스 Edge로 렌더링까지 본다: `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --headless=new --dump-dom` / `--screenshot` (Chrome 없음).
