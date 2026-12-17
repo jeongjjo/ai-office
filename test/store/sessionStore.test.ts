@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../server/store/sessionStore.ts";
@@ -174,5 +174,24 @@ describe("SessionStore 종료·저장 실패", () => {
     await store.create(meta("r1", "2026-01-01"));
     await store.markInterrupted();
     expect((await store.get("r1"))!.events.filter((e) => e.type === "session_end")).toHaveLength(1);
+  });
+
+  it("finish: 결과 파일 교체 후 세션 JSON 저장이 실패하면 직전 결론 파일을 복원한다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.finish("a", "done", "결론1");
+    await store.reopen("a");
+    mkdirSync(join(dir, `a.json.${process.pid}.tmp`)); // 세션 JSON 임시 파일 자리를 막는다
+    await expect(store.finish("a", "done", "결론2")).rejects.toThrow();
+    expect(readFileSync(join(dir, "a.result.md"), "utf8")).toBe("결론1");
+    expect(readdirSync(dir).filter((f) => f.startsWith("a.result.md."))).toEqual([]);
+  });
+
+  it("finish: 이전 결론이 없었으면 JSON 저장 실패 시 결과 파일도 남기지 않는다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    mkdirSync(join(dir, `a.json.${process.pid}.tmp`));
+    await expect(store.finish("a", "done", "결론1")).rejects.toThrow();
+    expect(existsSync(join(dir, "a.result.md"))).toBe(false);
   });
 });

@@ -80,23 +80,40 @@ export class SessionStore {
       const seq = (this.seqs.get(id) ?? 0) + 1;
       const end: StoredEvent = { type: "session_end", status, ...(result !== undefined ? { result } : {}), seq, ts: new Date().toISOString() };
       const meta: SessionMeta = { ...rec.meta, status, endedAt: end.ts };
+      const target = join(this.dir, `${id}.result.md`);
+      // 세션 JSON 저장까지 성공해야 확정이다. 실패하면 직전 결론 파일로 되돌린다(null = 원래 없었음)
+      let previous: string | null | undefined;
       if (result !== undefined) {
-        const target = join(this.dir, `${id}.result.md`);
-        const tmp = `${target}.${process.pid}.tmp`;
-        try {
-          await writeFile(tmp, result);
-          await rename(tmp, target);
-        } catch (e) {
-          await rm(tmp, { force: true }).catch(() => {});
-          throw e;
-        }
+        previous = await readFile(target, "utf8").catch((e) => (e?.code === "ENOENT" ? null : Promise.reject(e)));
+        await this.replaceFile(target, result);
       }
-      await this.write({ meta, events: [...rec.events, end] });
+      try {
+        await this.write({ meta, events: [...rec.events, end] });
+      } catch (e) {
+        if (previous !== undefined) {
+          await (previous === null ? rm(target, { force: true }) : this.replaceFile(target, previous)).catch((err) =>
+            console.error("[store] 결론 파일 복원 실패", err),
+          );
+        }
+        throw e;
+      }
       this.seqs.set(id, seq);
       rec.meta = meta;
       rec.events.push(end);
       return end;
     });
+  }
+
+  /** 임시 파일 → rename으로 원자적으로 교체한다 */
+  private async replaceFile(target: string, content: string): Promise<void> {
+    const tmp = `${target}.${process.pid}.tmp`;
+    try {
+      await writeFile(tmp, content);
+      await rename(tmp, target);
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw e;
+    }
   }
 
   /** 메타 변경을 복제본으로 저장하고, 성공한 뒤에만 캐시에 반영한다 */
