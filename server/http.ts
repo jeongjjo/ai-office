@@ -2,19 +2,30 @@ import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { AgentConfig, CreateSessionInput, Role } from "./types.ts";
-import { BusyError, type SessionManager } from "./sessionManager.ts";
+import type { AgentConfig, CreateSessionInput, FollowupInput, Role } from "./types.ts";
+import { BusyError, NotFoundError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 
 const ROLES: Role[] = ["proposer", "critic", "free"];
 const PING_MS = 15_000;
 
+const ROUNDS_ERROR = "라운드는 1~5 사이 정수여야 합니다";
+const validRounds = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 5;
+
+function validateFollowup(body: any): FollowupInput | string {
+  if (!body || typeof body !== "object") return "요청 본문이 없습니다";
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  if (!question) return "질문을 입력하세요";
+  if (!validRounds(body.rounds)) return ROUNDS_ERROR;
+  return { question, rounds: body.rounds };
+}
+
 function validate(body: any, cfgs: AgentConfig[], availability: Record<string, boolean>): CreateSessionInput | string {
   if (!body || typeof body !== "object") return "요청 본문이 없습니다";
   const topic = typeof body.topic === "string" ? body.topic.trim() : "";
   if (!topic) return "주제를 입력하세요";
-  if (!Number.isInteger(body.rounds) || body.rounds < 1 || body.rounds > 5) return "라운드는 1~5 사이 정수여야 합니다";
+  if (!validRounds(body.rounds)) return ROUNDS_ERROR;
   const ps = body.participants;
   if (!Array.isArray(ps) || ps.length < MIN_PARTICIPANTS || ps.length > MAX_PARTICIPANTS) {
     return `참가자는 ${MIN_PARTICIPANTS}~${MAX_PARTICIPANTS}명이어야 합니다`;
@@ -60,6 +71,22 @@ export function buildApp(deps: {
       return await manager.start(input);
     } catch (e) {
       if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/followups", async (req, reply) => {
+    const input = validateFollowup(req.body);
+    if (typeof input === "string") return reply.code(400).send({ error: input });
+    const rec = await store.get(req.params.id);
+    if (!rec) return reply.code(404).send({ error: "세션 없음" });
+    const unavailable = rec.meta.participants.find((p) => !availability[p.agentId]);
+    if (unavailable) return reply.code(400).send({ error: `사용할 수 없는 에이전트(CLI 미설치/미로그인): ${unavailable.agentId}` });
+    try {
+      return await manager.continue(req.params.id, input);
+    } catch (e) {
+      if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
       return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
     }
   });

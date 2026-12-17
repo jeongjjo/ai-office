@@ -105,3 +105,54 @@ describe("HTTP API 참고 폴더", () => {
   });
 });
 });
+
+describe("POST /api/sessions/:id/followups", () => {
+  async function done(availability = { claude: true, codex: true }, adapters?: any) {
+    const m = make(adapters, availability);
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
+    await waitFor(() => m.manager.runningId() === null);
+    return { ...m, id, availability };
+  }
+  const post = (id: string, payload: unknown) => app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: payload as any });
+
+  it.each([
+    ["빈 질문", { question: "   ", rounds: 1 }, "질문을 입력하세요"],
+    ["rounds 0", { question: "q", rounds: 0 }, "라운드는 1~5 사이 정수여야 합니다"],
+    ["rounds 6", { question: "q", rounds: 6 }, "라운드는 1~5 사이 정수여야 합니다"],
+    ["rounds 소수", { question: "q", rounds: 1.5 }, "라운드는 1~5 사이 정수여야 합니다"],
+  ])("400: %s", async (_n, body, msg) => {
+    const { id } = await done();
+    const res = await post(id, body);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe(msg);
+  });
+
+  it("없는 id면 404", async () => {
+    await done();
+    expect((await post("nope", { question: "q", rounds: 1 })).statusCode).toBe(404);
+  });
+
+  it("실행 중이면 409", async () => {
+    const gate = new GateAgent("claude");
+    const m = make({ claude: gate, codex: quick("codex") });
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
+    expect((await post(id, { question: "q", rounds: 1 })).statusCode).toBe(409);
+    m.manager.stop(id);
+    await waitFor(() => m.manager.runningId() === null);
+  });
+
+  it("참가자 에이전트가 사용 불가면 400", async () => {
+    const { id, availability } = await done();
+    availability.codex = false;
+    expect((await post(id, { question: "q", rounds: 1 })).statusCode).toBe(400);
+  });
+
+  it("정상: 200 {id}, 질문은 trim되어 기록", async () => {
+    const { id, manager, store } = await done();
+    const res = await post(id, { question: "  더 파봐  ", rounds: 2 });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ id });
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.events.find((e) => e.type === "followup_start")).toMatchObject({ question: "더 파봐", rounds: 2 });
+  });
+});
