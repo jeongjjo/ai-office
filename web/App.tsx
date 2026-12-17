@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
 import { createSession, fetchAgents, followupSession, listSessions, stopSession, type AgentInfo } from "./api.ts";
 import { useSessionStream } from "./useSessionStream.ts";
@@ -36,19 +36,44 @@ export function App() {
     return () => clearInterval(t);
   }, [running, refresh]);
 
+  const drawer = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const mobile = matchMedia("(max-width: 760px)");
+    const close = () => drawer.current?.close();
+    mobile.addEventListener("change", close);
+    return () => mobile.removeEventListener("change", close);
+  }, []);
+
   const select = (id: string) => {
+    drawer.current?.close();
     setSelected(id);
     setShowForm(false);
     history.replaceState(null, "", `?s=${id}`);
   };
+  const navigation = (
+    <>
+      <h1>AI 회의실</h1>
+      <button className="primary" onClick={() => {
+        drawer.current?.close();
+        setShowForm(true);
+      }}>+ 새 세션</button>
+      <SessionList sessions={sessions} selected={showForm ? null : selected} onSelect={select} />
+    </>
+  );
   return (
     <div className="app">
-      <aside>
-        <h1>AI 회의실</h1>
-        <button className="primary" onClick={() => setShowForm(true)}>+ 새 세션</button>
-        <SessionList sessions={sessions} selected={showForm ? null : selected} onSelect={select} />
-      </aside>
+      <aside>{navigation}</aside>
+      <dialog ref={drawer} aria-label="세션 목록" onClose={() => trigger.current?.focus()}
+        onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+        <aside>
+          <button className="drawer-close" onClick={() => drawer.current?.close()}>닫기</button>
+          {navigation}
+        </aside>
+      </dialog>
       <main>
+        <button className="drawer-open" ref={trigger} aria-haspopup="dialog"
+          onClick={() => drawer.current?.showModal()}>☰ 세션 목록</button>
         {showForm ? (
           agents.length ? (
             <NewSessionForm
@@ -66,8 +91,8 @@ export function App() {
         ) : (
           <>
             <StatusBar view={view} agents={agents} onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined} />
-            <ChatLog view={view} agents={agents} />
-            <ResultCard view={view} />
+            <ChatLog key={selected} view={view} agents={agents} />
+            <ResultCard key={`result-${selected}`} view={view} />
             {selected && view.status !== "running" && view.status !== "idle" && (
               <FollowupForm
                 disabled={running}

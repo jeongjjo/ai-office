@@ -4,6 +4,14 @@
 - 검증: `npm run typecheck && npm test` (실제 CLI 호출 없음). 실제 CLI 확인은 `npx tsx scripts/smoke.ts`. 구현자 권한 실측은 `npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only]` (`--sandbox-only`는 사용량 없음, 결과 `data/probe/<ts>/result.json`).
 - CHANGELOG: 루트 `CHANGELOG.md`
 
+## 2026-12-17 Codex 변경 사항 — 회의 화면
+
+- `web/components/SafeMarkdown.tsx`는 항상 `remark-gfm`을 적용하고 이미지 요청을 차단한다. 표 작성 지침은 `server/orchestrator/prompts.ts`에 있다.
+- `MarkdownCard.tsx`가 발언과 결론의 원문 보기·복사를 담당한다. 각 카드가 상태를 따로 관리하며 `web/App.tsx`의 세션 키가 바뀌면 초기화된다.
+- `ChatLog.tsx`는 채팅 영역과 내부 콘텐츠 크기를 관찰한다. 하단까지 **40px 미만**일 때만 따라가며 메시지 간격은 14px이다.
+- 모바일 사이드바는 네이티브 `dialog`를 사용한다. 화면 전환 기준인 760px은 `web/App.tsx`와 `web/styles.css`에서 함께 관리한다.
+- 검증 범위는 [변경 기록](CHANGELOG.md#회의-화면-개선), 전후 화면은 [screenshots](screenshots/)에서 확인할 수 있다.
+
 ## Gotchas (실측)
 
 - Claude `--allowedTools`에 `Read`를 넣으면 cwd 밖도 읽힌다. 빼야 cwd 밖 읽기가 거부된다.

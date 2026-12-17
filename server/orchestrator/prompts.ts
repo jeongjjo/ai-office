@@ -33,6 +33,7 @@ export function buildSystemPrompt(p: Participant, topic: string, all: Participan
     `다른 참가자:\n${others}`,
     "규칙:",
     "- 한 번 발언은 400단어 이내, 한국어, 마크다운 사용 가능.",
+    "- 표는 앞뒤에 빈 줄을 두고 GFM 형식으로 작성해라. 머리글 바로 아래 각 열에 ---를 넣고 모든 행의 열 수를 맞춰라. 각 행은 한 줄로 쓰고 셀 안의 |는 \\|로 이스케이프해라.",
     "- 필요하면 웹 검색으로 근거를 찾고 출처를 밝혀라.",
     ...(referenceDir
       ? [

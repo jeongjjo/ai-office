@@ -1,4 +1,4 @@
-import { SafeMarkdown } from "./SafeMarkdown.tsx";
+import { MarkdownCard } from "./MarkdownCard.tsx";
 import type { SessionView } from "../sessionView.ts";
 import { STATUS_LABELS } from "../labels.ts";
 
@@ -23,12 +23,10 @@ export function ResultCard({ view }: { view: SessionView }) {
     <>
     {banner}
     <div className="result-card">
-      <div className="result-head">
+      <MarkdownCard result text={result}>
         <b>{view.status === "running" ? "📄 직전 결론" : "📄 최종 결론"}</b>
-        <button onClick={() => navigator.clipboard.writeText(result)}>복사</button>
         <button onClick={download}>.md 다운로드</button>
-      </div>
-      <SafeMarkdown>{result}</SafeMarkdown>
+      </MarkdownCard>
     </div>
     </>
   );
