@@ -1,6 +1,7 @@
 import type { AgentAdapter, Participant, Role, SessionEvent, SessionStatus } from "../types.ts";
 import { buildFallbackPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt } from "./prompts.ts";
 import { pickSummarizer } from "./participants.ts";
+import { MAX_CONSENSUS_ROUNDS, parseAgreement } from "./consensus.ts";
 import type { Followup, History, Said } from "./history.ts";
 
 export interface RunSessionOptions {
@@ -15,6 +16,10 @@ export interface RunSessionOptions {
   turnTimeoutMs?: number;
   /** 후속 질문: 이전 토론 상태에서 이어간다. rounds = 이번 후속 라운드 수 */
   resume?: { question: string; history: History; resumeIds: Record<string, string> };
+  /** 합의 모드: rounds 대신 MAX_CONSENSUS_ROUNDS를 상한으로, 한 라운드 전원 [합의: 예]면 결론으로 */
+  untilConsensus?: boolean;
+  /** 사용자 "지금 결론 내기": 턴 사이에 확인한다 (진행 중인 발언은 끝까지) */
+  shouldConclude?: () => boolean;
   /** 턴이 새 CLI 세션 id를 돌려줄 때마다 호출 (영속화용) */
   onResume?: (slotId: string, resumeId: string) => void;
 }
@@ -34,7 +39,10 @@ class Stop extends Error {
 }
 
 export async function runSession(opts: RunSessionOptions): Promise<{ status: SessionStatus; result?: string }> {
-  const { topic, participants, rounds, emit, signal } = opts;
+  const { topic, participants, emit, signal } = opts;
+  const untilConsensus = !!opts.untilConsensus;
+  const rounds = untilConsensus ? MAX_CONSENSUS_ROUNDS : opts.rounds;
+  const consensusFlag = untilConsensus ? { untilConsensus: true as const } : {};
   const timeoutMs = opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
   const { referenceDir, resume } = opts;
   const resumeIds = new Map<string, string>(Object.entries(resume?.resumeIds ?? {}));
@@ -51,8 +59,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     return (resume?.history.followups ?? []).filter((f) => f.startRound > last);
   };
 
-  if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound });
-  else emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}) });
+  if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound, ...consensusFlag });
+  else emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}), ...consensusFlag });
 
   async function runOnce(p: Participant, prompt: string, resumeId: string | undefined): Promise<TurnResult> {
     const adapter = opts.adapters[p.agentId];
@@ -119,23 +127,35 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   }
 
   try {
-    for (let local = 1; local <= rounds; local++) {
+    rounds: for (let local = 1; local <= rounds; local++) {
       const round = startRound + local - 1; // 세션 전체 라운드 번호, 프롬프트는 구간 기준(local)
+      let agreed = 0;
       for (const p of participants) {
         if (signal.aborted) throw new Stop("stopped");
+        if (opts.shouldConclude?.() && transcript.length > (resume?.history.transcript.length ?? 0)) {
+          emit({ type: "rounds_end", reason: "user", round: transcript.at(-1)!.round });
+          break rounds;
+        }
         emit({ type: "turn_start", slotId: p.slotId, agentId: p.agentId, round, role: p.role });
         const since = lastSpokeAt.get(p.slotId) ?? 0;
         const newMessages = transcript.slice(since).filter((m) => m.slotId !== p.slotId);
         const followup = resume && local === 1 ? { question: resume.question, previousResult, earlier: unseenFollowups(p.slotId) } : undefined;
         const text = await speak(
           p,
-          buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup }),
-          () => buildFallbackPrompt({ participant: p, round: local, totalRounds: rounds, topic, transcript, followups, previousResult }),
+          buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup, untilConsensus }),
+          () => buildFallbackPrompt({ participant: p, round: local, totalRounds: rounds, topic, transcript, followups, previousResult, untilConsensus }),
         );
         transcript.push({ slotId: p.slotId, label: p.label, role: p.role, round, text });
         lastSpokeAt.set(p.slotId, transcript.length);
-        emit({ type: "turn_end", slotId: p.slotId, round, text });
+        const agreement = untilConsensus ? parseAgreement(text) : undefined;
+        if (agreement?.agreed) agreed++;
+        emit({ type: "turn_end", slotId: p.slotId, round, text, ...(agreement ? { agreement } : {}) });
       }
+      if (untilConsensus && agreed === participants.length) {
+        emit({ type: "rounds_end", reason: "consensus", round });
+        break;
+      }
+      if (local === rounds && untilConsensus) emit({ type: "rounds_end", reason: "max", round });
     }
 
     if (signal.aborted) throw new Stop("stopped");

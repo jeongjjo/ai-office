@@ -250,3 +250,106 @@ describe("runSession 후속 재개", () => {
     expect(s1[broken + 1]).toEqual({ type: "text_delta", slotId: "s1", text: "", replace: true });
   });
 });
+
+describe("runSession 합의 모드·결론 요청", () => {
+  const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
+  const turns = (events: SessionEvent[]) =>
+    events.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && `${e.slotId}:${e.round}`);
+  /** n번째 호출(0부터)부터 예 */
+  const agreeFrom = (id: string, from: number) =>
+    new FakeAgent(id, (_i, n) => speak(`${id}${n}\n\n${n >= from ? "[합의: 예]" : "[합의: 아니오 - 쟁점"+n+"]"}`));
+
+  it("R2에 전원 예 → rounds_end consensus 후 결론", async () => {
+    const { events, promise } = setup({ a: agreeFrom("a", 1), b: agreeFrom("b", 1) }, ps, { untilConsensus: true });
+    const r = await promise;
+    expect(turns(events)).toEqual(["s1:1", "s2:1", "s1:2", "s2:2"]);
+    const i = events.findIndex((e) => e.type === "rounds_end");
+    expect(events[i]).toEqual({ type: "rounds_end", reason: "consensus", round: 2 });
+    expect(events[i + 1].type).toBe("summary_start");
+    expect(r.status).toBe("done");
+    expect(events[0]).toMatchObject({ type: "session_start", rounds: 10, untilConsensus: true });
+  });
+
+  it("turn_end에 agreement가 실린다", async () => {
+    const { events, promise } = setup({ a: agreeFrom("a", 1), b: agreeFrom("b", 1) }, ps, { untilConsensus: true });
+    await promise;
+    const ends = events.filter((e) => e.type === "turn_end");
+    expect(ends[0]).toMatchObject({ agreement: { agreed: false, issue: "쟁점0" } });
+    expect(ends[2]).toMatchObject({ agreement: { agreed: true } });
+  });
+
+  it("라운드마다 새로 판정: R1 A만 예, R2 B만 예 → R3 진행", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(n === 0 || n >= 2 ? "a\n[합의: 예]" : "a\n[합의: 아니오 - x]"));
+    const b = new FakeAgent("b", (_i, n) => speak(n >= 1 ? "b\n[합의: 예]" : "b\n[합의: 아니오 - y]"));
+    const { events, promise } = setup({ a, b }, ps, { untilConsensus: true });
+    await promise;
+    expect(turns(events)).toEqual(["s1:1", "s2:1", "s1:2", "s2:2", "s1:3", "s2:3"]);
+  });
+
+  it("끝까지 아니오 → 10라운드 후 rounds_end max", async () => {
+    const { events, promise } = setup({ a: agreeFrom("a", 99), b: agreeFrom("b", 99) }, ps, { untilConsensus: true });
+    await promise;
+    expect(turns(events)).toHaveLength(20);
+    expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "max", round: 10 });
+  });
+
+  it("표시 없는 발언은 합의로 세지 않고 agreement도 없다", async () => {
+    const a = new FakeAgent("a", () => speak("표시 없음"));
+    const { events, promise } = setup({ a, b: agreeFrom("b", 0) }, ps, { untilConsensus: true });
+    await promise;
+    expect(turns(events)).toHaveLength(20);
+    expect(events.find((e) => e.type === "turn_end" && e.slotId === "s1")).not.toHaveProperty("agreement");
+  });
+
+  it("숫자 모드: 표시가 있어도 agreement·rounds_end 없음", async () => {
+    const { events, promise } = setup({ a: agreeFrom("a", 0), b: agreeFrom("b", 0) }, ps);
+    await promise;
+    expect(turns(events)).toHaveLength(6);
+    expect(events.some((e) => e.type === "rounds_end")).toBe(false);
+    expect(events.find((e) => e.type === "turn_end")).not.toHaveProperty("agreement");
+  });
+
+  for (const untilConsensus of [false, true]) {
+    it(`결론 요청(${untilConsensus ? "합의" : "숫자"} 모드): 현재 발언 후 남은 턴 없이 결론`, async () => {
+      const events: SessionEvent[] = [];
+      const a = agreeFrom("a", 99), b = agreeFrom("b", 99);
+      const r = await runSession({
+        topic: "주제", participants: ps, rounds: 3, untilConsensus, adapters: { a, b }, workspaceDir: "/tmp/ws",
+        signal: new AbortController().signal, emit: (e) => events.push(e), turnTimeoutMs: 50,
+        shouldConclude: () => events.some((e) => e.type === "turn_end"),
+      });
+      expect(turns(events)).toEqual(["s1:1"]);
+      const i = events.findIndex((e) => e.type === "rounds_end");
+      expect(events[i]).toEqual({ type: "rounds_end", reason: "user", round: 1 });
+      expect(events[i + 1].type).toBe("summary_start");
+      expect(r.status).toBe("done");
+    });
+  }
+
+  it("결론 정리 중 결론 요청은 영향 없음", async () => {
+    const events: SessionEvent[] = [];
+    const r = await runSession({
+      topic: "주제", participants: ps, rounds: 1, adapters: { a: agreeFrom("a", 0), b: agreeFrom("b", 0) }, workspaceDir: "/tmp/ws",
+      signal: new AbortController().signal, emit: (e) => events.push(e), turnTimeoutMs: 50,
+      shouldConclude: () => events.some((e) => e.type === "summary_start"),
+    });
+    expect(r.status).toBe("done");
+    expect(events.filter((e) => e.type === "summary_start")).toHaveLength(1);
+    expect(events.some((e) => e.type === "rounds_end")).toBe(false);
+  });
+
+  it("후속 합의 모드: 상한은 구간 기준, 라운드 번호는 세션 기준", async () => {
+    const history: History = { transcript: [
+      { slotId: "s1", label: "S1", role: "proposer", round: 3, text: "A3" },
+      { slotId: "s2", label: "S2", role: "critic", round: 3, text: "B3" },
+    ], followups: [], previousResult: "r", nextRound: 4 };
+    const { events, promise } = setup({ a: agreeFrom("a", 99), b: agreeFrom("b", 99) }, ps, {
+      untilConsensus: true, resume: { question: "q", history, resumeIds: { s1: "ra", s2: "rb" } },
+    });
+    await promise;
+    expect(events[0]).toEqual({ type: "followup_start", question: "q", rounds: 10, startRound: 4, untilConsensus: true });
+    expect(turns(events).at(0)).toBe("s1:4");
+    expect(turns(events).at(-1)).toBe("s2:13");
+    expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "max", round: 13 });
+  });
+});

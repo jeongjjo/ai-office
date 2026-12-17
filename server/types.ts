@@ -45,13 +45,15 @@ export type Agreement = { agreed: boolean; issue?: string };
 export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
 
 export type SessionEvent =
-  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string }
+  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "text_delta"; slotId: string; text: string; replace?: boolean } // replace: 재접속 복원용 전체 텍스트
-  | { type: "turn_end"; slotId: string; round: number; text: string }
+  | { type: "turn_end"; slotId: string; round: number; text: string; agreement?: Agreement } // agreement: 합의 모드에서만
+  /** 결론으로 넘어가는 이유 (숫자 모드 정상 종료는 기록하지 않음) */
+  | { type: "rounds_end"; reason: "consensus" | "max" | "user"; round: number }
   | { type: "summary_start"; slotId: string }
-  | { type: "followup_start"; question: string; rounds: number; startRound: number }
+  | { type: "followup_start"; question: string; rounds: number; startRound: number; untilConsensus?: true }
   | { type: "session_end"; status: SessionStatus; result?: string }
   | { type: "error"; slotId?: string; message: string };
 

@@ -101,5 +101,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         error: e.message,
         slotStates: e.slotId ? { ...v.slotStates, [e.slotId]: { state: "error" } } : v.slotStates,
       };
+    case "rounds_end":
+      return base; // Task 4에서 구분선 처리
   }
 }
