@@ -70,3 +70,44 @@ describe("SessionStore", () => {
     expect(await store.get("../etc/passwd")).toBeNull();
   });
 });
+
+describe("SessionStore 재개", () => {
+  it("reopen: running, endedAt 없음, 디스크 반영", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.finish("a", "done", "결론");
+    await store.reopen("a");
+    const fresh = await new SessionStore(dir).get("a");
+    expect(fresh!.meta.status).toBe("running");
+    expect(fresh!.meta.endedAt).toBeUndefined();
+  });
+
+  it("setResumeId: 슬롯별 누적·덮어쓰기, 디스크 반영", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.setResumeId("a", "s1", "r1");
+    await store.setResumeId("a", "s2", "r2");
+    await store.setResumeId("a", "s1", "r3");
+    expect((await new SessionStore(dir).get("a"))!.meta.resumeIds).toEqual({ s1: "r3", s2: "r2" });
+  });
+
+  it("reopen 후 append seq가 이어진다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.append("a", { type: "turn_end", slotId: "s1", round: 1, text: "x" });
+    await store.finish("a", "done");
+    const s2 = new SessionStore(dir);
+    await s2.reopen("a");
+    const e = await s2.append("a", { type: "turn_end", slotId: "s1", round: 2, text: "y" });
+    expect(e.seq).toBe(2);
+  });
+
+  it("finish(result 없음)는 기존 result.md 유지", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01"));
+    await store.finish("a", "done", "결론1");
+    await store.reopen("a");
+    await store.finish("a", "stopped");
+    expect(readFileSync(join(dir, "a.result.md"), "utf8")).toBe("결론1");
+  });
+});

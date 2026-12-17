@@ -79,6 +79,22 @@ export class SessionStore {
     });
   }
 
+  /** 후속 질문으로 세션을 다시 실행 상태로 되돌린다 */
+  async reopen(id: string): Promise<void> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
+    rec.meta.status = "running";
+    delete rec.meta.endedAt;
+    await this.enqueue(id, () => this.write(rec));
+  }
+
+  async setResumeId(id: string, slotId: string, resumeId: string): Promise<void> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
+    rec.meta.resumeIds = { ...rec.meta.resumeIds, [slotId]: resumeId };
+    await this.enqueue(id, () => this.write(rec));
+  }
+
   async get(id: string): Promise<SessionRecord | null> {
     return this.load(id);
   }
