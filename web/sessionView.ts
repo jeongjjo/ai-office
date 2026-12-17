@@ -1,0 +1,88 @@
+import type { Participant, SessionStatus, StoredEvent } from "../server/types.ts";
+
+export type SlotState = "idle" | "thinking" | "tool" | "writing" | "error";
+export interface ViewMessage {
+  slotId: string;
+  round: number | "summary";
+  text: string;
+  done: boolean;
+}
+export interface SessionView {
+  topic: string;
+  participants: Participant[];
+  rounds: number;
+  currentRound: number;
+  slotStates: Record<string, { state: SlotState; detail?: string }>;
+  messages: ViewMessage[];
+  status: SessionStatus | "idle";
+  result?: string;
+  error?: string;
+  lastSeq: number;
+}
+
+export const initialView: SessionView = {
+  topic: "", participants: [], rounds: 0, currentRound: 0, slotStates: {}, messages: [], status: "idle", lastSeq: 0,
+};
+
+const allIdle = (ps: Participant[]) => Object.fromEntries(ps.map((p) => [p.slotId, { state: "idle" as SlotState }]));
+
+/** 진행 중(done=false) 마지막 메시지를 고친다 */
+function patchOpen(v: SessionView, slotId: string, fn: (m: ViewMessage) => ViewMessage): ViewMessage[] {
+  const i = v.messages.findLastIndex((m) => m.slotId === slotId && !m.done);
+  if (i < 0) return v.messages;
+  const next = v.messages.slice();
+  next[i] = fn(next[i]);
+  return next;
+}
+
+export function reduceView(v: SessionView, e: StoredEvent): SessionView {
+  if (e.seq <= v.lastSeq) return v;
+  const base = { ...v, lastSeq: e.seq };
+  switch (e.type) {
+    case "session_start":
+      return { ...base, topic: e.topic, participants: e.participants, rounds: e.rounds, status: "running", slotStates: allIdle(e.participants) };
+    case "turn_start":
+      return {
+        ...base,
+        currentRound: e.round,
+        slotStates: { ...allIdle(v.participants), [e.slotId]: { state: "thinking" } },
+        messages: [...v.messages, { slotId: e.slotId, round: e.round, text: "", done: false }],
+      };
+    case "summary_start":
+      return {
+        ...base,
+        slotStates: { ...allIdle(v.participants), [e.slotId]: { state: "thinking" } },
+        messages: [...v.messages, { slotId: e.slotId, round: "summary", text: "", done: false }],
+      };
+    case "status":
+      return { ...base, slotStates: { ...v.slotStates, [e.slotId]: e.detail ? { state: e.state, detail: e.detail } : { state: e.state } } };
+    case "text_delta":
+      return {
+        ...base,
+        slotStates: { ...v.slotStates, [e.slotId]: { state: "writing" } },
+        messages: patchOpen(v, e.slotId, (m) => ({ ...m, text: m.text + e.text })),
+      };
+    case "turn_end":
+      return {
+        ...base,
+        slotStates: { ...v.slotStates, [e.slotId]: { state: "idle" } },
+        messages: patchOpen(v, e.slotId, (m) => ({ ...m, text: e.text, done: true })),
+      };
+    case "session_end": {
+      const messages = v.messages.map((m) =>
+        m.done ? m : { ...m, done: true, text: m.round === "summary" && e.result !== undefined ? e.result : m.text },
+      );
+      // 오류 슬롯 표시는 유지하고 나머지만 idle
+      const slotStates = Object.fromEntries(
+        Object.entries(v.slotStates).map(([k, s]) => [k, s.state === "error" ? s : { state: "idle" as SlotState }]),
+      );
+      return { ...base, status: e.status, result: e.result, messages, slotStates };
+    }
+    case "error":
+      return {
+        ...base,
+        error: e.message,
+        slotStates: e.slotId ? { ...v.slotStates, [e.slotId]: { state: "error" } } : v.slotStates,
+      };
+  }
+}
