@@ -1,0 +1,95 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import fastifyStatic from "@fastify/static";
+import type { AgentConfig, CreateSessionInput, Role } from "./types.ts";
+import { BusyError, type SessionManager } from "./sessionManager.ts";
+import type { SessionStore } from "./store/sessionStore.ts";
+import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
+
+const ROLES: Role[] = ["proposer", "critic", "free"];
+const PING_MS = 15_000;
+
+function validate(body: any, cfgs: AgentConfig[], availability: Record<string, boolean>): CreateSessionInput | string {
+  if (!body || typeof body !== "object") return "요청 본문이 없습니다";
+  const topic = typeof body.topic === "string" ? body.topic.trim() : "";
+  if (!topic) return "주제를 입력하세요";
+  if (!Number.isInteger(body.rounds) || body.rounds < 1 || body.rounds > 5) return "라운드는 1~5 사이 정수여야 합니다";
+  const ps = body.participants;
+  if (!Array.isArray(ps) || ps.length < MIN_PARTICIPANTS || ps.length > MAX_PARTICIPANTS) {
+    return `참가자는 ${MIN_PARTICIPANTS}~${MAX_PARTICIPANTS}명이어야 합니다`;
+  }
+  const known = new Set(cfgs.map((c) => c.id));
+  for (const p of ps) {
+    if (!known.has(p?.agentId)) return `등록되지 않은 에이전트: ${p?.agentId}`;
+    if (!availability[p.agentId]) return `사용할 수 없는 에이전트(CLI 미설치/미로그인): ${p.agentId}`;
+    if (!ROLES.includes(p.role)) return `잘못된 역할: ${p.role}`;
+  }
+  return { topic, rounds: body.rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })) };
+}
+
+export function buildApp(deps: {
+  manager: SessionManager;
+  store: SessionStore;
+  agentConfigs: AgentConfig[];
+  availability: Record<string, boolean>;
+  webDist?: string;
+}): FastifyInstance {
+  const app = Fastify({ logger: false });
+  const { manager, store, agentConfigs, availability } = deps;
+
+  app.get("/api/agents", async () => agentConfigs.map((c) => ({ ...c, available: !!availability[c.id] })));
+
+  app.post("/api/sessions", async (req, reply) => {
+    const input = validate(req.body, agentConfigs, availability);
+    if (typeof input === "string") return reply.code(400).send({ error: input });
+    try {
+      return await manager.start(input);
+    } catch (e) {
+      if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.get("/api/sessions", async () => store.list());
+
+  app.get<{ Params: { id: string } }>("/api/sessions/:id", async (req, reply) => {
+    const rec = await store.get(req.params.id);
+    return rec ?? reply.code(404).send({ error: "세션 없음" });
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/stop", async (req, reply) => {
+    return manager.stop(req.params.id) ? { ok: true } : reply.code(404).send({ error: "실행 중인 세션이 아닙니다" });
+  });
+
+  app.get<{ Params: { id: string } }>("/api/sessions/:id/events", async (req, reply) => {
+    if (!(await store.get(req.params.id))) return reply.code(404).send({ error: "세션 없음" });
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
+    let closed = false;
+    const ping = setInterval(() => res.write(": ping\n\n"), PING_MS);
+    const end = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(ping);
+      res.end();
+    };
+    const unsubscribe = await manager.subscribe(
+      req.params.id,
+      (e) => !closed && res.write(`data: ${JSON.stringify(e)}\n\n`),
+      end,
+    );
+    req.raw.on("close", () => {
+      unsubscribe?.();
+      end();
+    });
+  });
+
+  if (deps.webDist) {
+    app.register(fastifyStatic, { root: deps.webDist });
+    app.setNotFoundHandler((req, reply) =>
+      req.url.startsWith("/api/") ? reply.code(404).send({ error: "없음" }) : reply.sendFile("index.html"),
+    );
+  }
+
+  return app;
+}
