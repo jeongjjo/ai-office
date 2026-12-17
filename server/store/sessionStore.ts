@@ -102,6 +102,8 @@ export class SessionStore {
   async markInterrupted(): Promise<number> {
     const metas = await this.list();
     const running = metas.filter((m) => m.status === "running");
+    // 메타만 바꾸면 상세 화면·SSE가 종료를 모른다 → 종료 이벤트도 기록한다
+    for (const m of running) await this.append(m.id, { type: "session_end", status: "interrupted" });
     await Promise.all(running.map((m) => this.finish(m.id, "interrupted")));
     return running.length;
   }

@@ -67,7 +67,9 @@ export class SessionManager {
       throw e;
     }
 
-    const emit = (e: SessionEvent) => {
+    const emit = (raw: SessionEvent) => {
+      // 서버 종료로 끊긴 세션은 runSession이 내는 stopped를 interrupted로 바꿔 종료 이벤트를 하나만 남긴다
+      const e: SessionEvent = run.interrupted && raw.type === "session_end" && raw.status === "stopped" ? { ...raw, status: "interrupted" } : raw;
       run.pipe = run.pipe.then(() => this.record(run, e)).catch((err) => console.error("[session] 이벤트 저장 실패", err));
     };
 
@@ -76,14 +78,9 @@ export class SessionManager {
       signal: run.controller.signal, emit, turnTimeoutMs: this.deps.turnTimeoutMs,
     })
       .then(async (r) => {
-        if (run.interrupted && r.status === "stopped") {
-          emit({ type: "session_end", status: "interrupted" });
-          await run.pipe;
-          await this.deps.store.finish(id, "interrupted");
-          return;
-        }
         await run.pipe;
-        await this.deps.store.finish(id, r.status, r.result);
+        const status = run.interrupted && r.status === "stopped" ? "interrupted" : r.status;
+        await this.deps.store.finish(id, status, r.result);
       })
       .catch(async (err) => {
         console.error("[session] 실행 실패", err);

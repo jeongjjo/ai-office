@@ -85,5 +85,6 @@ describe("SessionManager", () => {
     const rec = await store.get(id);
     expect(rec!.meta.status).toBe("interrupted");
     expect(rec!.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
+    expect(rec!.events.filter((e) => e.type === "session_end")).toHaveLength(1);
   });
 });

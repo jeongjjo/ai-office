@@ -25,13 +25,20 @@ export function App() {
     refresh();
   }, [view.status, refresh]);
 
+  const running = sessions.some((s) => s.status === "running");
+  // 새 세션 폼이나 다른 세션을 보고 있으면 진행 중 세션의 SSE를 구독하지 않는다
+  // → 진행 중인 세션이 있는 동안은 목록을 주기적으로 다시 받아 종료를 감지한다
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(refresh, 3000);
+    return () => clearInterval(t);
+  }, [running, refresh]);
+
   const select = (id: string) => {
     setSelected(id);
     setShowForm(false);
     history.replaceState(null, "", `?s=${id}`);
   };
-  const running = sessions.some((s) => s.status === "running");
-
   return (
     <div className="app">
       <aside>

@@ -51,6 +51,8 @@ describe("SessionStore", () => {
     await store.create(meta("d", "2026-01-03T00:00:00Z", "done"));
     expect(await store.markInterrupted()).toBe(2);
     expect((await store.get("r1"))!.meta.status).toBe("interrupted");
+    // 상세 화면·SSE도 종료를 알 수 있도록 이벤트 로그에 session_end를 남긴다
+    expect((await store.get("r1"))!.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
     expect((await store.get("d"))!.meta.status).toBe("done");
   });
 
