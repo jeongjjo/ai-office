@@ -63,7 +63,8 @@ export interface SessionMeta {
   id: string;
   topic: string;
   participants: Participant[];
-  rounds: number;
+  rounds: number; // 합의 모드면 상한
+  untilConsensus?: boolean;
   referenceDir?: string;
   resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
   status: SessionStatus;
@@ -80,10 +81,12 @@ export interface CreateSessionInput {
   topic: string;
   participants: { agentId: string; role: Role }[];
   rounds: number;
+  untilConsensus?: boolean;
   referenceDir?: string;
 }
 
 export interface FollowupInput {
   question: string;
   rounds: number;
+  untilConsensus?: boolean;
 }

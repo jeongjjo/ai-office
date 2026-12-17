@@ -6,6 +6,7 @@ import type { AgentConfig, CreateSessionInput, FollowupInput, Role } from "./typ
 import { BusyError, NotFoundError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
+import { MAX_CONSENSUS_ROUNDS } from "./orchestrator/consensus.ts";
 
 const ROLES: Role[] = ["proposer", "critic", "free"];
 const PING_MS = 15_000;
@@ -15,12 +16,20 @@ export const MAX_TOPIC_LENGTH = 4000;
 const ROUNDS_ERROR = "라운드는 1~5 사이 정수여야 합니다";
 const validRounds = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 5;
 
+/** 합의 모드면 rounds 대신 상한을 쓰고, 아니면 1~5 검증 */
+function parseRounds(body: any): { rounds: number; untilConsensus?: true } | string {
+  if (body.untilConsensus !== undefined && typeof body.untilConsensus !== "boolean") return "untilConsensus는 true/false여야 합니다";
+  if (body.untilConsensus) return { rounds: MAX_CONSENSUS_ROUNDS, untilConsensus: true };
+  return validRounds(body.rounds) ? { rounds: body.rounds } : ROUNDS_ERROR;
+}
+
 function validateFollowup(body: any): FollowupInput | string {
   if (!body || typeof body !== "object") return "요청 본문이 없습니다";
   const question = typeof body.question === "string" ? body.question.trim() : "";
   if (!question) return "질문을 입력하세요";
-  if (!validRounds(body.rounds)) return ROUNDS_ERROR;
-  return { question, rounds: body.rounds };
+  const rounds = parseRounds(body);
+  if (typeof rounds === "string") return rounds;
+  return { question, ...rounds };
 }
 
 function validate(body: any, cfgs: AgentConfig[], availability: Record<string, boolean>): CreateSessionInput | string {
@@ -28,7 +37,8 @@ function validate(body: any, cfgs: AgentConfig[], availability: Record<string, b
   const topic = typeof body.topic === "string" ? body.topic.trim() : "";
   if (!topic) return "주제를 입력하세요";
   if (topic.length > MAX_TOPIC_LENGTH) return `주제는 ${MAX_TOPIC_LENGTH}자 이내로 입력하세요 (긴 자료는 참고 폴더로)`;
-  if (!validRounds(body.rounds)) return ROUNDS_ERROR;
+  const rounds = parseRounds(body);
+  if (typeof rounds === "string") return rounds;
   const ps = body.participants;
   if (!Array.isArray(ps) || ps.length < MIN_PARTICIPANTS || ps.length > MAX_PARTICIPANTS) {
     return `참가자는 ${MIN_PARTICIPANTS}~${MAX_PARTICIPANTS}명이어야 합니다`;
@@ -50,7 +60,7 @@ function validate(body: any, cfgs: AgentConfig[], availability: Record<string, b
     }
   }
   return {
-    topic, rounds: body.rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })),
+    topic, ...rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })),
     ...(referenceDir ? { referenceDir } : {}),
   };
 }
@@ -103,6 +113,10 @@ export function buildApp(deps: {
 
   app.post<{ Params: { id: string } }>("/api/sessions/:id/stop", async (req, reply) => {
     return manager.stop(req.params.id) ? { ok: true } : reply.code(404).send({ error: "실행 중인 세션이 아닙니다" });
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/conclude", async (req, reply) => {
+    return manager.conclude(req.params.id) ? { ok: true } : reply.code(409).send({ error: "결론을 낼 수 있는 진행 중 세션이 아닙니다" });
   });
 
   app.get<{ Params: { id: string } }>("/api/sessions/:id/events", async (req, reply) => {

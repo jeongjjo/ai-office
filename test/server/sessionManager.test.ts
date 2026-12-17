@@ -330,3 +330,26 @@ describe("필수 이벤트 저장 실패", () => {
     expect(got.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
   });
 });
+
+describe("SessionManager.conclude", () => {
+  it("이전 run의 결론 요청이 다음 run으로 새지 않는다", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store } = makeManager({ claude: gate, codex: quick("codex") });
+    /** 게이트가 대기 등록하기 전에 release하면 신호가 사라지므로 조건이 될 때까지 반복한다 */
+    const pump = (cond: () => boolean) => waitFor(() => { gate.release(); return cond(); });
+    const first = await manager.start(input(2));
+    expect(manager.conclude(first.id)).toBe(true);
+    await pump(() => manager.runningId() === null);
+    expect(gate.calls).toBe(2); // 첫 발언 + 결론
+    const second = await manager.start(input(2));
+    await pump(() => manager.runningId() === null);
+    const rec = await store.get(second.id);
+    expect(rec!.events.filter((e) => e.type === "turn_start")).toHaveLength(4);
+    expect(rec!.events.some((e) => e.type === "rounds_end")).toBe(false);
+  });
+
+  it("실행 중이 아닌 id면 false", () => {
+    const { manager } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    expect(manager.conclude("nope")).toBe(false);
+  });
+});

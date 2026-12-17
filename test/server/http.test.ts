@@ -186,3 +186,49 @@ describe("SSE 연결 종료", () => {
     await waitFor(() => unsubscribed);
   });
 });
+
+describe("합의 모드·결론 요청 API", () => {
+  const consensusInput = () => { const { rounds: _r, ...rest } = input(); return { ...rest, untilConsensus: true }; };
+
+  it("untilConsensus만 주면 rounds 없이 생성, meta rounds 10", async () => {
+    const m = make();
+    const res = await app.inject({ method: "POST", url: "/api/sessions", payload: consensusInput() });
+    expect(res.statusCode).toBe(200);
+    await waitFor(() => m.manager.runningId() === null);
+    const rec = (await app.inject(`/api/sessions/${res.json().id}`)).json();
+    expect(rec.meta).toMatchObject({ rounds: 10, untilConsensus: true });
+  });
+
+  it("untilConsensus가 boolean이 아니면 400", async () => {
+    make();
+    const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), untilConsensus: "yes" } });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("후속 질문도 untilConsensus 허용, 잘못된 값 400", async () => {
+    const m = make();
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
+    await waitFor(() => m.manager.runningId() === null);
+    const bad = await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", untilConsensus: 1 } });
+    expect(bad.statusCode).toBe(400);
+    const ok = await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", untilConsensus: true } });
+    expect(ok.statusCode).toBe(200);
+    await waitFor(() => m.manager.runningId() === null);
+    const rec = (await app.inject(`/api/sessions/${id}`)).json();
+    expect(rec.events.find((e: any) => e.type === "followup_start")).toMatchObject({ rounds: 10, untilConsensus: true });
+  });
+
+  it("conclude: 진행 중 200, 없거나 끝난 세션 409", async () => {
+    const gate = new GateAgent("claude");
+    const m = make({ claude: gate, codex: quick("codex") });
+    expect((await app.inject({ method: "POST", url: "/api/sessions/nope/conclude" })).statusCode).toBe(409);
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input(3) })).json();
+    expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/conclude` })).statusCode).toBe(200);
+    await waitFor(() => { gate.release(); return m.manager.runningId() === null; });
+    expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/conclude` })).statusCode).toBe(409);
+    const rec = (await app.inject(`/api/sessions/${id}`)).json();
+    expect(rec.meta.status).toBe("done");
+    expect(rec.events.filter((e: any) => e.type === "turn_start")).toHaveLength(1);
+    expect(rec.events.find((e: any) => e.type === "rounds_end")).toMatchObject({ reason: "user", round: 1 });
+  });
+});

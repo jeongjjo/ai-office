@@ -31,6 +31,7 @@ interface Running {
   done: Promise<void>; // 점유 시점부터 최종 저장(또는 준비 실패)까지 — shutdown이 이것을 기다린다
   settle: () => void;
   interrupted: boolean;
+  concludeRequested: boolean; // 사용자 "지금 결론 내기" — runSession이 턴 사이에 확인
   storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -62,7 +63,7 @@ export class SessionManager {
     const done = new Promise<void>((r) => (settle = r));
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
-      lastSeq: 0, partial: null, done, settle, interrupted: false, storageFailed: false,
+      lastSeq: 0, partial: null, done, settle, interrupted: false, storageFailed: false, concludeRequested: false,
     };
     this.running = run;
     return run;
@@ -78,6 +79,7 @@ export class SessionManager {
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.create({
         id, topic: input.topic, participants, rounds: input.rounds, status: "running", createdAt: new Date().toISOString(),
+        ...(input.untilConsensus ? { untilConsensus: true } : {}),
         ...(input.referenceDir ? { referenceDir: input.referenceDir } : {}),
       });
     } catch (e) {
@@ -85,7 +87,9 @@ export class SessionManager {
       run.settle();
       throw e;
     }
-    this.launch(run, { topic: input.topic, participants, rounds: input.rounds, workspaceDir, referenceDir: input.referenceDir });
+    this.launch(run, {
+      topic: input.topic, participants, rounds: input.rounds, untilConsensus: input.untilConsensus, workspaceDir, referenceDir: input.referenceDir,
+    });
     return { id };
   }
 
@@ -103,7 +107,8 @@ export class SessionManager {
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.reopen(id);
       this.launch(run, {
-        topic: meta.topic, participants: meta.participants, rounds: input.rounds, workspaceDir, referenceDir: meta.referenceDir,
+        topic: meta.topic, participants: meta.participants, rounds: input.rounds, untilConsensus: input.untilConsensus,
+        workspaceDir, referenceDir: meta.referenceDir,
         resume: { question: input.question, history, resumeIds: { ...meta.resumeIds } },
       });
     } catch (e) {
@@ -116,7 +121,7 @@ export class SessionManager {
 
   private launch(
     run: Running,
-    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "workspaceDir" | "referenceDir" | "resume">,
+    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "workspaceDir" | "referenceDir" | "resume">,
   ) {
     const { id } = run;
     const emit = (e: SessionEvent) => {
@@ -144,6 +149,7 @@ export class SessionManager {
 
     void runSession({
       ...opts, adapters: this.deps.adapters, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
+      shouldConclude: () => run.concludeRequested,
     })
       .then(async (r) => {
         // 서버 종료로 끊긴 세션은 사용자 중지(stopped)와 구분해 interrupted로 남긴다
@@ -211,6 +217,13 @@ export class SessionManager {
   stop(id: string): boolean {
     if (this.running?.id !== id) return false;
     this.running.controller.abort();
+    return true;
+  }
+
+  /** 진행 중인 그 세션이면 결론 요청 플래그를 세운다 (현재 발언은 끝까지, 다음 턴 대신 결론) */
+  conclude(id: string): boolean {
+    if (this.running?.id !== id) return false;
+    this.running.concludeRequested = true;
     return true;
   }
 
