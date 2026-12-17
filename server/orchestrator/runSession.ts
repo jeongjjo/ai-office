@@ -45,6 +45,12 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   const previousResult = resume?.history.previousResult;
   const followups: Followup[] = resume ? [...resume.history.followups, { question: resume.question, startRound }] : [];
 
+  /** 이 슬롯이 마지막으로 발언한 라운드 뒤에 시작된 이전 후속 질문 = 중지 등으로 받지 못한 질문 */
+  const unseenFollowups = (slotId: string): Followup[] => {
+    const last = Math.max(0, ...transcript.filter((m) => m.slotId === slotId).map((m) => m.round));
+    return (resume?.history.followups ?? []).filter((f) => f.startRound > last);
+  };
+
   if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound });
   else emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}) });
 
@@ -118,7 +124,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         emit({ type: "turn_start", slotId: p.slotId, agentId: p.agentId, round, role: p.role });
         const since = lastSpokeAt.get(p.slotId) ?? 0;
         const newMessages = transcript.slice(since).filter((m) => m.slotId !== p.slotId);
-        const followup = resume && local === 1 ? { question: resume.question, previousResult } : undefined;
+        const followup = resume && local === 1 ? { question: resume.question, previousResult, earlier: unseenFollowups(p.slotId) } : undefined;
         const text = await speak(
           p,
           buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup }),

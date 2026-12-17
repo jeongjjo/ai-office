@@ -47,13 +47,24 @@ function roundInstruction(role: Role, round: number, total: number): string {
   return `${base}\n${CONVERGE_MARKER} 이번이 마지막 발언이다. 합의된 점과 남은 이견을 명시해서 정리해.`;
 }
 
-function formatMessages(msgs: Msg[]): string {
-  return msgs.map((m) => `### ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`).join("\n\n");
+const divider = (question: string) => `---\n💬 후속 질문: ${question}`;
+
+/** 발언 목록. earlier(내가 못 본 이전 후속 질문)가 있으면 해당 라운드 발언 앞에 구분선으로 끼운다 */
+function formatMessages(msgs: (Msg & { round?: number })[], earlier: Followup[] = []): string {
+  const pending = [...earlier].sort((a, b) => a.startRound - b.startRound);
+  const out: string[] = [];
+  for (const m of msgs) {
+    while (pending.length && m.round !== undefined && pending[0].startRound <= m.round) out.push(divider(pending.shift()!.question));
+    out.push(`### ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`);
+  }
+  for (const f of pending) out.push(divider(f.question));
+  return out.join("\n\n");
 }
 
 export function buildTurnPrompt(args: {
-  participant: Participant; round: number; totalRounds: number; topic: string; newMessages: Msg[];
-  followup?: { question: string; previousResult?: string };
+  participant: Participant; round: number; totalRounds: number; topic: string; newMessages: (Msg & { round?: number })[];
+  /** earlier: 내가 발언하지 못한 사이에 시작된 이전 후속 질문(중지 등으로 못 받은 것) */
+  followup?: { question: string; previousResult?: string; earlier?: Followup[] };
 }): string {
   const { followup } = args;
   const parts = [followup ? `[후속 질문 · 라운드 ${args.round}/${args.totalRounds}]` : `[라운드 ${args.round}/${args.totalRounds}]`];
@@ -61,7 +72,10 @@ export function buildTurnPrompt(args: {
     parts.push(`사용자가 지금까지의 토론과 결론을 보고 후속 질문을 했다. 이 질문을 중심으로 토론을 이어가.\n후속 질문: ${followup.question}`);
     if (followup.previousResult) parts.push(`직전 결론:\n\n${followup.previousResult}`);
   }
-  if (args.newMessages.length) parts.push(`직전 내 발언 이후 다른 참가자들의 발언:\n\n${formatMessages(args.newMessages)}`);
+  const earlier = followup?.earlier ?? [];
+  if (args.newMessages.length || earlier.length) {
+    parts.push(`직전 내 발언 이후 진행된 내용(다른 참가자 발언${earlier.length ? "과 그사이 있었던 이전 후속 질문" : ""}):\n\n${formatMessages(args.newMessages, earlier)}`);
+  }
   else if (args.round === 1 && !followup) parts.push(`주제: ${args.topic}\n네가 첫 발언자다.`);
   parts.push(`지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds)}`);
   return parts.join("\n\n");
@@ -71,10 +85,10 @@ function formatTranscript(t: TranscriptMsg[], followups: Followup[] = []): strin
   const pending = [...followups].sort((a, b) => a.startRound - b.startRound);
   const out: string[] = [];
   for (const m of t) {
-    while (pending.length && pending[0].startRound <= m.round) out.push(`---\n💬 후속 질문: ${pending.shift()!.question}`);
+    while (pending.length && pending[0].startRound <= m.round) out.push(divider(pending.shift()!.question));
     out.push(`### R${m.round} · ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`);
   }
-  for (const f of pending) out.push(`---\n💬 후속 질문: ${f.question}`);
+  for (const f of pending) out.push(divider(f.question));
   return out.join("\n\n");
 }
 

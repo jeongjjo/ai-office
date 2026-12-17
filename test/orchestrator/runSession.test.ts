@@ -189,6 +189,26 @@ describe("runSession 후속 재개", () => {
     expect(summary).toContain("직전결론본문");
   });
 
+  it("중단된 이전 후속 질문: 못 본 참가자의 첫 턴에 질문이 그 구간 발언 앞에 들어간다", async () => {
+    // 질문 qA(R3)에 s1만 답하고 중지된 뒤 qB로 재개
+    const h: History = {
+      transcript: [...history.transcript, { slotId: "s1", label: "S1", role: "proposer", round: 3, text: "A3" }],
+      followups: [{ question: "qA", startRound: 3 }],
+      previousResult: "직전결론본문",
+      nextRound: 4,
+    };
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    await setup({ a, b }, ps, { rounds: 1, resume: { question: "qB", history: h, resumeIds: { s1: "ra", s2: "rb" } } }).promise;
+    const p2 = b.calls[0].prompt;
+    expect(b.calls[0].resumeId).toBe("rb");
+    expect(p2).toContain("qA");
+    expect(p2).toContain("qB");
+    expect(p2.indexOf("qA")).toBeLessThan(p2.indexOf("A3"));
+    // s1은 qA 구간에서 발언했으므로 qA를 이미 봤다
+    expect(a.calls[0].prompt).not.toContain("qA");
+  });
+
   it("onResume: 성공 턴의 resumeId마다 (slotId, id) 호출, 결론 턴 포함", async () => {
     const a = new FakeAgent("a", (_i, n) => speak(`a${n}`, `ra${n}`));
     const b = new FakeAgent("b", (_i, n) => speak(`b${n}`, `rb${n}`));
