@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BusyError } from "../../server/sessionManager.ts";
+import { BusyError, NotFoundError } from "../../server/sessionManager.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
 import { GateAgent, input, makeManager, waitFor } from "./helpers.ts";
-import type { StoredEvent } from "../../server/types.ts";
+import type { AgentEvent, StoredEvent } from "../../server/types.ts";
 
 const quick = (id: string) => new FakeAgent(id, () => [{ type: "text_delta", text: id }, { type: "final", text: id }]);
 
@@ -86,5 +86,100 @@ describe("SessionManager", () => {
     expect(rec!.meta.status).toBe("interrupted");
     expect(rec!.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
     expect(rec!.events.filter((e) => e.type === "session_end")).toHaveLength(1);
+  });
+});
+
+const say = (text: string, resumeId?: string): AgentEvent[] => [{ type: "text_delta", text }, { type: "final", text, resumeId }];
+const fq = { question: "더 파봐", rounds: 1 };
+
+describe("SessionManager.continue", () => {
+  async function finished(adapters: Record<string, FakeAgent>) {
+    const m = makeManager(adapters);
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    return { ...m, id };
+  }
+
+  it("완료 세션에 이어서 followup_start·R2 턴·결론, 상태 done, seq 연속", async () => {
+    const { manager, store, id } = await finished({ claude: quick("claude"), codex: quick("codex") });
+    await manager.continue(id, fq);
+    expect(manager.runningId()).toBe(id);
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect(rec.meta.endedAt).toBeDefined();
+    const fs = rec.events.findIndex((e) => e.type === "followup_start");
+    expect(rec.events[fs]).toMatchObject({ type: "followup_start", question: "더 파봐", rounds: 1, startRound: 2 });
+    expect(rec.events.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && e.round)).toEqual([1, 1, 2, 2]);
+    expect(rec.events.filter((e) => e.type === "session_end")).toHaveLength(2);
+    const seqs = rec.events.map((e) => e.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(new Set(seqs).size).toBe(seqs.length);
+  });
+
+  it("저장된 resumeId로 resume 호출, meta.resumeIds 저장", async () => {
+    const claude = new FakeAgent("claude", (_i, n) => say(`c${n}`, `rc${n}`));
+    const codex = new FakeAgent("codex", (_i, n) => say(`x${n}`, `rx${n}`));
+    const { manager, store, id } = await finished({ claude, codex });
+    const rec = (await store.get(id))!;
+    const [s1, s2] = rec.meta.participants.map((p) => p.slotId);
+    expect(rec.meta.resumeIds).toEqual({ [s1]: "rc1", [s2]: "rx0" });
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    expect(claude.calls[2].resumeId).toBe("rc1");
+    expect(codex.calls[1].resumeId).toBe("rx0");
+    expect((await store.get(id))!.meta.resumeIds).toEqual({ [s1]: "rc3", [s2]: "rx1" });
+  });
+
+  it("resumeIds 없는 세션(구버전)도 폴백 없이 새 세션으로 완료", async () => {
+    const claude = new FakeAgent("claude", (_i, n) => say(`c${n}`, `rc${n}`));
+    const { manager, store, id } = await finished({ claude, codex: quick("codex") });
+    delete (await store.get(id))!.meta.resumeIds;
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    expect(claude.calls[2].resumeId).toBeUndefined();
+    expect((await store.get(id))!.meta.status).toBe("done");
+  });
+
+  it("실행 중이면 BusyError, 없는 id면 NotFoundError", async () => {
+    const { manager, id } = await finished({ claude: new FakeAgent("claude", (_i, n) => (n < 2 ? say("c") : "hang")), codex: quick("codex") });
+    await expect(manager.continue("nope", fq)).rejects.toBeInstanceOf(NotFoundError);
+    expect(manager.runningId()).toBeNull();
+    const first = manager.continue(id, fq);
+    await expect(manager.continue(id, fq)).rejects.toBeInstanceOf(BusyError);
+    await first;
+    await expect(manager.start(input())).rejects.toBeInstanceOf(BusyError);
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("후속 중지: stopped, result.md는 이전 결론 그대로", async () => {
+    const { manager, store, root, id } = await finished({
+      claude: new FakeAgent("claude", (_i, n) => (n < 2 ? say(`c${n}`) : "hang")), codex: quick("codex"),
+    });
+    await manager.continue(id, fq);
+    await waitFor(async () => (await store.get(id))!.events.some((e) => e.type === "turn_start" && e.round === 2));
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.meta.status).toBe("stopped");
+    expect(readFileSync(join(root, "data", `${id}.result.md`), "utf8")).toBe("c1");
+  });
+
+  it("후속 진행 중 subscribe: 이전 session_end 포함 리플레이 후 라이브, 종료 시 onEnd", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => (gate.release(), manager.runningId() === null));
+    await manager.continue(id, fq);
+    await waitFor(() => manager.partialText(id) === "안녕하세요");
+    const got: StoredEvent[] = [];
+    let ended = false;
+    await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
+    const types = got.map((e) => e.type);
+    expect(types.indexOf("session_end")).toBeLessThan(types.indexOf("followup_start"));
+    expect(got.at(-1)).toMatchObject({ type: "text_delta", replace: true });
+    await waitFor(() => (gate.release(), ended));
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+    expect(got.filter((e) => e.type === "session_end")).toHaveLength(2);
   });
 });

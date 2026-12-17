@@ -1,14 +1,21 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import type { AgentAdapter, AgentConfig, CreateSessionInput, SessionEvent, StoredEvent } from "./types.ts";
+import type { AgentAdapter, AgentConfig, CreateSessionInput, FollowupInput, SessionEvent, StoredEvent } from "./types.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { assignSlots } from "./orchestrator/participants.ts";
-import { runSession } from "./orchestrator/runSession.ts";
+import { runSession, type RunSessionOptions } from "./orchestrator/runSession.ts";
+import { restoreHistory } from "./orchestrator/history.ts";
 
 export class BusyError extends Error {
   constructor() {
     super("이미 진행 중인 세션이 있습니다");
+  }
+}
+
+export class NotFoundError extends Error {
+  constructor() {
+    super("세션 없음");
   }
 }
 
@@ -46,17 +53,22 @@ export class SessionManager {
     return this.running?.id === id ? this.running.partial?.text ?? "" : "";
   }
 
-  async start(input: CreateSessionInput): Promise<{ id: string }> {
-    if (this.running) throw new BusyError();
-    const participants = assignSlots(input.participants, this.deps.agentConfigs);
-    const id = nanoid(10);
-    const workspaceDir = join(this.deps.workspaceRoot, id);
+  private occupy(id: string): Running {
     // await 전에 자리를 잡아 동시 요청의 이중 시작을 막는다
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
       lastSeq: 0, partial: null, done: Promise.resolve(), interrupted: false,
     };
     this.running = run;
+    return run;
+  }
+
+  async start(input: CreateSessionInput): Promise<{ id: string }> {
+    if (this.running) throw new BusyError();
+    const participants = assignSlots(input.participants, this.deps.agentConfigs);
+    const id = nanoid(10);
+    const workspaceDir = join(this.deps.workspaceRoot, id);
+    const run = this.occupy(id);
     try {
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.create({
@@ -67,17 +79,50 @@ export class SessionManager {
       this.running = null;
       throw e;
     }
+    this.launch(run, { topic: input.topic, participants, rounds: input.rounds, workspaceDir, referenceDir: input.referenceDir });
+    return { id };
+  }
 
+  /** 끝난 세션에 후속 질문: 저장된 기록·resumeId로 같은 세션을 이어간다 */
+  async continue(id: string, input: FollowupInput): Promise<{ id: string }> {
+    if (this.running) throw new BusyError();
+    const run = this.occupy(id);
+    try {
+      const rec = await this.deps.store.get(id);
+      if (!rec) throw new NotFoundError();
+      if (rec.meta.status === "running") throw new BusyError();
+      const { meta } = rec;
+      const history = restoreHistory(rec.events, meta.participants);
+      const workspaceDir = join(this.deps.workspaceRoot, id);
+      await mkdir(workspaceDir, { recursive: true });
+      await this.deps.store.reopen(id);
+      this.launch(run, {
+        topic: meta.topic, participants: meta.participants, rounds: input.rounds, workspaceDir, referenceDir: meta.referenceDir,
+        resume: { question: input.question, history, resumeIds: { ...meta.resumeIds } },
+      });
+    } catch (e) {
+      this.running = null;
+      throw e;
+    }
+    return { id };
+  }
+
+  private launch(
+    run: Running,
+    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "workspaceDir" | "referenceDir" | "resume">,
+  ) {
+    const { id } = run;
     const emit = (raw: SessionEvent) => {
       // 서버 종료로 끊긴 세션은 runSession이 내는 stopped를 interrupted로 바꿔 종료 이벤트를 하나만 남긴다
       const e: SessionEvent = run.interrupted && raw.type === "session_end" && raw.status === "stopped" ? { ...raw, status: "interrupted" } : raw;
       run.pipe = run.pipe.then(() => this.record(run, e)).catch((err) => console.error("[session] 이벤트 저장 실패", err));
     };
+    const onResume = (slotId: string, resumeId: string) => {
+      run.pipe = run.pipe.then(() => this.deps.store.setResumeId(id, slotId, resumeId)).catch((err) => console.error("[session] resumeId 저장 실패", err));
+    };
 
     run.done = runSession({
-      topic: input.topic, participants, rounds: input.rounds, adapters: this.deps.adapters, workspaceDir,
-      referenceDir: input.referenceDir,
-      signal: run.controller.signal, emit, turnTimeoutMs: this.deps.turnTimeoutMs,
+      ...opts, adapters: this.deps.adapters, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
     })
       .then(async (r) => {
         await run.pipe;
@@ -94,8 +139,6 @@ export class SessionManager {
         for (const l of run.listeners) l.onEnd?.();
         run.listeners.clear();
       });
-
-    return { id };
   }
 
   private async record(run: Running, e: SessionEvent) {
