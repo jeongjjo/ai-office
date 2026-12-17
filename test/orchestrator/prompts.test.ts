@@ -60,3 +60,49 @@ describe("buildSystemPrompt 참고 폴더", () => {
   });
 });
 });
+
+describe("후속 질문 프롬프트", () => {
+  const nm = [{ label: "Codex", role: "critic" as const, text: "B의 마지막 발언" }];
+  it("buildTurnPrompt followup: 머리말 [후속 질문 · 라운드 1/2], 질문과 직전 결론 포함", () => {
+    const s = buildTurnPrompt({
+      participant: A, round: 1, totalRounds: 2, topic: "주제X", newMessages: nm,
+      followup: { question: "권한 부분 더 파봐", previousResult: "직전결론본문" },
+    });
+    expect(s).toContain("[후속 질문 · 라운드 1/2]");
+    expect(s).toContain("권한 부분 더 파봐");
+    expect(s).toContain("직전 결론");
+    expect(s).toContain("직전결론본문");
+    expect(s).toContain("B의 마지막 발언");
+  });
+  it("followup 없으면 기존 머리말 [라운드 1/3] 그대로", () => {
+    const s = buildTurnPrompt({ participant: A, round: 1, totalRounds: 3, topic: "주제X", newMessages: nm });
+    expect(s).toContain("[라운드 1/3]");
+    expect(s).not.toContain("후속 질문");
+  });
+  const transcript = [
+    { label: "Claude", role: "proposer" as const, round: 1, text: "첫 발언" },
+    { label: "Codex", role: "critic" as const, round: 2, text: "후속 발언" },
+  ];
+  it("buildFallbackPrompt: 후속 구간 시작 라운드 앞에 '후속 질문: q1' 구분선, 직전 결론 포함", () => {
+    const s = buildFallbackPrompt({
+      participant: A, round: 1, totalRounds: 1, topic: "주제X", transcript,
+      followups: [{ question: "q1", startRound: 2 }], previousResult: "직전결론본문",
+    });
+    expect(s).toContain("후속 질문: q1");
+    expect(s.indexOf("첫 발언")).toBeLessThan(s.indexOf("후속 질문: q1"));
+    expect(s.indexOf("후속 질문: q1")).toBeLessThan(s.indexOf("후속 발언"));
+    expect(s).toContain("직전결론본문");
+  });
+  it("buildSummaryPrompt 누적: 후속 질문 목록·직전 결론·'최신 결론 전체' 지시 포함, 4섹션 헤더 포함", () => {
+    const s = buildSummaryPrompt({ topic: "주제X", transcript, followups: [{ question: "q1", startRound: 2 }], previousResult: "직전결론본문" });
+    expect(s).toContain("q1");
+    expect(s).toContain("직전결론본문");
+    expect(s).toContain("최신 결론 전체");
+    for (const h of SUMMARY_SECTIONS) expect(s).toContain(h);
+  });
+  it("buildSummaryPrompt followups 없으면 직전 결론 문구 없음", () => {
+    const s = buildSummaryPrompt({ topic: "주제X", transcript });
+    expect(s).not.toContain("직전 결론");
+    expect(s).not.toContain("후속 질문");
+  });
+});

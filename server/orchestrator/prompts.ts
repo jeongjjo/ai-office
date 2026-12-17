@@ -1,4 +1,5 @@
 import type { Participant, Role } from "../types.ts";
+import type { Followup } from "./history.ts";
 
 export const CONVERGE_MARKER = "[마지막 라운드: 수렴]";
 export const SUMMARY_SECTIONS = ["## 결론 요약", "## 근거", "## 남은 이견", "## 다음 액션"] as const;
@@ -52,34 +53,58 @@ function formatMessages(msgs: Msg[]): string {
 
 export function buildTurnPrompt(args: {
   participant: Participant; round: number; totalRounds: number; topic: string; newMessages: Msg[];
+  followup?: { question: string; previousResult?: string };
 }): string {
-  const parts = [`[라운드 ${args.round}/${args.totalRounds}]`];
+  const { followup } = args;
+  const parts = [followup ? `[후속 질문 · 라운드 ${args.round}/${args.totalRounds}]` : `[라운드 ${args.round}/${args.totalRounds}]`];
+  if (followup) {
+    parts.push(`사용자가 지금까지의 토론과 결론을 보고 후속 질문을 했다. 이 질문을 중심으로 토론을 이어가.\n후속 질문: ${followup.question}`);
+    if (followup.previousResult) parts.push(`직전 결론:\n\n${followup.previousResult}`);
+  }
   if (args.newMessages.length) parts.push(`직전 내 발언 이후 다른 참가자들의 발언:\n\n${formatMessages(args.newMessages)}`);
-  else if (args.round === 1) parts.push(`주제: ${args.topic}\n네가 첫 발언자다.`);
+  else if (args.round === 1 && !followup) parts.push(`주제: ${args.topic}\n네가 첫 발언자다.`);
   parts.push(`지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds)}`);
   return parts.join("\n\n");
 }
 
-function formatTranscript(t: TranscriptMsg[]): string {
-  return t.map((m) => `### R${m.round} · ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`).join("\n\n");
+function formatTranscript(t: TranscriptMsg[], followups: Followup[] = []): string {
+  const pending = [...followups].sort((a, b) => a.startRound - b.startRound);
+  const out: string[] = [];
+  for (const m of t) {
+    while (pending.length && pending[0].startRound <= m.round) out.push(`---\n💬 후속 질문: ${pending.shift()!.question}`);
+    out.push(`### R${m.round} · ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`);
+  }
+  for (const f of pending) out.push(`---\n💬 후속 질문: ${f.question}`);
+  return out.join("\n\n");
 }
 
 export function buildFallbackPrompt(args: {
   participant: Participant; round: number; totalRounds: number; topic: string; transcript: TranscriptMsg[];
+  followups?: Followup[]; previousResult?: string;
 }): string {
+  const head = args.followups?.length ? `[후속 질문 · 라운드 ${args.round}/${args.totalRounds}]` : `[라운드 ${args.round}/${args.totalRounds}]`;
   return [
-    `[라운드 ${args.round}/${args.totalRounds}] (이전 대화 세션을 이어갈 수 없어 전체 기록을 다시 전달한다)`,
+    `${head} (이전 대화 세션을 이어갈 수 없어 전체 기록을 다시 전달한다)`,
     `주제: ${args.topic}`,
-    `지금까지의 전체 토론:\n\n${formatTranscript(args.transcript)}`,
+    `지금까지의 전체 토론:\n\n${formatTranscript(args.transcript, args.followups)}`,
+    ...(args.previousResult ? [`직전 결론:\n\n${args.previousResult}`] : []),
     `지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds)}`,
   ].join("\n\n");
 }
 
-export function buildSummaryPrompt(args: { topic: string; transcript: TranscriptMsg[] }): string {
+export function buildSummaryPrompt(args: {
+  topic: string; transcript: TranscriptMsg[]; followups?: Followup[]; previousResult?: string;
+}): string {
+  const followups = args.followups ?? [];
+  const cumulative = followups.length > 0;
   return [
-    "토론이 끝났다. 아래 전체 토론을 바탕으로 최종 결론 글을 작성해. 특정 참가자 편을 들지 말고 공정하게 정리해.",
+    cumulative
+      ? "토론이 끝났다. 원 주제와 모든 후속 질문을 반영해 최신 결론 전체를 다시 작성해. 직전 결론에서 여전히 유효한 내용은 빠뜨리지 말고, 후속 토론으로 바뀐 점을 반영해. 특정 참가자 편을 들지 말고 공정하게 정리해."
+      : "토론이 끝났다. 아래 전체 토론을 바탕으로 최종 결론 글을 작성해. 특정 참가자 편을 들지 말고 공정하게 정리해.",
     `주제: ${args.topic}`,
-    `전체 토론:\n\n${formatTranscript(args.transcript)}`,
+    ...(cumulative ? [`후속 질문 (순서대로):\n${followups.map((f, i) => `${i + 1}. ${f.question}`).join("\n")}`] : []),
+    ...(cumulative && args.previousResult ? [`직전 결론:\n\n${args.previousResult}`] : []),
+    `전체 토론:\n\n${formatTranscript(args.transcript, followups)}`,
     `반드시 아래 네 섹션 헤더를 그대로 사용해 마크다운으로 작성해:\n${SUMMARY_SECTIONS.join("\n")}`,
   ].join("\n\n");
 }
