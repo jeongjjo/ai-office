@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { runSession, type RunSessionOptions } from "../../server/orchestrator/runSession.ts";
+import { FakeAgent } from "../../server/agents/fake.ts";
+import type { AgentEvent, Participant, SessionEvent } from "../../server/types.ts";
+
+const P = (slotId: string, agentId: string, role: Participant["role"]): Participant => ({ slotId, agentId, role, label: slotId.toUpperCase() });
+const speak = (text: string, resumeId?: string): AgentEvent[] => [
+  { type: "status", state: "thinking" },
+  { type: "text_delta", text },
+  { type: "final", text, resumeId },
+];
+
+function setup(adapters: Record<string, FakeAgent>, participants: Participant[], extra: Partial<RunSessionOptions> = {}) {
+  const events: SessionEvent[] = [];
+  const ac = new AbortController();
+  const promise = runSession({
+    topic: "주제", participants, rounds: 3, adapters, workspaceDir: "/tmp/ws",
+    signal: ac.signal, emit: (e) => events.push(e), turnTimeoutMs: 50, ...extra,
+  });
+  return { events, ac, promise };
+}
+
+describe("runSession", () => {
+  it("2슬롯×3라운드: A,B,A,B,A,B 후 summary_start, session_end done", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")]);
+    const r = await promise;
+    expect(events.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && `${e.slotId}:${e.round}`))
+      .toEqual(["s1:1", "s2:1", "s1:2", "s2:2", "s1:3", "s2:3"]);
+    const tail = events.slice(-2);
+    expect(events.find((e) => e.type === "summary_start")).toEqual({ type: "summary_start", slotId: "s1" });
+    expect(tail.at(-1)).toEqual({ type: "session_end", status: "done", result: "a3" });
+    expect(r).toEqual({ status: "done", result: "a3" });
+    expect(events[0].type).toBe("session_start");
+  });
+
+  it("상대 발언 전달: B의 R1에 A의 R1, A의 R2에 B의 R1이 들어간다", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`A발언${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`B발언${n}`));
+    await setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")]).promise;
+    expect(b.calls[0].prompt).toContain("A발언0");
+    expect(a.calls[1].prompt).toContain("B발언0");
+    expect(a.calls[1].prompt).not.toContain("A발언0");
+  });
+
+  it("같은 agentId 두 슬롯은 resumeId를 각자 이어간다", async () => {
+    const c = new FakeAgent("c", (_i, n) => speak(`t${n}`, `r${n}`));
+    await setup({ c }, [P("s1", "c", "proposer"), P("s2", "c", "critic")], { rounds: 2 }).promise;
+    // 호출 순서: s1(0) s2(1) s1(2) s2(3) summary s1(4)
+    expect(c.calls[0].resumeId).toBeUndefined();
+    expect(c.calls[1].resumeId).toBeUndefined();
+    expect(c.calls[2].resumeId).toBe("r0");
+    expect(c.calls[3].resumeId).toBe("r1");
+    expect(c.calls[4].resumeId).toBe("r2");
+  });
+
+  it("resume 턴이 error면 resumeId 없이 전체 기록으로 1회 재시도", async () => {
+    const a = new FakeAgent("a", (i, n) => (i.resumeId ? [{ type: "error", message: "resume 실패" }] : speak(`a${n}`, `ra${n}`)));
+    const b = new FakeAgent("b", (_i, n) => speak(`B발언${n}`));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")], { rounds: 2 });
+    expect((await promise).status).toBe("done");
+    expect(a.calls[1].resumeId).toBe("ra0");
+    expect(a.calls[2].resumeId).toBeUndefined();
+    expect(a.calls[2].prompt).toContain("a0");
+    expect(a.calls[2].prompt).toContain("B발언0");
+    expect(events.some((e) => e.type === "error")).toBe(false);
+  });
+
+  it("빈 final이면 failed + error, 이전 turn_end는 유지", async () => {
+    const a = new FakeAgent("a", () => speak("a"));
+    const b = new FakeAgent("b", () => [{ type: "final", text: "  " }]);
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")]);
+    expect((await promise).status).toBe("failed");
+    expect(events.filter((e) => e.type === "turn_end")).toHaveLength(1);
+    expect(events.find((e) => e.type === "error")).toMatchObject({ slotId: "s2" });
+    expect(events.at(-1)).toEqual({ type: "session_end", status: "failed" });
+  });
+
+  it("hang이면 타임아웃 후 failed", async () => {
+    const a = new FakeAgent("a", () => "hang");
+    const b = new FakeAgent("b", () => speak("b"));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")]);
+    expect((await promise).status).toBe("failed");
+    expect(events.find((e) => e.type === "error")).toMatchObject({ slotId: "s1" });
+    expect(b.calls).toHaveLength(0);
+  });
+
+  it("결론 정리 중 abort하면 stopped", async () => {
+    let ac!: AbortController;
+    const a = new FakeAgent("a", (i, n) => (n === 1 ? (setTimeout(() => ac.abort(), 5), "hang") : speak("a")));
+    const b = new FakeAgent("b", () => speak("b"));
+    const s = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")], { rounds: 1, turnTimeoutMs: 5000 });
+    ac = s.ac;
+    expect((await s.promise).status).toBe("stopped");
+    expect(s.events.some((e) => e.type === "summary_start")).toBe(true);
+    expect(s.events.at(-1)).toEqual({ type: "session_end", status: "stopped" });
+  });
+
+  it("결론 작성자는 첫 proposer 슬롯", async () => {
+    const a = new FakeAgent("a", () => speak("a"));
+    const b = new FakeAgent("b", () => speak("b"));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "critic"), P("s2", "b", "proposer")], { rounds: 1 });
+    await promise;
+    expect(events.find((e) => e.type === "summary_start")).toEqual({ type: "summary_start", slotId: "s2" });
+  });
+
+  it("status·text_delta는 slotId를 붙여 중계한다", async () => {
+    const a = new FakeAgent("a", () => [{ type: "status", state: "tool", detail: "웹 검색" }, ...speak("a")]);
+    const b = new FakeAgent("b", () => speak("b"));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")], { rounds: 1 });
+    await promise;
+    expect(events).toContainEqual({ type: "status", slotId: "s1", state: "tool", detail: "웹 검색" });
+    expect(events).toContainEqual({ type: "text_delta", slotId: "s1", text: "a" });
+  });
+});
