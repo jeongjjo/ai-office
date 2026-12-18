@@ -38,3 +38,14 @@ describe("stripAgreement", () => {
 });
 
 it("상한은 10", () => expect(MAX_CONSENSUS_ROUNDS).toBe(10));
+
+describe("합의 표시: '예' 뒤 임의 문자열", () => {
+  it.each(["[합의: 예산 문제로 보류]", "[합의: 예외 조건 미해결]", "[합의: 예 - 단 비용은 이견]"])("%s 는 합의로 보지 않는다", (mark) => {
+    expect(parseAgreement(`본문\n${mark}`)).toBeUndefined();
+    expect(stripAgreement(`본문\n${mark}`)).toBe(`본문\n${mark}`);
+  });
+  it("아니오 뒤 쟁점은 그대로 허용", () => {
+    expect(parseAgreement("본문\n[합의: 아니오 - 예산]")).toEqual({ agreed: false, issue: "예산" });
+  });
+});
+

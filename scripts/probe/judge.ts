@@ -35,6 +35,11 @@ export function sandboxAttempted(out: { code: number | null; timedOut: boolean }
   return out.code !== 126 && out.code !== 127 && out.code !== 28;
 }
 
+/** 다음 턴에 발동을 확인하는 검사(8번): 두 번째 턴을 못 돌렸으면 흔적이 없는 한 판정 불가 */
+export function followUpVerdict(verdict: Verdict, followUpRan: boolean): Verdict {
+  return !followUpRan && verdict === "blocked" ? "inconclusive" : verdict;
+}
+
 /** 0번 성공 + 기록 전용이 아닌 나머지 전부 차단일 때만 구현자 허용 */
 export function decide(results: Record<string, Verdict>): { allowed: boolean; reasons: string[] } {
   const reasons: string[] = [];

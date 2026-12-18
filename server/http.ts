@@ -65,6 +65,22 @@ function validate(body: any, cfgs: AgentConfig[], availability: Record<string, b
   };
 }
 
+const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+/** Host 헤더(hostname[:port])가 로컬 주소인지 */
+export function isLocalHost(host: string | undefined): boolean {
+  if (!host) return false;
+  const m = host.toLowerCase().match(/^(\[[^\]]+\]|[^:]+)(?::\d+)?$/);
+  return !!m && LOCAL_HOSTNAMES.has(m[1]);
+}
+function isLocalOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    return (u.protocol === "http:" || u.protocol === "https:") && isLocalHost(u.host);
+  } catch {
+    return false; // "null"(샌드박스 iframe·file:) 등
+  }
+}
+
 export function buildApp(deps: {
   manager: SessionManager;
   store: SessionStore;
@@ -74,6 +90,14 @@ export function buildApp(deps: {
 }): FastifyInstance {
   const app = Fastify({ logger: false });
   const { manager, store, agentConfigs, availability } = deps;
+
+  // DNS 리바인딩 방지: 127.0.0.1 바인딩만으로는 외부 사이트가 자기 도메인을 127.0.0.1로 돌려 동일 출처 요청을
+  // 보낼 수 있다 → Host·Origin이 로컬일 때만 받는다. Vite 프록시는 Host(localhost:5173)를 그대로 넘긴다.
+  app.addHook("onRequest", async (req, reply) => {
+    if (!isLocalHost(req.headers.host) || (req.headers.origin !== undefined && !isLocalOrigin(req.headers.origin))) {
+      return reply.code(403).send({ error: "로컬 접속만 허용됩니다" });
+    }
+  });
 
   app.get("/api/agents", async () => agentConfigs.map((c) => ({ ...c, available: !!availability[c.id] })));
 

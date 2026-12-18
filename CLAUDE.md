@@ -49,3 +49,4 @@
 - 결론 요청(`conclude`)은 구간의 첫 발언이 끝나기 전엔 반영되지 않는다(턴 시작 직전에만 확인). 게이트 어댑터 테스트는 대기 등록 전 `release()`가 유실되므로 조건이 될 때까지 반복 release한다.
 - SSE 연결 실패 구분: 서버가 비200(없는 세션 404 등)으로 거부하면 `EventSource`는 재접속하지 않고 `readyState=CLOSED`로 `onerror`를 낸다. 네트워크 끊김은 `CONNECTING`(자동 재접속)이다. 전자만 실패로 표시한다.
 - SessionManager 실행 자리 해제는 반드시 `release(run)`로 한다(준비 실패 포함). 준비 중에도 subscribe가 리스너를 붙이므로, `running = null`만 하면 그 SSE가 끊기지 않는다. `shutdown()` 이후엔 `closing`으로 새 실행을 거부한다.
+- 서버는 Host·Origin이 로컬(127.0.0.1·localhost·[::1])인 요청만 받는다(DNS 리바인딩 방지, `server/http.ts` `onRequest`). 다른 기기·도메인에서 접속하는 기능을 만들면 이 검사를 같이 바꿔야 한다. `app.inject` 기본 Host는 `localhost:80`이라 테스트는 통과한다.

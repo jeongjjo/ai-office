@@ -4,7 +4,8 @@ import type { Agreement } from "../types.ts";
 export const MAX_CONSENSUS_ROUNDS = 10;
 
 // 콜론 앞 공백·전각 콜론, 쟁점 앞 구분자 생략까지 허용 (놓치면 다 동의해도 상한까지 돌아 비용이 커진다)
-const MARK = /^\[합의\s*[:：]\s*(예|아니오)\s*(?:[-–—:：]?\s*(.+?))?\s*\]$/;
+// 쟁점은 '아니오' 뒤에만: '예' 뒤 문자열을 허용하면 [합의: 예산 문제로 보류]가 합의로 잡혀 토론이 조기 종료된다
+const MARK = /^\[합의\s*[:：]\s*(?:(예)|아니오(?:\s*[-–—:：]?\s*(.+?))?)\s*\]$/;
 
 /** 마지막 비어있지 않은 줄 위치와 장식(굵게·백틱)을 벗긴 내용 */
 function lastLine(text: string): { index: number; body: string } | undefined {
@@ -21,7 +22,7 @@ function lastLine(text: string): { index: number; body: string } | undefined {
 export function parseAgreement(text: string): Agreement | undefined {
   const m = lastLine(text)?.body.match(MARK);
   if (!m) return undefined;
-  return m[1] === "예" ? { agreed: true } : { agreed: false, ...(m[2] ? { issue: m[2] } : {}) };
+  return m[1] ? { agreed: true } : { agreed: false, ...(m[2] ? { issue: m[2] } : {}) };
 }
 
 /** 표시 줄을 떼고 끝 공백을 정리한다 (화면 표시용, 저장 원문은 그대로 둔다) */

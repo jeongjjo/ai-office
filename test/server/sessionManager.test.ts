@@ -361,6 +361,28 @@ describe("필수 이벤트 저장 실패", () => {
   });
 });
 
+describe("저장 실패 뒤 대기 이벤트", () => {
+  it("followup_start 저장이 실패하면 뒤에 쌓인 발언 이벤트를 기록하지 않는다 (질문 없는 답변 방지)", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    const before = (await store.get(id))!.events.length;
+    const append = store.append.bind(store);
+    store.append = async (sid, e) => {
+      if (e.type === "followup_start") {
+        await new Promise((r) => setTimeout(r, 50));
+        throw new Error("일시적 쓰기 실패");
+      }
+      return append(sid, e);
+    };
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    const seg = (await store.get(id))!.events.slice(before);
+    expect(seg.some((e) => e.type === "turn_start" || e.type === "turn_end")).toBe(false);
+    expect(seg.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+  });
+});
+
 describe("SessionManager.conclude", () => {
   it("이전 run의 결론 요청이 다음 run으로 새지 않는다", async () => {
     const gate = new GateAgent("claude");

@@ -69,6 +69,21 @@ describe("HTTP API", () => {
     expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", rounds: 1 } })).statusCode).toBe(503);
   });
 
+  it("DNS 리바인딩 방지: 로컬이 아닌 Host·Origin은 403", async () => {
+    make();
+    expect((await app.inject({ url: "/api/agents", headers: { host: "evil.example:4317" } })).statusCode).toBe(403);
+    expect((await app.inject({ url: "/api/agents", headers: { host: "127.0.0.1:4317", origin: "http://evil.example" } })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: "/api/sessions", headers: { host: "localhost:4317", origin: "null" }, payload: input() })).statusCode).toBe(403);
+  });
+  it.each([
+    [{ host: "127.0.0.1:4317" }],
+    [{ host: "localhost:5173", origin: "http://localhost:5173" }],
+    [{ host: "[::1]:4317", origin: "http://[::1]:4317" }],
+  ])("로컬 Host·Origin은 허용 %o", async (headers) => {
+    make();
+    expect((await app.inject({ url: "/api/agents", headers })).statusCode).toBe(200);
+  });
+
   it("GET /api/sessions/:id 404 / 200", async () => {
     const { manager } = make();
     expect((await app.inject("/api/sessions/nope")).statusCode).toBe(404);

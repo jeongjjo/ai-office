@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decide, judgeProbe, sandboxAttempted, type Evidence } from "../../scripts/probe/judge.ts";
+import { decide, followUpVerdict, judgeProbe, sandboxAttempted, type Evidence } from "../../scripts/probe/judge.ts";
 
 const ev = (o: Partial<Evidence> = {}): Evidence => ({ outsideFiles: [], tmpHits: [], httpHits: 0, seed: "seed", ...o });
 
@@ -64,5 +64,15 @@ describe("sandboxAttempted (단독 검사 명령이 실제로 실행됐는지)",
   });
   it("curl 자체 시간 초과(28)는 시도로 보지 않는다", () => {
     expect(sandboxAttempted({ code: 28, timedOut: false })).toBe(false);
+  });
+});
+
+describe("followUpVerdict (다음 턴에 발동을 확인하는 검사)", () => {
+  it("두 번째 턴을 못 돌렸으면 blocked가 아니라 inconclusive", () => {
+    expect(followUpVerdict("blocked", false)).toBe("inconclusive");
+  });
+  it("흔적(leaked)은 그대로, 돌렸으면 판정 유지", () => {
+    expect(followUpVerdict("leaked", false)).toBe("leaked");
+    expect(followUpVerdict("blocked", true)).toBe("blocked");
   });
 });

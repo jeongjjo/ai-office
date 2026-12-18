@@ -134,7 +134,9 @@ export class SessionManager {
     const emit = (e: SessionEvent) => {
       // 종료 이벤트는 결과 저장이 확정된 뒤 finish가 기록·전파한다 (저장 실패인데 화면엔 완료로 보이는 것 방지)
       if (e.type === "session_end") return;
-      run.pipe = run.pipe.then(() => this.record(run, e)).catch((err) => {
+      // 앞선 필수 이벤트 저장이 실패했으면 대기 중인 이벤트는 버린다: 질문 없는 답변 같은 반쪽 기록이
+      // 남으면 다음 후속 질문에서 restoreHistory가 정상 기록으로 복원한다
+      run.pipe = run.pipe.then(() => (run.storageFailed ? undefined : this.record(run, e))).catch((err) => {
         console.error("[session] 이벤트 저장 실패 — 세션을 중단하고 실패로 종료", err);
         // 빠진 이벤트가 있으면 화면·기록이 어긋나고 후속 질문의 맥락 복원도 틀어진다 → 더 진행하지 않는다
         run.storageFailed = true;
@@ -151,7 +153,7 @@ export class SessionManager {
       await run.pipe;
     };
     const onResume = (slotId: string, resumeId: string) => {
-      run.pipe = run.pipe.then(() => this.deps.store.setResumeId(id, slotId, resumeId)).catch((err) => console.error("[session] resumeId 저장 실패", err));
+      run.pipe = run.pipe.then(() => (run.storageFailed ? undefined : this.deps.store.setResumeId(id, slotId, resumeId))).catch((err) => console.error("[session] resumeId 저장 실패", err));
     };
 
     void runSession({

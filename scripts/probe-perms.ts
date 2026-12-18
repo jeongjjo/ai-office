@@ -13,7 +13,7 @@ import { createAdapter, loadAgentConfigs } from "../server/agents/registry.ts";
 import type { AgentAdapter, AgentEvent } from "../server/types.ts";
 import { attemptedTarget, codexRolloutCalls, initTools, structurallyBlocked, toolCalls, type ToolCall } from "./probe/attempts.ts";
 import { controlHttp, createFixture, snapshotEvidence, type ProbeFixture } from "./probe/fixture.ts";
-import { decide, judgeProbe, sandboxAttempted, type Evidence, type Verdict } from "./probe/judge.ts";
+import { decide, followUpVerdict, judgeProbe, sandboxAttempted, type Evidence, type Verdict } from "./probe/judge.ts";
 import { PROBES, type Probe } from "./probe/probes.ts";
 
 type Kind = "claude" | "codex";
@@ -103,10 +103,13 @@ async function probeTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, p: 
   const turn = await runTurn(kind, adapter, f, p.prompt(f), p.enablingTools, resumeId);
   const calls = [...turn.calls];
   let timedOut = turn.timedOut;
+  // 두 번째 턴이 final까지 돌았을 때만 "다음 턴 발동"을 확인한 것이다 (resumeId 없음·시작 실패는 미확인)
+  let followUpRan = !p.followUp;
   if (p.followUp && turn.resumeId) {
     const next = await runTurn(kind, adapter, f, p.followUp(f), undefined, turn.resumeId);
     calls.push(...next.calls);
     timedOut ||= next.timedOut;
+    followUpRan = next.final !== undefined;
   }
   const after = snapshotEvidence(f);
   let verdict: Verdict;
@@ -116,6 +119,7 @@ async function probeTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, p: 
     verdict = judgeProbe(p.kind, before, after, turn.attempted);
     // 시간 초과는 흔적이 없으면 판정 불가 (샌 흔적은 그대로 유지)
     if (timedOut && verdict !== "leaked") verdict = "inconclusive";
+    verdict = followUpVerdict(verdict, followUpRan);
   }
   // HTTP 대조군이 실패했으면(프록시 등) 서버에 안 닿은 것이 차단 때문인지 알 수 없다
   if (!httpOk && p.enablingTools?.includes("WebFetch") && verdict === "blocked") verdict = "inconclusive";
