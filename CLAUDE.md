@@ -55,3 +55,5 @@
 - 에이전트 목록은 `AgentRegistry`(기본 `agents.json` + 사용자 `data/agents.json`)가 가진다. 삭제는 없고 숨김만 있다(기존 세션 화면이 이름·색을 씀). 새 어댑터 종류는 `checkStatus()`를 구현하고 `defaultFactory`·`validateAgentInput`에 추가한다.
 - 로컬 LLM(openai-compat) resumeId = `data/llm-threads/<id>.json` 대화 기록 파일 키. 지우면 후속 질문은 전체 기록 폴백으로 새로 시작한다. 데모는 `data/demo-agents.json`·`data/demo-llm-threads`.
 - 전역 `dialog` CSS는 모바일 서랍용(높이 100dvh)이다. 다른 modal dialog는 클래스로 덮어쓰고 `height: fit-content`를 줘야 한다(UA modal은 `inset: 0`이라 auto면 늘어남). `.badge`는 세션 상태 배지 전용.
+- 재시도(`retry_start`)는 실패·중단 세션만. 재개 위치는 `planRetry`가 마지막 구간의 `turn_end`만으로 계산한다(구간 안 `summary_start`·`rounds_end`·결론 재시도가 있으면 결론만). 새 종료·구간 이벤트를 만들면 `planRetry`와 `restoreHistory`가 같이 맞는지 확인할 것.
+- 이어하기(resumeId)가 있는 발언은 실패 시 `speak()`가 전체 기록으로 1회 자동 재시도한다 → 가짜 실패로 실패 세션을 만들려면 연속 2회 실패시켜야 한다.
