@@ -2,6 +2,7 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
 import { concludeSession, createSession, fetchAgents, followupSession, listSessions, refreshAgents, stopSession, type AgentInfo } from "./api.ts";
 import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
+import { AgentManager } from "./components/AgentManager.tsx";
 import { FOCUS_REFRESH_MIN_MS, visibleAgents } from "./agentStatus.ts";
 import { useSessionStream } from "./useSessionStream.ts";
 import { NewSessionForm } from "./components/NewSessionForm.tsx";
@@ -95,6 +96,7 @@ export function App() {
           {navigation}
         </aside>
       </dialog>
+      <AgentManager dialogRef={manager} agents={agents} onChanged={(list) => (list ? setAgents(list) : fetchAgents().then(setAgents).catch(() => {}))} />
       <main>
         <button className="drawer-open" ref={trigger} aria-haspopup="dialog"
           onClick={() => drawer.current?.showModal()}>☰ 세션 목록</button>
