@@ -1,14 +1,28 @@
 export type Role = "proposer" | "critic" | "free";
 export type Mode = "discuss" | "execute";
 
-export interface AgentConfig {
+export type AdapterKind = "claude-cli" | "codex-cli" | "openai-compat";
+
+/** 어댑터 상태. ok가 아니면 hint에 사용자가 할 일(설치·로그인 명령 등)을 담는다. */
+export type AgentStatus =
+  | { state: "ok" }
+  | { state: "missing" | "auth" | "unreachable" | "no_model" | "error"; hint: string };
+
+export interface AgentCapabilities {
+  readFiles: boolean; // 참고 폴더를 읽을 수 있는지 (HTTP 모델은 파일을 못 읽는다)
+}
+
+interface AgentBase {
   id: string;
   displayName: string;
-  adapter: "claude-cli" | "codex-cli";
   color: string;
   avatar: string;
-  model?: string;
+  builtin?: boolean; // 저장소 agents.json 출신 → 수정·숨김 불가
+  hidden?: boolean; // 삭제 대신 숨김 (기존 세션 표시 보존)
 }
+
+export type AgentConfig = AgentBase &
+  ({ adapter: "claude-cli" | "codex-cli"; model?: string } | { adapter: "openai-compat"; baseUrl: string; model: string });
 
 export type AgentEvent =
   | { type: "status"; state: "thinking" | "tool"; detail?: string }
@@ -31,6 +45,8 @@ export interface AgentRunInput {
 export interface AgentAdapter {
   id: string;
   run(input: AgentRunInput): AsyncIterable<AgentEvent>;
+  /** 설치·로그인·연결 상태 확인. 모델 사용량이 들면 안 된다. */
+  checkStatus(): Promise<AgentStatus>;
 }
 
 export interface Participant {

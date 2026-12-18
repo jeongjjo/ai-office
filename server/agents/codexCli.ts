@@ -1,5 +1,6 @@
-import type { AgentAdapter, AgentEvent, AgentRunInput } from "../types.ts";
+import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
 import { runCli } from "./runCli.ts";
+import { checkCodexStatus } from "./status.ts";
 
 const ITEM_LABELS: Record<string, string> = {
   web_search: "웹 검색",
@@ -111,5 +112,8 @@ export class CodexCliAgent implements AgentAdapter {
     const map = createCodexMapper(input.resumeId);
     const events = runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input), onRawLine: input.onRawLine }, map);
     return preferLastError(events, map.lastError);
+  }
+  checkStatus(): Promise<AgentStatus> {
+    return checkCodexStatus();
   }
 }

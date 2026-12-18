@@ -1,13 +1,20 @@
-import type { AgentAdapter, AgentEvent, AgentRunInput } from "../types.ts";
+import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
 
 /** 테스트·데모용 가짜 에이전트. script가 "hang"이면 abort될 때까지 멈춘다. */
 export class FakeAgent implements AgentAdapter {
   calls: AgentRunInput[] = [];
+  status: AgentStatus = { state: "ok" };
+  statusChecks = 0;
   constructor(
     public id: string,
     private script: (input: AgentRunInput, callIndex: number) => AgentEvent[] | "hang",
     private delayMs = 0,
   ) {}
+
+  async checkStatus(): Promise<AgentStatus> {
+    this.statusChecks++;
+    return this.status;
+  }
 
   async *run(input: AgentRunInput): AsyncIterable<AgentEvent> {
     const idx = this.calls.push(input) - 1;

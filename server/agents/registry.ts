@@ -4,7 +4,7 @@ import type { AgentAdapter, AgentConfig } from "../types.ts";
 import { ClaudeCliAgent } from "./claudeCli.ts";
 import { CodexCliAgent } from "./codexCli.ts";
 
-const ADAPTER_COMMANDS: Record<AgentConfig["adapter"], string> = { "claude-cli": "claude", "codex-cli": "codex" };
+const ADAPTER_COMMANDS: Record<string, string> = { "claude-cli": "claude", "codex-cli": "codex" };
 
 export function loadAgentConfigs(path: string): AgentConfig[] {
   const raw = JSON.parse(readFileSync(path, "utf8"));
@@ -27,6 +27,8 @@ export function createAdapter(cfg: AgentConfig): AgentAdapter {
       return new ClaudeCliAgent(cfg.id, cfg.model);
     case "codex-cli":
       return new CodexCliAgent(cfg.id, cfg.model);
+    default:
+      throw new Error(`지원하지 않는 adapter: ${cfg.adapter}`);
   }
 }
 

@@ -25,7 +25,7 @@ const calls: { agentId: string; resumeId?: string }[] = [];
 const adapters: Record<string, AgentAdapter> = Object.fromEntries(
   cfgs.map((c) => {
     const real = createAdapter(c);
-    return [c.id, { id: c.id, run: (i: AgentRunInput) => (calls.push({ agentId: c.id, resumeId: i.resumeId }), real.run(i)) }];
+    return [c.id, { id: c.id, run: (i: AgentRunInput) => (calls.push({ agentId: c.id, resumeId: i.resumeId }), real.run(i)), checkStatus: () => real.checkStatus() }];
   }),
 );
 const workspaceDir = mkdtempSync(join(tmpdir(), "comm-smoke-"));

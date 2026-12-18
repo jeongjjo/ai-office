@@ -1,5 +1,6 @@
-import type { AgentAdapter, AgentEvent, AgentRunInput } from "../types.ts";
+import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
 import { runCli } from "./runCli.ts";
+import { checkClaudeStatus } from "./status.ts";
 
 const TOOL_LABELS: Record<string, string> = { WebSearch: "웹 검색", WebFetch: "웹 페이지 읽기" };
 const HIDDEN_TOOLS = new Set(["ToolSearch"]);
@@ -60,5 +61,8 @@ export class ClaudeCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
     return runCli("claude", buildClaudeArgs(input, this.model), { cwd: input.cwd, signal: input.signal, stdin: input.prompt, onRawLine: input.onRawLine }, mapClaudeLine);
+  }
+  checkStatus(): Promise<AgentStatus> {
+    return checkClaudeStatus();
   }
 }

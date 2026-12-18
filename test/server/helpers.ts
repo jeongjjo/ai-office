@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { SessionManager } from "../../server/sessionManager.ts";
 import { SessionStore } from "../../server/store/sessionStore.ts";
 import { loadAgentConfigs } from "../../server/agents/registry.ts";
-import type { AgentAdapter, AgentEvent, AgentRunInput } from "../../server/types.ts";
+import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../../server/types.ts";
 
 export const cfgs = loadAgentConfigs("agents.json");
 
@@ -12,6 +12,10 @@ export const cfgs = loadAgentConfigs("agents.json");
 export class GateAgent implements AgentAdapter {
   private releaseFns: (() => void)[] = [];
   calls = 0;
+  status: AgentStatus = { state: "ok" };
+  async checkStatus(): Promise<AgentStatus> {
+    return this.status;
+  }
   constructor(public id: string, private deltas: string[] = ["안녕", "하세요"]) {}
   release() {
     this.releaseFns.splice(0).forEach((f) => f());
