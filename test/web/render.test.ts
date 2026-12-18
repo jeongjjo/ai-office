@@ -128,8 +128,8 @@ import { DuelForm } from "../../web/components/DuelForm.tsx";
 
 describe("토론/대결 탭 (UI만)", () => {
   const agents = [
-    { id: "claude", displayName: "Claude", avatar: "🧑‍💻", color: "#d97757", available: true },
-    { id: "codex", displayName: "Codex", avatar: "🧑‍🔧", color: "#10a37f", available: true },
+    { id: "claude", displayName: "Claude", avatar: "🧑‍💻", color: "#d97757", available: true, status: { state: "ok" }, capabilities: { readFiles: true } },
+    { id: "codex", displayName: "Codex", avatar: "🧑‍🔧", color: "#10a37f", available: true, status: { state: "ok" }, capabilities: { readFiles: true } },
   ] as never;
   it("탭 두 개, 선택된 탭만 aria-selected", () => {
     const html = renderToStaticMarkup(createElement(ModeTabs, { mode: "duel", onChange: () => {} }));
