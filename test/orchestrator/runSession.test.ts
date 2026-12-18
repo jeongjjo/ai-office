@@ -361,3 +361,78 @@ describe("runSession 합의 모드·결론 요청", () => {
     expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "max", round: 13 });
   });
 });
+
+describe("runSession 재시도", () => {
+  const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
+  const turns = (events: SessionEvent[]) =>
+    events.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && `${e.slotId}:${e.round}`);
+  const said = (slotId: string, round: number, text = `${slotId}-${round}`) =>
+    ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text }) as const;
+  const history = (transcript: History["transcript"], extra: Partial<History> = {}): History => ({
+    transcript, followups: [], nextRound: Math.max(0, ...transcript.map((m) => m.round)) + 1, ...extra,
+  });
+
+  it("R2 두 번째 참가자부터 이어서 남은 라운드와 결론, 첫 이벤트는 retry_start", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const plan = { startRound: 1, rounds: 3, untilConsensus: false, from: { round: 2, index: 1, agreed: 0 } };
+    const { events, promise } = setup({ a, b }, ps, {
+      rounds: 3, retry: { plan, mode: "resume", history: history([said("s1", 1), said("s2", 1), said("s1", 2)]), resumeIds: { s1: "ra", s2: "rb" } },
+    });
+    const r = await promise;
+    expect(events[0]).toEqual({ type: "retry_start", round: 2, mode: "resume" });
+    expect(events.some((e) => e.type === "session_start" || e.type === "followup_start")).toBe(false);
+    expect(turns(events)).toEqual(["s2:2", "s1:3", "s2:3"]);
+    expect(r.status).toBe("done");
+    expect(b.calls[0].resumeId).toBe("rb");
+    expect(b.calls[0].prompt).toContain("s1-2"); // 끊기기 전 상대 발언
+  });
+
+  it("conclude 모드: 발언 없이 바로 결론, 결론 프롬프트에 기존 발언", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const plan = { startRound: 1, rounds: 3, untilConsensus: false, from: { round: 2, index: 1, agreed: 0 } };
+    const { events, promise } = setup({ a, b }, ps, {
+      rounds: 3, retry: { plan, mode: "conclude", history: history([said("s1", 1), said("s2", 1)]), resumeIds: {} },
+    });
+    await promise;
+    expect(events[0]).toEqual({ type: "retry_start", round: 2, mode: "conclude" });
+    expect(turns(events)).toEqual([]);
+    expect(events.find((e) => e.type === "summary_start")).toBeTruthy();
+    expect(a.calls[0].prompt).toContain("s2-1");
+  });
+
+  it("후속 구간 첫 발언에서 끊김 → 재시도 첫 턴이 그 질문과 직전 결론을 받는다", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const plan = { startRound: 2, rounds: 1, untilConsensus: false, question: "더 파봐", from: { round: 2, index: 0, agreed: 0 } };
+    const h = history([said("s1", 1), said("s2", 1)], { followups: [{ question: "더 파봐", startRound: 2 }], previousResult: "옛결론", nextRound: 2 });
+    await setup({ a, b }, ps, { rounds: 1, retry: { plan, mode: "resume", history: h, resumeIds: { s1: "ra", s2: "rb" } } }).promise;
+    expect(a.calls[0].prompt).toContain("더 파봐");
+    expect(a.calls[0].prompt).toContain("옛결론");
+    expect(b.calls[0].prompt).toContain("더 파봐");
+  });
+
+  it("합의 모드: 끊긴 라운드의 기존 예를 이어 세서 전원 합의면 결론", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}\n\n[합의: 예]`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}\n\n[합의: 예]`));
+    const plan = { startRound: 1, rounds: 10, untilConsensus: true, from: { round: 2, index: 1, agreed: 1 } };
+    const { events, promise } = setup({ a, b }, ps, {
+      rounds: 10, untilConsensus: true,
+      retry: { plan, mode: "resume", history: history([said("s1", 1), said("s2", 1), said("s1", 2)]), resumeIds: { s1: "ra", s2: "rb" } },
+    });
+    await promise;
+    expect(turns(events)).toEqual(["s2:2"]);
+    expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "consensus", round: 2 });
+  });
+
+  it("이어갈 CLI 세션이 없는 슬롯은 전체 기록 폴백 프롬프트", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const plan = { startRound: 1, rounds: 2, untilConsensus: false, from: { round: 1, index: 1, agreed: 0 } };
+    await setup({ a, b }, ps, { rounds: 2, retry: { plan, mode: "resume", history: history([said("s1", 1, "첫발언")]), resumeIds: { s1: "ra" } } }).promise;
+    expect(b.calls[0].resumeId).toBeUndefined();
+    expect(b.calls[0].prompt).toContain("전체 기록");
+    expect(b.calls[0].prompt).toContain("첫발언");
+  });
+});

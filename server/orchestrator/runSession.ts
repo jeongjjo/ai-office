@@ -3,6 +3,7 @@ import { buildFallbackPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPr
 import { pickSummarizer } from "./participants.ts";
 import { consensusCap, parseAgreement } from "./consensus.ts";
 import type { Followup, History, Said } from "./history.ts";
+import type { RetryMode, RetryPlan } from "./retry.ts";
 
 export interface RunSessionOptions {
   topic: string;
@@ -16,6 +17,8 @@ export interface RunSessionOptions {
   turnTimeoutMs?: number;
   /** 후속 질문: 이전 토론 상태에서 이어간다. rounds = 이번 후속 라운드 수 */
   resume?: { question: string; history: History; resumeIds: Record<string, string> };
+  /** 실패·중단 세션 재시도: plan 위치부터(resume) 또는 바로 결론(conclude). rounds·untilConsensus는 plan 값을 넘긴다 */
+  retry?: { plan: RetryPlan; mode: RetryMode; history: History; resumeIds: Record<string, string> };
   /** 합의 모드: 상한은 consensusCap(rounds) (무제한=50, 그 외 10), 한 라운드 전원 [합의: 예]면 결론으로 */
   untilConsensus?: boolean;
   /** 사용자 "지금 결론 내기": 턴 사이에 확인한다 (진행 중인 발언은 끝까지) */
@@ -44,22 +47,35 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   const rounds = untilConsensus ? consensusCap(opts.rounds) : opts.rounds;
   const consensusFlag = untilConsensus ? { untilConsensus: true as const } : {};
   const timeoutMs = opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
-  const { referenceDir, resume } = opts;
-  const resumeIds = new Map<string, string>(Object.entries(resume?.resumeIds ?? {}));
-  const transcript: Said[] = [...(resume?.history.transcript ?? [])];
+  const { referenceDir, resume, retry } = opts;
+  const prior = resume?.history ?? retry?.history; // 이어가는 기존 기록 (후속·재시도)
+  const resumeIds = new Map<string, string>(Object.entries(resume?.resumeIds ?? retry?.resumeIds ?? {}));
+  const transcript: Said[] = [...(prior?.transcript ?? [])];
   const lastSpokeAt = new Map<string, number>(); // slotId → 자기 발언 직후 transcript 길이
   transcript.forEach((m, i) => lastSpokeAt.set(m.slotId, i + 1));
-  const startRound = resume?.history.nextRound ?? 1;
-  const previousResult = resume?.history.previousResult;
-  const followups: Followup[] = resume ? [...resume.history.followups, { question: resume.question, startRound }] : [];
+  const startRound = retry ? retry.plan.startRound : (resume?.history.nextRound ?? 1);
+  const previousResult = prior?.previousResult;
+  // 재시도: 끊긴 구간의 질문은 이미 history.followups에 들어 있다
+  const followups: Followup[] = resume ? [...resume.history.followups, { question: resume.question, startRound }] : [...(retry?.history.followups ?? [])];
+  const segmentQuestion = resume?.question ?? retry?.plan.question;
+  const earlierFollowups = (resume?.history.followups ?? retry?.history.followups ?? []).filter(
+    (f) => !(retry && f.startRound === startRound && f.question === segmentQuestion),
+  );
+  const from = retry && retry.mode === "resume" ? retry.plan.from : "summary";
 
   /** 이 슬롯이 마지막으로 발언한 라운드 뒤에 시작된 이전 후속 질문 = 중지 등으로 받지 못한 질문 */
   const unseenFollowups = (slotId: string): Followup[] => {
     const last = Math.max(0, ...transcript.filter((m) => m.slotId === slotId).map((m) => m.round));
-    return (resume?.history.followups ?? []).filter((f) => f.startRound > last);
+    return earlierFollowups.filter((f) => f.startRound > last);
   };
+  /** 이 구간의 후속 질문을 아직 받지 못했으면(구간 안에서 아직 발언하지 않음) 첫 턴에 질문을 준다 */
+  const needsQuestion = (slotId: string) => !!segmentQuestion && !transcript.some((m) => m.slotId === slotId && m.round >= startRound);
 
-  if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound, ...consensusFlag });
+  if (retry) {
+    const at = retry.plan.from; // 결론 재시도여도 끊긴 위치를 기록한다 (구분선 표시용)
+    const round = at === "summary" ? Math.max(startRound, (prior?.nextRound ?? 1) - 1) : at.round;
+    emit({ type: "retry_start", round, mode: retry.mode });
+  } else if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound, ...consensusFlag });
   else emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}), ...consensusFlag });
 
   async function runOnce(p: Participant, prompt: string, resumeId: string | undefined): Promise<TurnResult> {
@@ -103,7 +119,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   async function speak(p: Participant, prompt: string, fallbackPrompt: () => string): Promise<string> {
     const resumeId = resumeIds.get(p.slotId);
     // 후속 구간인데 이어갈 CLI 세션이 없으면(구버전 세션 등) 맥락이 없으므로 처음부터 전체 기록을 준다
-    let r = await runOnce(p, resume && !resumeId ? fallbackPrompt() : prompt, resumeId);
+    let r = await runOnce(p, (resume || retry) && !resumeId ? fallbackPrompt() : prompt, resumeId);
     if (r.kind === "error" && resumeId) {
       resumeIds.delete(p.slotId);
       // 실패한 resume 실행의 부분 출력에 폴백 출력이 이어 붙지 않도록 열린 발언을 비운다
@@ -127,19 +143,25 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   }
 
   try {
-    rounds: for (let local = 1; local <= rounds; local++) {
+    // 재시도: 끊긴 라운드·참가자부터 (결론 재시도면 루프를 건너뛴다)
+    const firstLocal = !retry ? 1 : from === "summary" ? rounds + 1 : from.round - startRound + 1;
+    rounds: for (let local = firstLocal; local <= rounds; local++) {
       const round = startRound + local - 1; // 세션 전체 라운드 번호, 프롬프트는 구간 기준(local)
-      let agreed = 0;
-      for (const p of participants) {
+      const resumingRound = retry && from !== "summary" && local === firstLocal;
+      let agreed = resumingRound ? from.agreed : 0;
+      for (const p of resumingRound ? participants.slice(from.index) : participants) {
         if (signal.aborted) throw new Stop("stopped");
-        if (opts.shouldConclude?.() && transcript.length > (resume?.history.transcript.length ?? 0)) {
+        if (opts.shouldConclude?.() && transcript.length > (prior?.transcript.length ?? 0)) {
           emit({ type: "rounds_end", reason: "user", round: transcript.at(-1)!.round });
           break rounds;
         }
         emit({ type: "turn_start", slotId: p.slotId, agentId: p.agentId, round, role: p.role });
         const since = lastSpokeAt.get(p.slotId) ?? 0;
         const newMessages = transcript.slice(since).filter((m) => m.slotId !== p.slotId);
-        const followup = resume && local === 1 ? { question: resume.question, previousResult, earlier: unseenFollowups(p.slotId) } : undefined;
+        const followup =
+          (resume && local === 1) || (retry && needsQuestion(p.slotId))
+            ? { question: segmentQuestion!, previousResult, earlier: unseenFollowups(p.slotId) }
+            : undefined;
         const text = await speak(
           p,
           buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup, untilConsensus }),
