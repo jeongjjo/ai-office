@@ -184,3 +184,7 @@ dialog.agent-manager { margin: auto; height: fit-content; max-height: min(90dvh,
 .agent-form-actions .spacer { flex: 1; }
 .test-result { margin: 0; font-size: 13px; }
 .agent-manager .error { margin: 0; color: #c0392b; font-size: 13px; }
+
+/* 재시도 */
+.banner .retry-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.banner .retry-error { margin: 6px 0 0; font-size: 13px; }

@@ -150,3 +150,24 @@ describe("토론/대결 탭 (UI만)", () => {
   });
 });
 
+
+describe("ResultCard 재시도 버튼", () => {
+  const card = (status: SessionView["status"]) =>
+    renderToStaticMarkup(createElement(ResultCard, { view: view({ status, error: "Codex: 연결 끊김" }), onRetry: async () => {} }));
+  it("실패·중단이면 오류와 두 버튼", () => {
+    for (const s of ["failed", "interrupted"] as const) {
+      const html = card(s);
+      expect(html).toContain("끊긴 발언부터 재시도");
+      expect(html).toContain("여기까지로 결론");
+      expect(html).toContain("Codex: 연결 끊김");
+    }
+  });
+  it("사용자 중지·완료에는 없다", () => {
+    expect(card("stopped")).not.toContain("재시도");
+    expect(card("done")).not.toContain("재시도");
+  });
+  it("다른 세션 진행 중이면 버튼 비활성", () => {
+    const html = renderToStaticMarkup(createElement(ResultCard, { view: view({ status: "failed" }), onRetry: async () => {}, retryDisabled: true }));
+    expect(html.match(/<button[^>]*disabled[^>]*>끊긴 발언부터 재시도/)).toBeTruthy();
+  });
+});

@@ -55,6 +55,13 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
               </div>
             );
           }
+          if (m.round === "retry") {
+            return (
+              <div key={i} className="rounds-end-divider retry-divider">
+                {m.text === "conclude" ? "↻ 여기까지로 결론" : `↻ 재시도 (R${m.ordinal}부터)`}
+              </div>
+            );
+          }
           if (m.round === "rounds_end") {
             return <div key={i} className="rounds-end-divider">{ROUNDS_END_LABELS[m.text] ?? m.text}</div>;
           }

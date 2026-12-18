@@ -183,3 +183,19 @@ describe("reduceView 합의 모드", () => {
     expect(v.segment).toMatchObject({ rounds: 10, untilConsensus: true });
   });
 });
+
+describe("retry_start", () => {
+  it("실패 뒤 재시도: running, 오류 해제, 슬롯 idle, 재시도 구분선", () => {
+    let v = started();
+    v = [
+      ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }),
+      ev({ type: "error", slotId: "s1", message: "끊김" }),
+      ev({ type: "session_end", status: "failed" }),
+      ev({ type: "retry_start", round: 1, mode: "resume" }),
+    ].reduce(reduceView, v);
+    expect(v.status).toBe("running");
+    expect(v.error).toBeUndefined();
+    expect(v.slotStates).toEqual({ s1: { state: "idle" }, s2: { state: "idle" } });
+    expect(v.messages.at(-1)).toEqual({ slotId: "", round: "retry", text: "resume", done: true, ordinal: 1 });
+  });
+});

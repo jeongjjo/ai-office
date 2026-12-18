@@ -1,9 +1,9 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { concludeSession, createSession, fetchAgents, followupSession, listSessions, refreshAgents, stopSession, type AgentInfo } from "./api.ts";
+import { concludeSession, createSession, fetchAgents, followupSession, listSessions, refreshAgents, retrySession, stopSession, type AgentInfo } from "./api.ts";
 import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
 import { AgentManager } from "./components/AgentManager.tsx";
-import { FOCUS_REFRESH_MIN_MS, visibleAgents } from "./agentStatus.ts";
+import { visibleAgents } from "./agentStatus.ts";
 import { useSessionStream } from "./useSessionStream.ts";
 import { NewSessionForm } from "./components/NewSessionForm.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
@@ -25,21 +25,12 @@ export function App() {
   const view = useSessionStream(showForm ? null : selected, generation);
 
   const refresh = useCallback(() => listSessions().then(setSessions).catch(() => {}), []);
-  // 에이전트 상태 재확인: ↻ 버튼, 그리고 창으로 돌아올 때(터미널에서 로그인하고 돌아오는 경우) 자동으로
+  // 에이전트 상태 재확인은 ↻ 버튼으로만 (그 밖엔 서버 시작 1회 + 프롬프트 전송 직전에 서버가 확인)
   const [checking, setChecking] = useState(false);
-  const lastCheck = useRef(Date.now());
   const recheckAgents = useCallback(() => {
-    lastCheck.current = Date.now();
     setChecking(true);
     refreshAgents().then(setAgents).catch(() => {}).finally(() => setChecking(false));
   }, []);
-  useEffect(() => {
-    const onFocus = () => {
-      if (Date.now() - lastCheck.current >= FOCUS_REFRESH_MIN_MS) recheckAgents();
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [recheckAgents]);
   const manager = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     fetchAgents().then(setAgents).catch(() => {});
@@ -133,7 +124,17 @@ export function App() {
               onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined}
               onConclude={selected ? () => concludeSession(selected) : undefined} />
             <ChatLog key={selected} view={view} agents={agents} />
-            <ResultCard key={`result-${selected}`} view={view} />
+            <ResultCard key={`result-${selected}`} view={view} retryDisabled={running}
+              onRetry={selected ? async (mode) => {
+                try {
+                  await retrySession(selected, mode);
+                } finally {
+                  // 재확인 결과(끊긴 에이전트)를 상태 줄에도 반영
+                  fetchAgents().then(setAgents).catch(() => {});
+                }
+                await refresh();
+                setGeneration((g) => g + 1);
+              } : undefined} />
             {selected && view.status !== "running" && view.status !== "idle" && (
               <FollowupForm
                 key={`followup-${selected}`}

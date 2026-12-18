@@ -4,7 +4,8 @@ export type SlotState = "idle" | "thinking" | "tool" | "writing" | "error";
 export interface ViewMessage {
   slotId: string;
   // followup: 후속 질문 구분선 (slotId "", text = 질문), rounds_end: 결론으로 넘어간 사유 구분선 (text = reason)
-  round: number | "summary" | "followup" | "rounds_end";
+  // retry: 재시도 구분선 (text = mode, ordinal = 재개 라운드)
+  round: number | "summary" | "followup" | "rounds_end" | "retry";
   text: string;
   done: boolean;
   ordinal?: number; // summary: 몇 번째 결론, followup: 몇 번째 후속 질문
@@ -110,7 +111,13 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
     case "rounds_end":
       return { ...base, messages: [...v.messages, { slotId: "", round: "rounds_end", text: e.reason, done: true }] };
     case "retry_start":
-      return base; // TODO(Task 4) 재시도 구분선
+      return {
+        ...base,
+        status: "running",
+        error: undefined,
+        slotStates: allIdle(v.participants),
+        messages: [...v.messages, { slotId: "", round: "retry", text: e.mode, done: true, ordinal: e.round }],
+      };
 
   }
 }
