@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AgentInfo } from "../api.ts";
+import { unavailableReason } from "../agentStatus.ts";
 
 type Output = "analysis" | "code";
 
@@ -10,7 +11,7 @@ type Output = "analysis" | "code";
  */
 export function DuelForm(props: { agents: AgentInfo[] }) {
   const { agents } = props;
-  const avail = agents.filter((a) => a.available);
+  const avail = agents.filter((a) => !unavailableReason(a, { referenceDir: false }));
   const [task, setTask] = useState("");
   const [projectDir, setProjectDir] = useState("");
   const [a, setA] = useState(avail[0]?.id ?? agents[0]?.id ?? "");
@@ -20,8 +21,8 @@ export function DuelForm(props: { agents: AgentInfo[] }) {
   const agentSelect = (value: string, onChange: (v: string) => void) => (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       {agents.map((x) => (
-        <option key={x.id} value={x.id} disabled={!x.available}>
-          {x.avatar} {x.displayName}{x.available ? "" : " (사용 불가)"}
+        <option key={x.id} value={x.id} disabled={!!unavailableReason(x, { referenceDir: false })}>
+          {x.avatar} {x.displayName}{unavailableReason(x, { referenceDir: false }) ? ` (${unavailableReason(x, { referenceDir: false })})` : ""}
         </option>
       ))}
     </select>

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Role } from "../../server/types.ts";
 import type { AgentInfo } from "../api.ts";
+import { unavailableReason } from "../agentStatus.ts";
 import { ROLE_LABELS } from "../labels.ts";
 import { parseRoundsChoice, RoundsSelect, type RoundsChoice } from "./RoundsSelect.tsx";
 
@@ -14,8 +15,10 @@ export function NewSessionForm(props: {
   onSubmit: (input: { topic: string; participants: Slot[]; referenceDir?: string } & RoundsChoice) => Promise<void>;
 }) {
   const { agents } = props;
-  const first = agents.find((a) => a.available)?.id ?? agents[0]?.id ?? "";
-  const second = agents.filter((a) => a.available)[1]?.id ?? first;
+  // 첫 기본 선택은 참고 폴더 없이 고를 수 있는 것 중에서
+  const selectable = agents.filter((a) => !unavailableReason(a, { referenceDir: false }));
+  const first = selectable[0]?.id ?? agents[0]?.id ?? "";
+  const second = selectable[1]?.id ?? first;
   const [topic, setTopic] = useState("");
   const [rounds, setRounds] = useState("3");
   const [referenceDir, setReferenceDir] = useState("");
@@ -26,6 +29,7 @@ export function NewSessionForm(props: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const reasonOf = (a: AgentInfo) => unavailableReason(a, { referenceDir: !!referenceDir.trim() });
   const update = (i: number, patch: Partial<Slot>) => setSlots((s) => s.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   const move = (i: number, d: -1 | 1) =>
     setSlots((s) => {
@@ -60,9 +64,9 @@ export function NewSessionForm(props: {
           <div className="slot-row" key={i}>
             <select value={s.agentId} onChange={(e) => update(i, { agentId: e.target.value })}>
               {agents.map((a) => (
-                <option key={a.id} value={a.id} disabled={!a.available}>
+                <option key={a.id} value={a.id} disabled={!!reasonOf(a)}>
                   {a.avatar} {a.displayName}
-                  {a.available ? "" : " (사용 불가)"}
+                  {reasonOf(a) ? ` (${reasonOf(a)})` : ""}
                 </option>
               ))}
             </select>

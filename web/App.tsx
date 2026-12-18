@@ -1,6 +1,8 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { concludeSession, createSession, fetchAgents, followupSession, listSessions, stopSession, type AgentInfo } from "./api.ts";
+import { concludeSession, createSession, fetchAgents, followupSession, listSessions, refreshAgents, stopSession, type AgentInfo } from "./api.ts";
+import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
+import { FOCUS_REFRESH_MIN_MS, visibleAgents } from "./agentStatus.ts";
 import { useSessionStream } from "./useSessionStream.ts";
 import { NewSessionForm } from "./components/NewSessionForm.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
@@ -22,6 +24,22 @@ export function App() {
   const view = useSessionStream(showForm ? null : selected, generation);
 
   const refresh = useCallback(() => listSessions().then(setSessions).catch(() => {}), []);
+  // 에이전트 상태 재확인: ↻ 버튼, 그리고 창으로 돌아올 때(터미널에서 로그인하고 돌아오는 경우) 자동으로
+  const [checking, setChecking] = useState(false);
+  const lastCheck = useRef(Date.now());
+  const recheckAgents = useCallback(() => {
+    lastCheck.current = Date.now();
+    setChecking(true);
+    refreshAgents().then(setAgents).catch(() => {}).finally(() => setChecking(false));
+  }, []);
+  useEffect(() => {
+    const onFocus = () => {
+      if (Date.now() - lastCheck.current >= FOCUS_REFRESH_MIN_MS) recheckAgents();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [recheckAgents]);
+  const manager = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     fetchAgents().then(setAgents).catch(() => {});
     refresh();
@@ -58,6 +76,8 @@ export function App() {
   const navigation = (
     <>
       <h1>AI 회의실</h1>
+      <AgentStatusBar agents={agents} refreshing={checking} onRefresh={recheckAgents}
+        onManage={() => { drawer.current?.close(); manager.current?.showModal(); }} />
       <button className="primary" onClick={() => {
         drawer.current?.close();
         setShowForm(true);
@@ -83,9 +103,9 @@ export function App() {
             <div className="mode-wrap">
             <ModeTabs mode={mode} onChange={setMode} />
             <div id="mode-panel" role="tabpanel" aria-labelledby={`mode-tab-${mode}`}>
-            {mode === "duel" ? <DuelForm agents={agents} /> : (
+            {mode === "duel" ? <DuelForm agents={visibleAgents(agents)} /> : (
             <NewSessionForm
-              agents={agents}
+              agents={visibleAgents(agents)}
               disabled={running}
               onSubmit={async (input) => {
                 const { id } = await createSession(input);

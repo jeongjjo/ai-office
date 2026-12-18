@@ -1,7 +1,7 @@
-import type { AgentConfig, CreateSessionInput, FollowupInput, SessionMeta } from "../server/types.ts";
+import type { AgentConfig, AgentInfo, AgentStatus, CreateSessionInput, FollowupInput, SessionMeta } from "../server/types.ts";
 import type { RoundsChoice } from "./components/RoundsSelect.tsx";
 
-export type AgentInfo = AgentConfig & { available: boolean };
+export type { AgentInfo };
 
 async function json<T>(res: Response): Promise<T> {
   const body = await res.json().catch(() => ({}));
@@ -10,6 +10,12 @@ async function json<T>(res: Response): Promise<T> {
 }
 
 export const fetchAgents = () => fetch("/api/agents").then((r) => json<AgentInfo[]>(r));
+const postJson = (url: string, body?: unknown, method = "POST") =>
+  fetch(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+export const refreshAgents = () => postJson("/api/agents/refresh").then((r) => json<AgentInfo[]>(r));
+export const addAgent = (raw: unknown) => postJson("/api/agents", raw).then((r) => json<AgentConfig>(r));
+export const updateAgent = (id: string, patch: unknown) => postJson(`/api/agents/${encodeURIComponent(id)}`, patch, "PATCH").then((r) => json<AgentConfig>(r));
+export const testAgent = (raw: unknown) => postJson("/api/agents/test", raw).then((r) => json<{ status: AgentStatus; models?: string[] }>(r));
 export const listSessions = () => fetch("/api/sessions").then((r) => json<SessionMeta[]>(r));
 /** 라운드는 숫자 또는 합의 모드 중 하나 (합의 모드면 서버가 상한을 정한다) */
 type WithRounds<T> = Omit<T, "rounds" | "untilConsensus"> & RoundsChoice;
