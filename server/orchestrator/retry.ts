@@ -29,6 +29,10 @@ export function planRetry(events: SessionEvent[], participants: Participant[]): 
         : null;
   if (!base) return "재시도할 구간을 찾을 수 없습니다";
 
+  // 마지막 구간이 이미 결론까지 끝났는데 실패·중단 상태라면, 그 뒤 후속 질문이 저장되기 전에 끊긴 것이다.
+  // 여기서 결론을 다시 쓰면 기존 결론을 덮어쓰고 질문은 조용히 사라진다 → 재시도하지 않는다
+  if (segment.some((e) => e.type === "session_end" && e.status === "done")) return "이미 결론이 난 구간입니다. 후속 질문을 다시 보내세요";
+
   const toSummary = segment.some(
     (e) => e.type === "summary_start" || e.type === "rounds_end" || (e.type === "retry_start" && e.mode === "conclude"),
   );

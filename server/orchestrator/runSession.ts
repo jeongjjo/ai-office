@@ -74,7 +74,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   if (retry) {
     const at = retry.plan.from; // 결론 재시도여도 끊긴 위치를 기록한다 (구분선 표시용)
     const round = at === "summary" ? Math.max(startRound, (prior?.nextRound ?? 1) - 1) : at.round;
-    emit({ type: "retry_start", round, mode: retry.mode });
+    // 결론 단계에서 끊겼으면 "끊긴 발언부터"여도 실제로는 결론만 다시 쓴다 → 구분선이 맞게 보이도록 conclude로 기록
+    emit({ type: "retry_start", round, mode: from === "summary" ? "conclude" : "resume" });
   } else if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound, ...consensusFlag });
   else emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}), ...consensusFlag });
 

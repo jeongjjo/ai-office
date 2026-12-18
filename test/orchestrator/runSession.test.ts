@@ -426,6 +426,17 @@ describe("runSession 재시도", () => {
     expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "consensus", round: 2 });
   });
 
+  it("끊긴 발언부터 재시도인데 결론 단계였으면 retry_start는 conclude (구분선이 '결론'으로 보이게)", async () => {
+    const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
+    const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));
+    const plan = { startRound: 1, rounds: 1, untilConsensus: false, from: "summary" as const };
+    const { events, promise } = setup({ a, b }, ps, {
+      rounds: 1, retry: { plan, mode: "resume", history: history([said("s1", 1), said("s2", 1)]), resumeIds: {} },
+    });
+    await promise;
+    expect(events[0]).toEqual({ type: "retry_start", round: 1, mode: "conclude" });
+  });
+
   it("이어갈 CLI 세션이 없는 슬롯은 전체 기록 폴백 프롬프트", async () => {
     const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
     const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));

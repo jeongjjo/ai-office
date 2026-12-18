@@ -62,6 +62,14 @@ describe("planRetry", () => {
     expect(planRetry(ev, ps)).toMatchObject({ from: "summary" });
   });
 
+  it("이미 결론이 난 구간 뒤 실패(후속 질문이 저장되기 전 중단) → 재시도 불가, 결론을 덮어쓰지 않는다", () => {
+    const ev: SessionEvent[] = [
+      start(1), said("s1", 1), said("s2", 1), { type: "summary_start", slotId: "s1" },
+      { type: "session_end", status: "done", result: "결론" }, { type: "session_end", status: "interrupted" },
+    ];
+    expect(planRetry(ev, ps)).toBe("이미 결론이 난 구간입니다. 후속 질문을 다시 보내세요");
+  });
+
   it("구간 시작 이벤트가 없으면 불가 사유", () => {
     expect(typeof planRetry([...fail], ps)).toBe("string");
   });
