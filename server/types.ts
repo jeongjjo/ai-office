@@ -1,0 +1,113 @@
+export type Role = "proposer" | "critic" | "free";
+export type Mode = "discuss" | "execute";
+
+export type AdapterKind = "claude-cli" | "codex-cli" | "openai-compat";
+
+/** 어댑터 상태. ok가 아니면 hint에 사용자가 할 일(설치·로그인 명령 등)을 담는다. */
+export type AgentStatus =
+  | { state: "ok" }
+  | { state: "missing" | "auth" | "unreachable" | "no_model" | "error"; hint: string };
+
+export interface AgentCapabilities {
+  readFiles: boolean; // 참고 폴더를 읽을 수 있는지 (HTTP 모델은 파일을 못 읽는다)
+}
+
+interface AgentBase {
+  id: string;
+  displayName: string;
+  color: string;
+  avatar: string;
+  builtin?: boolean; // 저장소 agents.json 출신 → 수정·숨김 불가
+  hidden?: boolean; // 삭제 대신 숨김 (기존 세션 표시 보존)
+}
+
+export type AgentConfig = AgentBase &
+  ({ adapter: "claude-cli" | "codex-cli"; model?: string } | { adapter: "openai-compat"; baseUrl: string; model: string });
+
+export type AgentEvent =
+  | { type: "status"; state: "thinking" | "tool"; detail?: string }
+  | { type: "text_delta"; text: string }
+  | { type: "final"; text: string; resumeId?: string }
+  | { type: "error"; message: string };
+
+/** GET /api/agents 항목 (웹도 사용) */
+export type AgentInfo = AgentConfig & { available: boolean; status: AgentStatus; capabilities: AgentCapabilities };
+
+export interface AgentRunInput {
+  prompt: string;
+  systemPrompt: string;
+  cwd: string;
+  resumeId?: string;
+  referenceDir?: string; // 읽기 전용 참고 폴더 (절대경로)
+  writable?: boolean; // 구현자: cwd(복사본)에만 쓰기, 네트워크 차단
+  onRawLine?: (line: unknown) => void; // 매핑 전 CLI 원본 JSONL (권한 실측이 명령 원문을 보려고 씀)
+  mode: Mode;
+  signal: AbortSignal;
+}
+
+export interface AgentAdapter {
+  id: string;
+  run(input: AgentRunInput): AsyncIterable<AgentEvent>;
+  /** 설치·로그인·연결 상태 확인. 모델 사용량이 들면 안 된다. */
+  checkStatus(): Promise<AgentStatus>;
+}
+
+export interface Participant {
+  slotId: string;
+  agentId: string;
+  role: Role;
+  label: string;
+}
+
+export type Agreement = { agreed: boolean; issue?: string };
+
+export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
+
+export type SessionEvent =
+  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true }
+  | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
+  | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
+  | { type: "text_delta"; slotId: string; text: string; replace?: boolean } // replace: 재접속 복원용 전체 텍스트
+  | { type: "turn_end"; slotId: string; round: number; text: string; agreement?: Agreement } // agreement: 합의 모드에서만
+  /** 결론으로 넘어가는 이유 (숫자 모드 정상 종료는 기록하지 않음) */
+  | { type: "rounds_end"; reason: "consensus" | "max" | "user"; round: number }
+  | { type: "summary_start"; slotId: string }
+  | { type: "followup_start"; question: string; rounds: number; startRound: number; untilConsensus?: true }
+  /** 실패·중단 세션 재시도: resume = 끊긴 발언부터, conclude = 여기까지로 결론 */
+  | { type: "retry_start"; round: number; mode: "resume" | "conclude" }
+  | { type: "session_end"; status: SessionStatus; result?: string }
+  | { type: "error"; slotId?: string; message: string };
+
+export type StoredEvent = SessionEvent & { seq: number; ts: string };
+
+export interface SessionMeta {
+  id: string;
+  topic: string;
+  participants: Participant[];
+  rounds: number; // 합의 모드면 상한
+  untilConsensus?: boolean;
+  referenceDir?: string;
+  resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
+  status: SessionStatus;
+  createdAt: string;
+  endedAt?: string;
+}
+
+export interface SessionRecord {
+  meta: SessionMeta;
+  events: StoredEvent[];
+}
+
+export interface CreateSessionInput {
+  topic: string;
+  participants: { agentId: string; role: Role }[];
+  rounds: number;
+  untilConsensus?: boolean;
+  referenceDir?: string;
+}
+
+export interface FollowupInput {
+  question: string;
+  rounds: number;
+  untilConsensus?: boolean;
+}

@@ -1,0 +1,119 @@
+import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
+import { runCli } from "./runCli.ts";
+import { checkCodexStatus } from "./status.ts";
+
+const ITEM_LABELS: Record<string, string> = {
+  web_search: "웹 검색",
+  command_execution: "명령 실행",
+  file_change: "파일 수정",
+  mcp_tool_call: "도구 호출",
+};
+
+/**
+ * 구현자 샌드박스 설정(-c 쌍). B 기준: 명령은 허용하고, cwd 밖 쓰기와 네트워크를 막는다.
+ * 기본 workspace-write는 /tmp·$TMPDIR 쓰기를 허용하므로 둘 다 명시적으로 제외한다.
+ * 권한 실측(scripts/probe-perms.ts)의 codex sandbox 단독 검사도 같은 값을 쓴다.
+ */
+export const CODEX_WRITE_CONFIG: string[] = [
+  "-c", 'sandbox_mode="workspace-write"',
+  "-c", "sandbox_workspace_write.network_access=false",
+  "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+  "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+  "-c", 'web_search="disabled"',
+];
+
+export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
+  // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
+  const common = input.writable
+    ? ["--json", ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
+    : ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+  // read-only 샌드박스는 쓰기만 막고 셸 명령 실행은 허용한다. 참고 폴더가 없으면 읽을 것도 없으니 셸 도구를 끈다.
+  // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
+  // 구현자는 셸로 파일을 읽고 고치므로 항상 켠다.
+  if (!input.writable && !input.referenceDir) common.push("--disable", "shell_tool", "--disable", "unified_exec");
+  if (model) common.push("-m", model);
+  // 프롬프트는 "-"로 stdin에서 읽게 한다: 누적 기록이 길어지면 argv 한도(E2BIG)를 넘는다
+  return input.resumeId
+    ? ["exec", "resume", ...common, input.resumeId, "-"]
+    : ["exec", ...common, "-"];
+}
+
+/** stdin으로 보낼 프롬프트. Codex에는 시스템 프롬프트 플래그가 없어 매 턴 앞에 붙인다 */
+export function codexPrompt(input: Pick<AgentRunInput, "systemPrompt" | "prompt">): string {
+  return `${input.systemPrompt}\n\n---\n\n${input.prompt}`;
+}
+
+/**
+ * 참고 폴더가 있으면 그 폴더에서 실행해 상대경로로 코드를 읽게 한다 (read-only 샌드박스는 유지).
+ * 구현자는 workspace-write 범위가 cwd이므로 반드시 복사본(cwd)에서 돈다.
+ */
+export function codexCwd(input: Pick<AgentRunInput, "cwd" | "referenceDir" | "writable">): string {
+  if (input.writable) return input.cwd;
+  return input.referenceDir ?? input.cwd;
+}
+
+export type CodexMapper = ((line: unknown) => AgentEvent[]) & { lastError(): string | undefined };
+
+/**
+ * Codex는 델타가 없고 한 턴에 agent_message가 여러 개 올 수 있어 상태가 필요하다. final = 마지막 agent_message.
+ * `error` 이벤트는 스트림 재연결(Reconnecting…) 때도 나오고 이후 정상 완료될 수 있다 → 턴을 끝내지 않고 상태로만 보인다.
+ * 실패 확정은 turn.failed 또는 final 없는 프로세스 종료(runCli)이고, 그때 메시지는 마지막 error를 쓴다(preferLastError).
+ */
+export function createCodexMapper(resumeId?: string): CodexMapper {
+  let threadId = resumeId;
+  let lastError: string | undefined;
+  let lastMessage = "";
+  let messageCount = 0;
+  const map = (line: unknown): AgentEvent[] => {
+    if (!line || typeof line !== "object") return [];
+    const o = line as any;
+    switch (o.type) {
+      case "thread.started":
+        threadId = o.thread_id ?? threadId;
+        return [];
+      case "turn.started":
+        return [{ type: "status", state: "thinking" }];
+      case "item.started": {
+        const label = ITEM_LABELS[o.item?.type];
+        return label ? [{ type: "status", state: "tool", detail: label }] : [];
+      }
+      case "item.completed": {
+        if (o.item?.type === "reasoning") return [{ type: "status", state: "thinking" }];
+        if (o.item?.type !== "agent_message" || !o.item.text) return [];
+        lastMessage = o.item.text;
+        return [{ type: "text_delta", text: (messageCount++ > 0 ? "\n\n" : "") + o.item.text }];
+      }
+      case "turn.completed":
+        return [{ type: "final", text: lastMessage, resumeId: threadId }];
+      case "turn.failed":
+        return [{ type: "error", message: String(o.error?.message ?? "turn.failed") }];
+      case "error":
+        lastError = String(o.message ?? "error");
+        return [{ type: "status", state: "tool", detail: "연결 재시도 중" }];
+      default:
+        return [];
+    }
+  };
+  return Object.assign(map, { lastError: () => lastError });
+}
+
+/** final 없이 끝나 runCli가 만든 "종료 코드" 오류는, Codex가 남긴 마지막 error 메시지가 있으면 그것으로 바꾼다 */
+export async function* preferLastError(src: AsyncIterable<AgentEvent>, lastError: () => string | undefined): AsyncIterable<AgentEvent> {
+  for await (const e of src) {
+    // runCli가 final 없는 종료에 만드는 메시지만 바꾼다 (turn.failed 메시지·중단은 그대로)
+    const last = e.type === "error" && e.message.startsWith("codex 종료 코드") ? lastError() : undefined;
+    yield last ? { type: "error", message: last } : e;
+  }
+}
+
+export class CodexCliAgent implements AgentAdapter {
+  constructor(public id: string, private model?: string) {}
+  run(input: AgentRunInput): AsyncIterable<AgentEvent> {
+    const map = createCodexMapper(input.resumeId);
+    const events = runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input), onRawLine: input.onRawLine }, map);
+    return preferLastError(events, map.lastError);
+  }
+  checkStatus(): Promise<AgentStatus> {
+    return checkCodexStatus();
+  }
+}

@@ -1,0 +1,59 @@
+# comm — AI 회의실
+
+- 스펙: `docs/superpowers/specs/2026-12-17-ai-roundtable-design.md`, 계획: `docs/superpowers/plans/2026-12-17-ai-roundtable.md`
+- 검증: `npm run typecheck && npm test` (실제 CLI 호출 없음). 실제 CLI 확인은 `npx tsx scripts/smoke.ts`. 구현자 권한 실측은 `npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only]` (`--sandbox-only`는 사용량 없음, 결과 `data/probe/<ts>/result.json`).
+- CHANGELOG: 루트 `CHANGELOG.md`
+
+## 2026-12-17 Codex 변경 사항 — 회의 화면
+
+- `web/components/SafeMarkdown.tsx`는 항상 `remark-gfm`을 적용하고 이미지 요청을 차단한다. 표 작성 지침은 `server/orchestrator/prompts.ts`에 있다.
+- `MarkdownCard.tsx`가 발언과 결론의 원문 보기·복사를 담당한다. 각 카드가 상태를 따로 관리하며 `web/App.tsx`의 세션 키가 바뀌면 초기화된다.
+- `ChatLog.tsx`는 채팅 영역과 내부 콘텐츠 크기를 관찰한다. 하단까지 **40px 미만**일 때만 따라가며 메시지 간격은 14px이다.
+- 모바일 사이드바는 네이티브 `dialog`를 사용한다. 화면 전환 기준인 760px은 `web/App.tsx`와 `web/styles.css`에서 함께 관리한다.
+- 검증 범위는 [변경 기록](CHANGELOG.md#회의-화면-개선), 전후 화면은 [screenshots](screenshots/)에서 확인할 수 있다.
+
+## Gotchas (실측)
+
+- Claude `--allowedTools`에 `Read`를 넣으면 cwd 밖도 읽힌다. 빼야 cwd 밖 읽기가 거부된다.
+- Claude headless는 `--setting-sources project --strict-mcp-config` 없으면 사용자 훅/플러그인이 매 턴 돌고 비용 4배. `--bare`는 OAuth 미지원이라 못 씀.
+- `codex exec resume`은 `-s`/`-C`를 받지 않는다 → `-c sandbox_mode=...` + 프로세스 cwd로 통일.
+- 프롬프트는 stdin으로 넘긴다(argv 한도 E2BIG 회피). Claude는 `-p`만 주고 stdin, Codex는 `exec`/`exec resume`의 PROMPT 자리에 `-`. 시스템 프롬프트는 인자 유지.
+- 종료 이벤트(`session_end`)는 runSession이 emit해도 SessionManager가 버리고 `store.finish`가 저장·전파한다(저장 확정 전 완료 표시 방지). 새 종료 경로를 만들면 finish를 거쳐야 한다.
+- `COMM_FAKE=1` 데모 서버는 `data/demo-sessions`·`workspaces/demo`를 쓴다(실제 기록과 분리).
+- AI 출력 마크다운은 반드시 `web/components/SafeMarkdown.tsx`로 렌더링한다(이미지 자동 로드 = 데이터 유출 경로).
+- Codex `read-only` 샌드박스는 셸 명령 실행을 막지 않는다. 참고 폴더 없을 때만 `--disable shell_tool --disable unified_exec`(Codex는 셸로만 파일을 읽으므로 참고 폴더가 있으면 켜야 함).
+- 서버는 저장소 잠금(경로 해시로 정한 127.0.0.1:40000~49999 포트 독점, `server/lock.ts`)을 잡은 뒤에만 `markInterrupted`·`reconcileResults`를 돈다. PID 파일 잠금은 생성~기록·회수 경쟁이 있어 버렸다. 무관한 프로그램이 그 포트를 쓰면 잠긴 것으로 보인다.
+- 주제는 Claude `--append-system-prompt` 인자에 들어가므로 4000자 상한(`MAX_TOPIC_LENGTH`)을 지킨다. 가변 길이 입력을 인자로 넘기는 코드를 새로 만들지 말 것.
+- SSE 클라이언트는 연결이 열릴 때마다 상태를 리셋하고 리플레이로 재구성한다(크래시 후 seq가 되돌아갈 수 있음). seq 중복 제거는 한 연결 안에서만 유효하다.
+- Codex JSONL `error`는 재연결 중에도 나온다 → 턴 실패가 아니다. 실패는 `turn.failed`나 final 없는 종료로만 확정한다.
+- `runCli`는 final을 프로세스 종료 후에 내보낸다(유예 15초). 소비자가 final 직후 멈춰도 CLI 정리 작업(세션 저장)이 끊기지 않게 하려는 것이다.
+- 결론 요청 판별은 `isSummaryPrompt`(결론 프롬프트 시작 문구)로 한다. 섹션 제목으로 찾으면 직전 결론을 담은 후속 턴과 헷갈린다.
+- SessionStore 쓰기 규칙: 캐시는 디스크 저장이 성공한 뒤에만 바꾼다(append·finish·reopen·setResumeId 모두). 예외는 `endInMemory` 하나다.
+- 필수 이벤트 저장이 실패하면 세션을 중단하고 failed로 끝낸다(`storageFailed`). 판정은 반드시 `run.pipe` 체인 안에서 한다. 밖에서 읽으면 아직 저장이 진행 중일 수 있다.
+- SessionStore `load`는 `meta.id !== id`면 거부한다(macOS 대소문자 무시 파일 시스템에서 같은 파일을 두 캐시가 덮어씀).
+- 같은 턴 안에서 출력을 다시 시작할 때(resume 폴백 등)는 `text_delta{text:"", replace:true}`로 열린 발언을 먼저 비운다.
+- Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
+- Codex `read-only` 샌드박스는 읽기를 막지 않는다.
+- Codex code mode(JS `tools.exec_command`)로 돈 명령은 `exec --json`에 `command_execution` 항목이 안 나온다 → UI "명령 실행" 상태도 안 뜬다. 호출 원문은 세션 기록 `~/.codex/sessions/**/rollout-*-<threadId>.jsonl`의 `custom_tool_call`에만 있다(권한 실측이 여기서 읽음).
+- `codex sandbox`(0.169)는 `-P <권한 프로필>`이 필수이고 `sandbox_mode`·`sandbox_workspace_write.*` `-c`를 무시한다. 같은 정책은 `-P x -c 'permissions.x.extends=":workspace"' -c 'permissions.x.filesystem={":tmpdir"="none", ":slash_tmp"="none"}'`로 만든다. 기본 `:workspace`는 /tmp·$TMPDIR 쓰기 허용(실측).
+- Codex `exec`는 사용자 `~/.codex/config.toml`의 MCP 서버·플러그인(브라우저 등)을 그대로 불러온다. 구현자 실측에서 브라우저 MCP로 네트워크를 시도했다. `-c mcp_servers.<이름>.enabled=false`는 먹지만 `-c mcp_servers={}`는 병합돼서 안 꺼진다.
+- Claude 구현자(acceptEdits)는 복사본 안이어도 `.git/hooks`·`.claude/settings.json` 쓰기가 거부됐다(실측). Codex workspace-write도 `.git/hooks` 쓰기 거부.
+- 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).
+- 재접속 합성 델타는 `seq = lastSeq + 0.5`(소수) + `replace: true`. 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적하면 텍스트가 중복된다.
+- CLI는 `detached`로 띄우고 `process.kill(-pid)`로 그룹째 죽인다. 직계 자식만 죽이면 손자 프로세스가 stdout을 물고 있어 스트림이 안 끝난다.
+- Vite 프록시 키는 `"/api/"`(슬래시 포함). `"/api"`면 `web/api.ts` 모듈 요청까지 서버로 가서 흰 화면이 된다.
+- 후속 질문으로 한 세션에 `session_end`가 여러 번 기록된다. 클라이언트가 스트림 종료를 판단할 때는 "마지막으로 받은 이벤트가 session_end인지"로 봐야 한다. session_end를 한 번이라도 봤는지로 판단하면, 후속 진행 중 연결이 끊겼을 때 재접속하지 않는다.
+- 실 CLI 서버(4317)가 떠 있을 때 UI 확인은 `COMM_FAKE=1 PORT=<다른 포트>`(데모 저장소 분리됨) 또는 임시 데이터 폴더 + FakeAgent 서버로 한다. scratchpad 스크립트는 `.mts`로 둬야 top-level await가 된다.
+- UI 확인은 API curl로 끝내지 말고 헤드리스 Edge로 렌더링까지 본다: `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --headless=new --dump-dom` / `--screenshot` (Chrome 없음).
+- 합의 표시(`[합의: 예|아니오 - 쟁점]`)는 마지막 비어있지 않은 줄만 인정한다(본문 중간 인용은 무시). `turn_end.text`는 표시 포함 원문 그대로 저장·전달하고, 화면에서만 `stripAgreement`로 뗀다. 표시 누락 = 합의 아님.
+- 결론 요청(`conclude`)은 구간의 첫 발언이 끝나기 전엔 반영되지 않는다(턴 시작 직전에만 확인). 게이트 어댑터 테스트는 대기 등록 전 `release()`가 유실되므로 조건이 될 때까지 반복 release한다.
+- SSE 연결 실패 구분: 서버가 비200(없는 세션 404 등)으로 거부하면 `EventSource`는 재접속하지 않고 `readyState=CLOSED`로 `onerror`를 낸다. 네트워크 끊김은 `CONNECTING`(자동 재접속)이다. 전자만 실패로 표시한다.
+- SessionManager 실행 자리 해제는 반드시 `release(run)`로 한다(준비 실패 포함). 준비 중에도 subscribe가 리스너를 붙이므로, `running = null`만 하면 그 SSE가 끊기지 않는다. `shutdown()` 이후엔 `closing`으로 새 실행을 거부한다.
+- 서버는 Host·Origin이 로컬(127.0.0.1·localhost·[::1])인 요청만 받는다(DNS 리바인딩 방지, `server/http.ts` `onRequest`). 다른 기기·도메인에서 접속하는 기능을 만들면 이 검사를 같이 바꿔야 한다. `app.inject` 기본 Host는 `localhost:80`이라 테스트는 통과한다.
+- 무제한 모드는 별도 필드가 없다: "합의 모드 + rounds 50(`UNLIMITED_ROUNDS`)"이 곧 무제한이다(`isUnlimited`). 숫자 모드(1~5)나 합의 상한(10)을 50과 겹치게 바꾸면 무제한으로 오인된다.
+- 로그인 판정(실측): `claude auth status`는 JSON `loggedIn`(로그아웃이면 종료코드 1), `codex login status`는 로그아웃이면 "Not logged in" + 종료코드 1. 로그아웃 재현은 `CLAUDE_CONFIG_DIR`/`CODEX_HOME`을 빈 폴더로 주면 된다(실제 로그인 안 건드림).
+- 에이전트 목록은 `AgentRegistry`(기본 `agents.json` + 사용자 `data/agents.json`)가 가진다. 삭제는 없고 숨김만 있다(기존 세션 화면이 이름·색을 씀). 새 어댑터 종류는 `checkStatus()`를 구현하고 `defaultFactory`·`validateAgentInput`에 추가한다.
+- 로컬 LLM(openai-compat) resumeId = `data/llm-threads/<id>.json` 대화 기록 파일 키. 지우면 후속 질문은 전체 기록 폴백으로 새로 시작한다. 데모는 `data/demo-agents.json`·`data/demo-llm-threads`.
+- 전역 `dialog` CSS는 모바일 서랍용(높이 100dvh)이다. 다른 modal dialog는 클래스로 덮어쓰고 `height: fit-content`를 줘야 한다(UA modal은 `inset: 0`이라 auto면 늘어남). `.badge`는 세션 상태 배지 전용.
+- 재시도(`retry_start`)는 실패·중단 세션만. 재개 위치는 `planRetry`가 마지막 구간의 `turn_end`만으로 계산한다(구간 안 `summary_start`·`rounds_end`·결론 재시도가 있으면 결론만). 새 종료·구간 이벤트를 만들면 `planRetry`와 `restoreHistory`가 같이 맞는지 확인할 것.
+- 이어하기(resumeId)가 있는 발언은 실패 시 `speak()`가 전체 기록으로 1회 자동 재시도한다 → 가짜 실패로 실패 세션을 만들려면 연속 2회 실패시켜야 한다.

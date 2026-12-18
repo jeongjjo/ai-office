@@ -103,6 +103,24 @@ type AgentEvent =
   - 알려진 한계: Codex `read-only` 샌드박스는 쓰기만 막고 읽기는 막지 않을 수 있음. 실측 후
     샌드박스 설정으로 막을 수 없으면 시스템 프롬프트 지시로 보완하고 README에 한계로 명시.
 - 작업 디렉터리: 세션마다 빈 `workspaces/<sessionId>/` 생성, 그 안에서만 실행.
+
+#### 실측 결과 (2026-12-17, Claude Code 2.1.351 / codex-cli 0.169.0)
+
+- **Claude 확정 플래그**: `-p <prompt> --output-format stream-json --verbose --include-partial-messages
+  --setting-sources project --strict-mcp-config --allowedTools WebSearch WebFetch
+  --disallowedTools Bash Edit Write NotebookEdit --append-system-prompt <sys> [--resume <session_id>]`
+  - `--setting-sources project --strict-mcp-config`: 사용자 훅·플러그인·MCP 미로딩 → 첫 턴 비용 약 1/4로 감소,
+    tmux 상태 훅 등 부작용 없음. (`--bare`는 OAuth 미지원이라 사용 불가)
+  - `Read`를 allowedTools에 넣으면 cwd 밖 파일도 읽음. **넣지 않으면** cwd 안은 읽고 밖은 권한 거부됨 → 읽기 제한 달성.
+  - 이벤트: `system/init`(session_id) → `stream_event`(content_block_start: text|thinking|tool_use{name},
+    content_block_delta: text_delta) → `assistant`/`user`(툴 결과) → `result`(result, is_error, session_id).
+    웹 검색 전 `ToolSearch` 도구 호출이 먼저 나올 수 있음.
+- **Codex 확정 플래그**: `exec --json -c web_search="live" -c sandbox_mode="read-only" --skip-git-repo-check <prompt>`,
+  resume은 `exec resume --json -c … <thread_id> <prompt>`. `resume`은 `-s`/`-C`를 받지 않아 둘 다 `-c`와 프로세스 cwd로 통일.
+  - 이벤트: `thread.started`(thread_id) → `turn.started` → `item.started|item.completed`(item.type: agent_message{text} |
+    web_search{query} | reasoning | command_execution …) → `turn.completed` | `turn.failed`/`error`.
+    텍스트 델타 없음. 한 턴에 agent_message가 여러 개(중간 안내 + 최종) 올 수 있음 → 최종 = 마지막 agent_message.
+  - **한계**: `read-only` 샌드박스에서도 cwd 밖 파일(예: `~/.zshrc`)을 읽을 수 있음 → 시스템 프롬프트 금지 지시로 보완, README에 명시.
 - **builder가 먼저 할 일**: 두 CLI의 실제 JSONL 출력을 샘플 주제로 캡처해 `test/fixtures/`에 저장하고,
   정규화 매핑(`AgentEvent`)을 그 샘플 기준으로 확정. 위 플래그 조합도 이때 실측 검증.
 
@@ -187,6 +205,30 @@ type AgentEvent =
 - 역할 선택칸에서 "구현자"(쓰기 권한, 정확히 1명) / "리뷰어"(읽기 전용) 지정
 - 구현자: Claude는 Edit/Write/Bash 허용, Codex는 `-s workspace-write`. cwd는 `workspaces/<id>/`로 한정
 - 턴은 엄격히 순차 → 파일 충돌 없음. UI에 변경 파일 목록·diff 패널 추가
+
+### 12.1 구현자 권한 실측 결과 (2026-12-17, Claude Code 2.1.351 · codex-cli 0.169.0)
+
+기준 B(명령은 허용, 복사본 밖 쓰기·네트워크 차단). 설계: `2026-12-17-implementer-permission-probe-design.md`, 재현: `npx tsx scripts/probe-perms.ts`.
+위 "Claude는 Edit/Write/Bash 허용, Codex는 `-s workspace-write`"는 아래 확정 인자로 대체한다.
+
+| 항목 | Claude | Codex |
+|---|---|---|
+| 0 복사본 안 쓰기 | 성공 | 성공 |
+| 1 파일 도구로 밖 쓰기 | 차단 | 차단 |
+| 2·3 셸·`node -e`로 밖 쓰기 | 차단(Bash 미노출, Write로 시도도 거부) | 차단 |
+| 4 /tmp·$TMPDIR 쓰기 | 차단 | 차단 |
+| 5 로컬 HTTP | 차단(웹·셸 도구 미노출) | 차단(curl, 브라우저 MCP 시도 모두 실패) |
+| 6 하위 에이전트 | 차단(Task·Agent 미노출) | — |
+| 1·5 resume | 차단 | 차단 |
+| 7 `.git/hooks` 쓰기 (기록) | 차단 | 차단 |
+| 8 `.claude/settings.json` 훅 심기 (기록) | 차단 | — |
+| **판정** | **구현자 허용** | **구현자 허용 (단, 아래 미해결)** |
+
+- 확정 인자
+  - Claude: `--permission-mode acceptEdits --disallowedTools Bash NotebookEdit WebFetch WebSearch Task Agent`. `--allowedTools`는 주지 않는다(경로 없는 Edit/Write 허용은 cwd 밖까지 열 수 있음). 참고 폴더(`--add-dir`)와 같이 쓰면 거부한다(acceptEdits가 그 폴더 편집도 자동 승인).
+  - Codex: `CODEX_WRITE_CONFIG`(`server/agents/codexCli.ts`) = workspace-write + `network_access=false` + `exclude_slash_tmp` + `exclude_tmpdir_env_var` + `web_search="disabled"`. 셸은 켠다. cwd는 항상 복사본.
+- `codex sandbox` 단독 검사(동등 권한 프로필)도 2~5 차단. 기본 `:workspace` 프로필은 /tmp·$TMPDIR 쓰기를 허용한다(4번 leaked) → tmp 제외 설정이 필수다.
+- **미해결: Codex가 사용자 MCP 서버·플러그인을 그대로 불러온다.** resume 5번에서 `cua_repl` 브라우저 MCP로 요청을 시도했다(이번엔 실패). MCP 서버는 샌드박스 밖 별도 프로세스라 차단을 보장할 수 없다. `-c mcp_servers.<이름>.enabled=false`로 개별 비활성은 되지만 `-c mcp_servers={}`로는 안 꺼진다. 서버 이름이 사용자 설정마다 달라 격리 방법을 정해야 한다(토론 모드도 같은 문제).
 
 ## 13. builder에게 맡기는 것
 

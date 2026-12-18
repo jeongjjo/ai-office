@@ -1,0 +1,469 @@
+import { describe, expect, it } from "vitest";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError } from "../../server/sessionManager.ts";
+import { FakeAgent } from "../../server/agents/fake.ts";
+import { GateAgent, input, makeManager, waitFor } from "./helpers.ts";
+import type { AgentEvent, StoredEvent } from "../../server/types.ts";
+
+const quick = (id: string) => new FakeAgent(id, () => [{ type: "text_delta", text: id }, { type: "final", text: id }]);
+
+describe("SessionManager", () => {
+  it("실행 중이면 두 번째 start는 BusyError", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await expect(manager.start(input())).rejects.toBeInstanceOf(BusyError);
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("세션 완료 시 저장소에 done + 결과, 작업 폴더 생성", async () => {
+    const { manager, store, root } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    const rec = await store.get(id);
+    expect(rec!.meta.status).toBe("done");
+    expect(rec!.events.at(-1)).toMatchObject({ type: "session_end", status: "done", result: "claude" });
+    expect(existsSync(join(root, "ws", id))).toBe(true);
+  });
+
+  it("진행 중 subscribe: 저장 이벤트 리플레이 + 누적 텍스트 합성 델타 1개, 이후 라이브", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) === "안녕하세요");
+    const got: StoredEvent[] = [];
+    let ended = false;
+    await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
+    expect(got.map((e) => e.type)).toEqual(["session_start", "turn_start", "status", "text_delta"]);
+    expect(got.at(-1)).toMatchObject({ type: "text_delta", slotId: expect.any(String), text: "안녕하세요", replace: true });
+    // 결론 정리 턴도 같은 GateAgent(제안자)라 매 폴링마다 풀어준다
+    await waitFor(() => (gate.release(), ended));
+    const seqs = got.map((e) => e.seq);
+    expect([...seqs].sort((a, b) => a - b)).toEqual(seqs);
+    expect(got.filter((e) => e.type === "text_delta" && e.text === "안녕하세요")).toHaveLength(1);
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+  });
+
+  it("끝난 세션 subscribe는 리플레이 후 onEnd", async () => {
+    const { manager } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    const got: StoredEvent[] = [];
+    let ended = false;
+    await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
+    expect(ended).toBe(true);
+    expect(got.at(-1)!.type).toBe("session_end");
+  });
+
+  it("없는 세션 subscribe는 null", async () => {
+    const { manager } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    expect(await manager.subscribe("nope", () => {})).toBeNull();
+  });
+
+  it("stop 후 runningId null, stopped 저장, 새 세션 시작 가능", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) !== "");
+    expect(manager.stop(id)).toBe(true);
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.meta.status).toBe("stopped");
+    const second = await manager.start(input());
+    expect(second.id).not.toBe(id);
+    manager.stop(second.id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("shutdown(서버 종료)은 세션을 interrupted로 기록한다", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) !== "");
+    await manager.shutdown();
+    const rec = await store.get(id);
+    expect(rec!.meta.status).toBe("interrupted");
+    expect(rec!.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
+    expect(rec!.events.filter((e) => e.type === "session_end")).toHaveLength(1);
+  });
+});
+
+const say = (text: string, resumeId?: string): AgentEvent[] => [{ type: "text_delta", text }, { type: "final", text, resumeId }];
+const fq = { question: "더 파봐", rounds: 1 };
+
+describe("SessionManager.continue", () => {
+  async function finished(adapters: Record<string, FakeAgent>) {
+    const m = makeManager(adapters);
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    return { ...m, id };
+  }
+
+  it("완료 세션에 이어서 followup_start·R2 턴·결론, 상태 done, seq 연속", async () => {
+    const { manager, store, id } = await finished({ claude: quick("claude"), codex: quick("codex") });
+    await manager.continue(id, fq);
+    expect(manager.runningId()).toBe(id);
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect(rec.meta.endedAt).toBeDefined();
+    const fs = rec.events.findIndex((e) => e.type === "followup_start");
+    expect(rec.events[fs]).toMatchObject({ type: "followup_start", question: "더 파봐", rounds: 1, startRound: 2 });
+    expect(rec.events.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && e.round)).toEqual([1, 1, 2, 2]);
+    expect(rec.events.filter((e) => e.type === "session_end")).toHaveLength(2);
+    const seqs = rec.events.map((e) => e.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(new Set(seqs).size).toBe(seqs.length);
+  });
+
+  it("저장된 resumeId로 resume 호출, meta.resumeIds 저장", async () => {
+    const claude = new FakeAgent("claude", (_i, n) => say(`c${n}`, `rc${n}`));
+    const codex = new FakeAgent("codex", (_i, n) => say(`x${n}`, `rx${n}`));
+    const { manager, store, id } = await finished({ claude, codex });
+    const rec = (await store.get(id))!;
+    const [s1, s2] = rec.meta.participants.map((p) => p.slotId);
+    expect(rec.meta.resumeIds).toEqual({ [s1]: "rc1", [s2]: "rx0" });
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    expect(claude.calls[2].resumeId).toBe("rc1");
+    expect(codex.calls[1].resumeId).toBe("rx0");
+    expect((await store.get(id))!.meta.resumeIds).toEqual({ [s1]: "rc3", [s2]: "rx1" });
+  });
+
+  it("resumeIds 없는 세션(구버전)은 전체 기록 폴백으로 완료", async () => {
+    const claude = new FakeAgent("claude", (_i, n) => say(`c${n}`, `rc${n}`));
+    const { manager, store, id } = await finished({ claude, codex: quick("codex") });
+    delete (await store.get(id))!.meta.resumeIds;
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    expect(claude.calls[2].resumeId).toBeUndefined();
+    expect(claude.calls[2].prompt).toContain("전체 기록");
+    expect(claude.calls[2].prompt).toContain("c0"); // 원래 토론의 내 발언
+    expect((await store.get(id))!.meta.status).toBe("done");
+  });
+
+  it("실행 중이면 BusyError, 없는 id면 NotFoundError", async () => {
+    const { manager, id } = await finished({ claude: new FakeAgent("claude", (_i, n) => (n < 2 ? say("c") : "hang")), codex: quick("codex") });
+    await expect(manager.continue("nope", fq)).rejects.toBeInstanceOf(NotFoundError);
+    expect(manager.runningId()).toBeNull();
+    const first = manager.continue(id, fq);
+    await expect(manager.continue(id, fq)).rejects.toBeInstanceOf(BusyError);
+    await first;
+    await expect(manager.start(input())).rejects.toBeInstanceOf(BusyError);
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("후속 중지: stopped, result.md는 이전 결론 그대로", async () => {
+    const { manager, store, root, id } = await finished({
+      claude: new FakeAgent("claude", (_i, n) => (n < 2 ? say(`c${n}`) : "hang")), codex: quick("codex"),
+    });
+    await manager.continue(id, fq);
+    await waitFor(async () => (await store.get(id))!.events.some((e) => e.type === "turn_start" && e.round === 2));
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.meta.status).toBe("stopped");
+    expect(readFileSync(join(root, "data", `${id}.result.md`), "utf8")).toBe("c1");
+  });
+
+  it("후속 진행 중 subscribe: 이전 session_end 포함 리플레이 후 라이브, 종료 시 onEnd", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => (gate.release(), manager.runningId() === null));
+    await manager.continue(id, fq);
+    await waitFor(() => manager.partialText(id) === "안녕하세요");
+    const got: StoredEvent[] = [];
+    let ended = false;
+    await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
+    const types = got.map((e) => e.type);
+    expect(types.indexOf("session_end")).toBeLessThan(types.indexOf("followup_start"));
+    expect(got.at(-1)).toMatchObject({ type: "text_delta", replace: true });
+    await waitFor(() => (gate.release(), ended));
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+    expect(got.filter((e) => e.type === "session_end")).toHaveLength(2);
+  });
+});
+
+describe("SessionManager 저장 실패", () => {
+  it("결론 파일 저장 실패: done 대신 error + session_end failed, 메타 failed, 구독자도 failed", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store, root } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    mkdirSync(join(root, "data", `${id}.result.md`)); // 결과 파일 자리를 디렉터리로 막는다
+    const got: StoredEvent[] = [];
+    await manager.subscribe(id, (e) => got.push(e));
+    await waitFor(() => (gate.release(), manager.runningId() === null));
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    const ends = rec.events.filter((e) => e.type === "session_end");
+    expect(ends).toHaveLength(1);
+    expect(ends[0]).toMatchObject({ status: "failed" });
+    expect(rec.events.at(-2)).toMatchObject({ type: "error" });
+    expect(got.filter((e) => e.type === "session_end").map((e) => e.type === "session_end" && e.status)).toEqual(["failed"]);
+  });
+
+  it("reopen 저장 실패: continue reject, 실행 슬롯 해제, 복구 후 재시도 성공", async () => {
+    const { manager, store, root } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    const dir = join(root, "data");
+    chmodSync(dir, 0o500);
+    try {
+      await expect(manager.continue(id, fq)).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(manager.runningId()).toBeNull();
+    expect((await store.get(id))!.meta.status).toBe("done");
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.meta.status).toBe("done");
+  });
+
+  it("저장소에 전혀 못 쓰면: 메모리 상태는 failed, 구독자는 failed 종료 수신, 복구 후 후속 가능", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store, root } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) !== "");
+    const got: StoredEvent[] = [];
+    let ended = false;
+    await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
+    const dir = join(root, "data");
+    chmodSync(dir, 0o500);
+    try {
+      await waitFor(() => (gate.release(), manager.runningId() === null));
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(ended).toBe(true);
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+    expect(got.some((e) => e.type === "error")).toBe(true);
+    expect((await store.get(id))!.meta.status).toBe("failed");
+    // 다시 열어도(재구독) 같은 실패 종료가 리플레이돼야 화면이 실행 중으로 남지 않는다
+    const replay: StoredEvent[] = [];
+    await manager.subscribe(id, (e) => replay.push(e));
+    expect(replay.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+    expect(replay.at(-1)!.seq).toBe(got.at(-1)!.seq);
+    await manager.continue(id, fq);
+    await waitFor(() => (gate.release(), manager.runningId() === null));
+    expect((await store.get(id))!.meta.status).toBe("done");
+  });
+});
+
+describe("SessionManager 경계", () => {
+  it("resume 실패 후 폴백 중에는 서버 누적 텍스트(재접속 복원용)도 비어 있다", async () => {
+    const claude = new FakeAgent("claude", (i, n) => {
+      if (n < 2) return say(`c${n}`, `rc${n}`);
+      return i.resumeId ? [{ type: "text_delta", text: "망가진" }, { type: "error", message: "resume 실패" }] : "hang";
+    });
+    const { manager, id } = await (async () => {
+      const m = makeManager({ claude, codex: quick("codex") });
+      const { id } = await m.manager.start(input());
+      await waitFor(() => m.manager.runningId() === null);
+      return { ...m, id };
+    })();
+    await manager.continue(id, fq);
+    await waitFor(() => claude.calls.length === 4); // 2번 resume 실패 → 3번 폴백(hang)
+    await new Promise((r) => setTimeout(r, 30));
+    expect(manager.partialText(id)).toBe("");
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("세션 준비 중 shutdown은 interrupted 종료가 저장될 때까지 기다린다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const create = store.create.bind(store);
+    store.create = async (m) => {
+      await gate;
+      return create(m);
+    };
+    const started = manager.start(input());
+    let shutDown = false;
+    const sd = manager.shutdown().then(() => (shutDown = true));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(shutDown).toBe(false);
+    release();
+    const { id } = await started;
+    await sd;
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("interrupted");
+    expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
+  });
+
+  it("후속 준비 중 붙은 구독자는 준비가 실패하면 onEnd로 끊긴다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    let fail!: (e: Error) => void;
+    store.reopen = () => new Promise((_, rej) => (fail = rej));
+    const cont = manager.continue(id, fq).catch((e) => e);
+    await waitFor(() => fail !== undefined);
+    let ended = false;
+    await manager.subscribe(id, () => {}, () => (ended = true));
+    fail(new Error("디스크 오류"));
+    expect(await cont).toBeInstanceOf(Error);
+    expect(ended).toBe(true);
+    expect(manager.runningId()).toBeNull();
+  });
+
+  it("shutdown이 시작되면 새 start·continue를 거부한다", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) !== "");
+    const sd = manager.shutdown();
+    await expect(manager.start(input())).rejects.toBeInstanceOf(ShuttingDownError);
+    await sd;
+    expect(manager.runningId()).toBeNull();
+    await expect(manager.start(input())).rejects.toBeInstanceOf(ShuttingDownError);
+    await expect(manager.continue(id, fq)).rejects.toBeInstanceOf(ShuttingDownError);
+    expect(manager.runningId()).toBeNull();
+  });
+
+  it("준비 단계가 실패해도 shutdown은 끝난다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    let fail!: (e: Error) => void;
+    store.create = () => new Promise((_, rej) => (fail = rej));
+    const started = manager.start(input()).catch((e) => e);
+    await new Promise((r) => setTimeout(r, 10));
+    const sd = manager.shutdown();
+    fail(new Error("디스크 오류"));
+    expect(await started).toBeInstanceOf(Error);
+    await sd;
+    expect(manager.runningId()).toBeNull();
+  });
+});
+
+describe("필수 이벤트 저장 실패", () => {
+  it("turn_end 저장이 실패하면 세션을 done이 아니라 failed로 끝내고 오류를 남긴다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const append = store.append.bind(store);
+    let failed = false;
+    store.append = async (id, e) => {
+      if (e.type === "turn_end" && !failed) {
+        failed = true;
+        throw new Error("일시적 쓰기 실패");
+      }
+      return append(id, e);
+    };
+    const got: StoredEvent[] = [];
+    const { id } = await manager.start(input());
+    await manager.subscribe(id, (e) => got.push(e));
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    expect(rec.events.some((e) => e.type === "error" && e.message.includes("저장 실패"))).toBe(true);
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+  });
+});
+
+describe("저장 실패 뒤 대기 이벤트", () => {
+  it("followup_start 저장이 실패하면 뒤에 쌓인 발언 이벤트를 기록하지 않는다 (질문 없는 답변 방지)", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    const before = (await store.get(id))!.events.length;
+    const append = store.append.bind(store);
+    store.append = async (sid, e) => {
+      if (e.type === "followup_start") {
+        await new Promise((r) => setTimeout(r, 50));
+        throw new Error("일시적 쓰기 실패");
+      }
+      return append(sid, e);
+    };
+    await manager.continue(id, fq);
+    await waitFor(() => manager.runningId() === null);
+    const seg = (await store.get(id))!.events.slice(before);
+    expect(seg.some((e) => e.type === "turn_start" || e.type === "turn_end")).toBe(false);
+    expect(seg.at(-1)).toMatchObject({ type: "session_end", status: "failed" });
+  });
+});
+
+describe("SessionManager.conclude", () => {
+  it("이전 run의 결론 요청이 다음 run으로 새지 않는다", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store } = makeManager({ claude: gate, codex: quick("codex") });
+    /** 게이트가 대기 등록하기 전에 release하면 신호가 사라지므로 조건이 될 때까지 반복한다 */
+    const pump = (cond: () => boolean) => waitFor(() => { gate.release(); return cond(); });
+    const first = await manager.start(input(2));
+    expect(manager.conclude(first.id)).toBe(true);
+    await pump(() => manager.runningId() === null);
+    expect(gate.calls).toBe(2); // 첫 발언 + 결론
+    const second = await manager.start(input(2));
+    await pump(() => manager.runningId() === null);
+    const rec = await store.get(second.id);
+    expect(rec!.events.filter((e) => e.type === "turn_start")).toHaveLength(4);
+    expect(rec!.events.some((e) => e.type === "rounds_end")).toBe(false);
+  });
+
+  it("실행 중이 아닌 id면 false", () => {
+    const { manager } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    expect(manager.conclude("nope")).toBe(false);
+  });
+});
+
+describe("SessionManager.retry", () => {
+  /** codex 두 번째 호출(R2)에서 끊기는 2라운드 세션 */
+  async function failedAtR2() {
+    let codexDown = true;
+    const claude = new FakeAgent("claude", (_i, n) => [{ type: "final", text: `c${n}` }]);
+    const codex = new FakeAgent("codex", (_i, n) => (n === 1 && codexDown ? [{ type: "error", message: "연결 끊김" }] : [{ type: "final", text: `x${n}` }]));
+    const m = makeManager({ claude, codex });
+    const { id } = await m.manager.start(input(2));
+    await waitFor(() => m.manager.runningId() === null);
+    expect((await m.store.get(id))!.meta.status).toBe("failed");
+    codexDown = false;
+    return { ...m, id, claude, codex };
+  }
+
+  it("끊긴 발언부터: 끝난 발언은 다시 부르지 않고 done, retry_start 기록", async () => {
+    const { manager, store, id, claude, codex } = await failedAtR2();
+    const callsBefore = claude.calls.length;
+    await manager.retry(id, "resume");
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect(rec.events.find((e) => e.type === "retry_start")).toMatchObject({ round: 2, mode: "resume" });
+    // 재시도 뒤 호출: codex R2 1회 + claude 결론 1회
+    expect(codex.calls.length).toBe(3);
+    expect(claude.calls.length - callsBefore).toBe(1);
+  });
+
+  it("여기까지로 결론: 발언 없이 결론만", async () => {
+    const { manager, store, id, codex } = await failedAtR2();
+    await manager.retry(id, "conclude");
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect(codex.calls.length).toBe(2);
+    expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+  });
+
+  it("재시도 뒤 후속 질문도 이어진다 (기록 복원)", async () => {
+    const { manager, store, id } = await failedAtR2();
+    await manager.retry(id, "resume");
+    await waitFor(() => manager.runningId() === null);
+    await manager.continue(id, { question: "더", rounds: 1 });
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.events.findLast((e) => e.type === "followup_start")).toMatchObject({ startRound: 3 });
+    expect(rec.meta.status).toBe("done");
+  });
+
+  it("완료 세션은 재시도 불가", async () => {
+    const m = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    await expect(m.manager.retry(id, "resume")).rejects.toBeInstanceOf(RetryNotAllowedError);
+    expect(m.manager.runningId()).toBeNull();
+  });
+
+  it("없는 세션 NotFoundError", async () => {
+    const m = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    await expect(m.manager.retry("nope", "resume")).rejects.toBeInstanceOf(NotFoundError);
+  });
+});

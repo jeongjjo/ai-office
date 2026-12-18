@@ -1,0 +1,157 @@
+import { useRef, useCallback, useEffect, useState } from "react";
+import type { SessionMeta } from "../server/types.ts";
+import { concludeSession, createSession, fetchAgents, followupSession, listSessions, refreshAgents, retrySession, stopSession, type AgentInfo } from "./api.ts";
+import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
+import { AgentManager } from "./components/AgentManager.tsx";
+import { visibleAgents } from "./agentStatus.ts";
+import { useSessionStream } from "./useSessionStream.ts";
+import { NewSessionForm } from "./components/NewSessionForm.tsx";
+import { StatusBar } from "./components/StatusBar.tsx";
+import { ChatLog } from "./components/ChatLog.tsx";
+import { ResultCard } from "./components/ResultCard.tsx";
+import { SessionList } from "./components/SessionList.tsx";
+import { FollowupForm } from "./components/FollowupForm.tsx";
+import { roundsChoiceValue } from "./components/RoundsSelect.tsx";
+import { ModeTabs, type Mode } from "./components/ModeTabs.tsx";
+import { DuelForm } from "./components/DuelForm.tsx";
+
+export function App() {
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [selected, setSelected] = useState<string | null>(() => new URLSearchParams(location.search).get("s"));
+  const [showForm, setShowForm] = useState(!selected);
+  const [generation, setGeneration] = useState(0);
+  const [mode, setMode] = useState<Mode>("debate");
+  const view = useSessionStream(showForm ? null : selected, generation);
+
+  const refresh = useCallback(() => listSessions().then(setSessions).catch(() => {}), []);
+  // 에이전트 상태 재확인은 ↻ 버튼으로만 (그 밖엔 서버 시작 1회 + 프롬프트 전송 직전에 서버가 확인)
+  const [checking, setChecking] = useState(false);
+  const recheckAgents = useCallback(() => {
+    setChecking(true);
+    refreshAgents().then(setAgents).catch(() => {}).finally(() => setChecking(false));
+  }, []);
+  const manager = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    fetchAgents().then(setAgents).catch(() => {});
+    refresh();
+  }, [refresh]);
+  // 세션 상태가 바뀌면 목록 배지 갱신
+  useEffect(() => {
+    refresh();
+  }, [view.status, refresh]);
+
+  const running = sessions.some((s) => s.status === "running");
+  // 새 세션 폼이나 다른 세션을 보고 있으면 진행 중 세션의 SSE를 구독하지 않는다
+  // → 진행 중인 세션이 있는 동안은 목록을 주기적으로 다시 받아 종료를 감지한다
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(refresh, 3000);
+    return () => clearInterval(t);
+  }, [running, refresh]);
+
+  const drawer = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const mobile = matchMedia("(max-width: 760px)");
+    const close = () => drawer.current?.close();
+    mobile.addEventListener("change", close);
+    return () => mobile.removeEventListener("change", close);
+  }, []);
+
+  const select = (id: string) => {
+    drawer.current?.close();
+    setSelected(id);
+    setShowForm(false);
+    history.replaceState(null, "", `?s=${id}`);
+  };
+  const navigation = (
+    <>
+      <h1>AI 회의실</h1>
+      <AgentStatusBar agents={agents} refreshing={checking} onRefresh={recheckAgents}
+        onManage={() => { drawer.current?.close(); manager.current?.showModal(); }} />
+      <button className="primary" onClick={() => {
+        drawer.current?.close();
+        setShowForm(true);
+      }}>+ 새 세션</button>
+      <SessionList sessions={sessions} selected={showForm ? null : selected} onSelect={select} />
+    </>
+  );
+  return (
+    <div className="app">
+      <aside>{navigation}</aside>
+      <dialog ref={drawer} aria-label="세션 목록" onClose={() => trigger.current?.focus()}
+        onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+        <aside>
+          <button className="drawer-close" onClick={() => drawer.current?.close()}>닫기</button>
+          {navigation}
+        </aside>
+      </dialog>
+      <AgentManager dialogRef={manager} agents={agents} onChanged={(list) => (list ? setAgents(list) : fetchAgents().then(setAgents).catch(() => {}))} />
+      <main>
+        <button className="drawer-open" ref={trigger} aria-haspopup="dialog"
+          onClick={() => drawer.current?.showModal()}>☰ 세션 목록</button>
+        {showForm ? (
+          agents.length ? (
+            <div className="mode-wrap">
+            <ModeTabs mode={mode} onChange={setMode} />
+            <div id="mode-panel" role="tabpanel" aria-labelledby={`mode-tab-${mode}`}>
+            {mode === "duel" ? <DuelForm agents={visibleAgents(agents)} /> : (
+            <NewSessionForm
+              agents={visibleAgents(agents)}
+              disabled={running}
+              onSubmit={async (input) => {
+                const { id } = await createSession(input);
+                await refresh();
+                select(id);
+              }}
+            />
+            )}
+            </div>
+            </div>
+          ) : (
+            <p className="empty">에이전트 목록을 불러오는 중…</p>
+          )
+        ) : view.loadError ? (
+          <div className="banner banner-failed load-error">
+            <p>{view.loadError}</p>
+            <p>목록에서 다른 세션을 선택하거나 새 세션을 시작하세요.</p>
+            <button className="primary" onClick={() => setShowForm(true)}>+ 새 세션</button>
+          </div>
+        ) : (
+          <>
+            <StatusBar key={`status-${selected}`} view={view} agents={agents}
+              onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined}
+              onConclude={selected ? () => concludeSession(selected) : undefined} />
+            <ChatLog key={selected} view={view} agents={agents} />
+            <ResultCard key={`result-${selected}`} view={view} retryDisabled={running}
+              onRetry={selected ? async (mode) => {
+                try {
+                  await retrySession(selected, mode);
+                } finally {
+                  // 재확인 결과(끊긴 에이전트)를 상태 줄에도 반영
+                  fetchAgents().then(setAgents).catch(() => {});
+                }
+                await refresh();
+                setGeneration((g) => g + 1);
+              } : undefined} />
+            {selected && view.status !== "running" && view.status !== "idle" && (
+              <FollowupForm
+                key={`followup-${selected}`}
+                initialRounds={view.segment
+                  ? roundsChoiceValue(!!view.segment.untilConsensus, view.segment.rounds)
+                  : roundsChoiceValue(view.untilConsensus, view.rounds)}
+                disabled={running}
+                onSubmit={async (question, rounds) => {
+                  await followupSession(selected, { question, ...rounds });
+                  await refresh();
+                  setGeneration((g) => g + 1);
+                }}
+              />
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,208 @@
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "../types.ts";
+
+const SAFE_ID = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * 세션별 JSON 파일 저장소. 세션 단위로 쓰기를 직렬화하고 임시 파일 → rename으로 원자적으로 쓴다.
+ * text_delta는 저장하지 않고(턴 단위 turn_end.text로 저장) seq만 부여해 돌려준다.
+ */
+export class SessionStore {
+  private cache = new Map<string, SessionRecord>();
+  private seqs = new Map<string, number>();
+  private queues = new Map<string, Promise<void>>();
+
+  constructor(private dir: string) {}
+
+  private path(id: string) {
+    return join(this.dir, `${id}.json`);
+  }
+
+  private enqueue<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.queues.get(id) ?? Promise.resolve();
+    const next = prev.then(fn);
+    this.queues.set(id, next.then(() => undefined, () => undefined));
+    return next;
+  }
+
+  private async write(rec: SessionRecord) {
+    await mkdir(this.dir, { recursive: true });
+    const p = this.path(rec.meta.id);
+    const tmp = `${p}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(rec));
+    await rename(tmp, p);
+  }
+
+  private async load(id: string): Promise<SessionRecord | null> {
+    if (!SAFE_ID.test(id)) return null;
+    const cached = this.cache.get(id);
+    if (cached) return cached;
+    try {
+      const rec = JSON.parse(await readFile(this.path(id), "utf8")) as SessionRecord;
+      // 대소문자 무시 파일 시스템(macOS 기본)에선 대소문자만 다른 id도 같은 파일을 연다 → 별도 캐시가 생겨 서로 덮어쓰므로 거부
+      if (rec.meta.id !== id) return null;
+      this.cache.set(id, rec);
+      this.seqs.set(id, rec.events.at(-1)?.seq ?? 0);
+      return rec;
+    } catch {
+      return null;
+    }
+  }
+
+  async create(meta: SessionMeta): Promise<void> {
+    if (!SAFE_ID.test(meta.id)) throw new Error(`잘못된 세션 id: ${meta.id}`);
+    const rec: SessionRecord = { meta, events: [] };
+    this.cache.set(meta.id, rec);
+    this.seqs.set(meta.id, 0);
+    await this.enqueue(meta.id, () => this.write(rec));
+  }
+
+  async append(id: string, e: SessionEvent): Promise<StoredEvent> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
+    const seq = (this.seqs.get(id) ?? 0) + 1;
+    this.seqs.set(id, seq);
+    const stored: StoredEvent = { ...e, seq, ts: new Date().toISOString() };
+    if (e.type === "text_delta") return stored;
+    // 복제본을 먼저 저장하고 성공한 뒤에만 캐시에 넣는다: 실패한 이벤트가 캐시에 남으면 실시간 화면엔 없는데
+    // 다음 저장 때 디스크에 섞여 들어가 재접속 화면에만 나타난다
+    await this.enqueue(id, async () => {
+      await this.write({ meta: rec.meta, events: [...rec.events, stored] });
+      rec.events.push(stored);
+    });
+    return stored;
+  }
+
+  /**
+   * 세션을 끝낸다: session_end 이벤트·메타·결과 파일을 함께 기록한다.
+   * 저장에 성공한 뒤에만 캐시에 반영하므로, 실패하면 reject되고 상태는 그대로다(결과 없이 다시 finish 가능).
+   * 결과 파일은 임시 파일 → rename으로 교체해 쓰다 실패해도 기존 결론이 보존된다.
+   */
+  async finish(id: string, status: SessionStatus, result?: string): Promise<StoredEvent> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
+    return this.enqueue(id, async () => {
+      const seq = (this.seqs.get(id) ?? 0) + 1;
+      const end: StoredEvent = { type: "session_end", status, ...(result !== undefined ? { result } : {}), seq, ts: new Date().toISOString() };
+      const meta: SessionMeta = { ...rec.meta, status, endedAt: end.ts };
+      const target = join(this.dir, `${id}.result.md`);
+      // 세션 JSON 저장까지 성공해야 확정이다. 실패하면 직전 결론 파일로 되돌린다(null = 원래 없었음)
+      let previous: string | null | undefined;
+      if (result !== undefined) {
+        previous = await readFile(target, "utf8").catch((e) => (e?.code === "ENOENT" ? null : Promise.reject(e)));
+        await this.replaceFile(target, result);
+      }
+      try {
+        await this.write({ meta, events: [...rec.events, end] });
+      } catch (e) {
+        if (previous !== undefined) {
+          await (previous === null ? rm(target, { force: true }) : this.replaceFile(target, previous)).catch((err) =>
+            console.error("[store] 결론 파일 복원 실패", err),
+          );
+        }
+        throw e;
+      }
+      this.seqs.set(id, seq);
+      rec.meta = meta;
+      rec.events.push(end);
+      return end;
+    });
+  }
+
+  /**
+   * 저장이 계속 실패할 때 메모리(캐시)에서만 세션을 끝낸다: 종료 이벤트를 seq와 함께 캐시 기록에 넣어
+   * 재구독 리플레이에도 나오게 한다. 디스크는 재시작 시 markInterrupted가 정리한다.
+   */
+  endInMemory(id: string, status: SessionStatus): StoredEvent | null {
+    const rec = this.cache.get(id);
+    if (!rec) return null;
+    const seq = (this.seqs.get(id) ?? 0) + 1;
+    this.seqs.set(id, seq);
+    const end: StoredEvent = { type: "session_end", status, seq, ts: new Date().toISOString() };
+    rec.events.push(end);
+    rec.meta = { ...rec.meta, status, endedAt: end.ts };
+    return end;
+  }
+
+  /** 임시 파일 → rename으로 원자적으로 교체한다 */
+  private async replaceFile(target: string, content: string): Promise<void> {
+    const tmp = `${target}.${process.pid}.tmp`;
+    try {
+      await writeFile(tmp, content);
+      await rename(tmp, target);
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw e;
+    }
+  }
+
+  /** 메타 변경을 복제본으로 저장하고, 성공한 뒤에만 캐시에 반영한다 */
+  private async updateMeta(id: string, change: (m: SessionMeta) => SessionMeta): Promise<void> {
+    const rec = await this.load(id);
+    if (!rec) throw new Error(`세션 없음: ${id}`);
+    await this.enqueue(id, async () => {
+      const meta = change({ ...rec.meta });
+      await this.write({ meta, events: rec.events });
+      rec.meta = meta;
+    });
+  }
+
+  /** 후속 질문으로 세션을 다시 실행 상태로 되돌린다 */
+  async reopen(id: string): Promise<void> {
+    await this.updateMeta(id, ({ endedAt: _endedAt, ...m }) => ({ ...m, status: "running" }));
+  }
+
+  async setResumeId(id: string, slotId: string, resumeId: string): Promise<void> {
+    await this.updateMeta(id, (m) => ({ ...m, resumeIds: { ...m.resumeIds, [slotId]: resumeId } }));
+  }
+
+  async get(id: string): Promise<SessionRecord | null> {
+    return this.load(id);
+  }
+
+  async list(): Promise<SessionMeta[]> {
+    let files: string[];
+    try {
+      files = await readdir(this.dir);
+    } catch {
+      return [];
+    }
+    const recs = await Promise.all(
+      files.filter((f) => f.endsWith(".json")).map((f) => this.load(f.slice(0, -".json".length))),
+    );
+    return recs
+      .filter((r): r is SessionRecord => r !== null)
+      .map((r) => r.meta)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  /**
+   * 결론 파일을 세션 JSON의 마지막 확정 결론(session_end.result)에 맞춘다. finish는 결론 파일을 바꾼 뒤 JSON을
+   * 쓰므로, 그 사이에 프로세스가 죽으면 확정되지 않은 결론 파일이 남는다. 시작 시 호출. 고친 파일 수를 돌려준다.
+   */
+  async reconcileResults(): Promise<number> {
+    let fixed = 0;
+    for (const m of await this.list()) {
+      const rec = await this.load(m.id);
+      if (!rec) continue;
+      const confirmed = rec.events.findLast((e) => e.type === "session_end" && e.result !== undefined);
+      const want = confirmed?.type === "session_end" ? confirmed.result : undefined;
+      const target = join(this.dir, `${m.id}.result.md`);
+      const have = await readFile(target, "utf8").catch(() => undefined);
+      if (have === want) continue;
+      if (want === undefined) await rm(target, { force: true });
+      else await this.replaceFile(target, want);
+      fixed++;
+    }
+    return fixed;
+  }
+
+  async markInterrupted(): Promise<number> {
+    const metas = await this.list();
+    const running = metas.filter((m) => m.status === "running");
+    // finish가 session_end 이벤트도 남기므로 상세 화면·SSE도 종료를 안다
+    for (const m of running) await this.finish(m.id, "interrupted");
+    return running.length;
+  }
+}

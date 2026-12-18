@@ -1,0 +1,318 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { nanoid } from "nanoid";
+import type { AgentAdapter, AgentConfig, CreateSessionInput, FollowupInput, SessionEvent, SessionStatus, StoredEvent } from "./types.ts";
+import type { SessionStore } from "./store/sessionStore.ts";
+import { assignSlots } from "./orchestrator/participants.ts";
+import { runSession, type RunSessionOptions } from "./orchestrator/runSession.ts";
+import { restoreHistory } from "./orchestrator/history.ts";
+import { planRetry, type RetryMode } from "./orchestrator/retry.ts";
+
+export class BusyError extends Error {
+  constructor() {
+    super("이미 진행 중인 세션이 있습니다");
+  }
+}
+
+export class NotFoundError extends Error {
+  constructor() {
+    super("세션 없음");
+  }
+}
+
+/** 재시도할 수 없는 세션 (실패·중단이 아니거나 재개 위치를 못 찾음) */
+export class RetryNotAllowedError extends Error {}
+
+export class ShuttingDownError extends Error {
+  constructor() {
+    super("서버가 종료 중입니다");
+  }
+}
+
+type Listener = { onEvent: (e: StoredEvent) => void; onEnd?: () => void };
+
+interface Running {
+  id: string;
+  controller: AbortController;
+  listeners: Set<Listener>;
+  pipe: Promise<void>; // 이벤트 저장·전파 순서를 보장하는 체인
+  lastSeq: number;
+  partial: { slotId: string; text: string } | null; // 진행 중 턴의 누적 텍스트 (재접속 복원용)
+  done: Promise<void>; // 점유 시점부터 최종 저장(또는 준비 실패)까지 — shutdown이 이것을 기다린다
+  settle: () => void;
+  interrupted: boolean;
+  concludeRequested: boolean; // 사용자 "지금 결론 내기" — runSession이 턴 사이에 확인
+  storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
+}
+
+export class SessionManager {
+  private running: Running | null = null;
+  private closing = false; // shutdown 시작 후 새 실행 거부 (shutdown은 처음 잡은 실행만 기다리므로)
+
+  constructor(
+    private deps: {
+      store: SessionStore;
+      /** 에이전트 목록·어댑터 (등록·수정으로 바뀔 수 있어 실행할 때마다 조회한다) */
+      agents: { configs(): AgentConfig[]; adapters(): Record<string, AgentAdapter> };
+      workspaceRoot: string;
+      turnTimeoutMs?: number;
+    },
+  ) {}
+
+  runningId(): string | null {
+    return this.running?.id ?? null;
+  }
+
+  partialText(id: string): string {
+    return this.running?.id === id ? this.running.partial?.text ?? "" : "";
+  }
+
+  private occupy(id: string): Running {
+    // await 전에 자리를 잡아 동시 요청의 이중 시작을 막는다
+    // done은 준비 단계(디렉터리·저장소 작업) 중 shutdown이 와도 기다릴 수 있도록 점유 시점에 만든다
+    let settle!: () => void;
+    const done = new Promise<void>((r) => (settle = r));
+    const run: Running = {
+      id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
+      lastSeq: 0, partial: null, done, settle, interrupted: false, storageFailed: false, concludeRequested: false,
+    };
+    this.running = run;
+    return run;
+  }
+
+  async start(input: CreateSessionInput): Promise<{ id: string }> {
+    if (this.closing) throw new ShuttingDownError();
+    if (this.running) throw new BusyError();
+    const participants = assignSlots(input.participants, this.deps.agents.configs());
+    const id = nanoid(10);
+    const workspaceDir = join(this.deps.workspaceRoot, id);
+    const run = this.occupy(id);
+    try {
+      await mkdir(workspaceDir, { recursive: true });
+      await this.deps.store.create({
+        id, topic: input.topic, participants, rounds: input.rounds, status: "running", createdAt: new Date().toISOString(),
+        ...(input.untilConsensus ? { untilConsensus: true } : {}),
+        ...(input.referenceDir ? { referenceDir: input.referenceDir } : {}),
+      });
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+    this.launch(run, {
+      topic: input.topic, participants, rounds: input.rounds, untilConsensus: input.untilConsensus, workspaceDir, referenceDir: input.referenceDir,
+    });
+    return { id };
+  }
+
+  /** 끝난 세션에 후속 질문: 저장된 기록·resumeId로 같은 세션을 이어간다 */
+  async continue(id: string, input: FollowupInput): Promise<{ id: string }> {
+    if (this.closing) throw new ShuttingDownError();
+    if (this.running) throw new BusyError();
+    const run = this.occupy(id);
+    try {
+      const rec = await this.deps.store.get(id);
+      if (!rec) throw new NotFoundError();
+      if (rec.meta.status === "running") throw new BusyError();
+      const { meta } = rec;
+      const history = restoreHistory(rec.events, meta.participants);
+      const workspaceDir = join(this.deps.workspaceRoot, id);
+      await mkdir(workspaceDir, { recursive: true });
+      await this.deps.store.reopen(id);
+      this.launch(run, {
+        topic: meta.topic, participants: meta.participants, rounds: input.rounds, untilConsensus: input.untilConsensus,
+        workspaceDir, referenceDir: meta.referenceDir,
+        resume: { question: input.question, history, resumeIds: { ...meta.resumeIds } },
+      });
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+    return { id };
+  }
+
+  /**
+   * 실패·중단 세션 재시도: 끊긴 발언부터(resume) 또는 여기까지로 결론(conclude).
+   * 재개 위치는 저장된 이벤트로 계산한다(planRetry) → 서버 재시작 뒤에도 기록만으로 이어간다.
+   */
+  async retry(id: string, mode: RetryMode): Promise<{ id: string }> {
+    if (this.closing) throw new ShuttingDownError();
+    if (this.running) throw new BusyError();
+    const run = this.occupy(id);
+    try {
+      const rec = await this.deps.store.get(id);
+      if (!rec) throw new NotFoundError();
+      const { meta } = rec;
+      if (meta.status === "running") throw new BusyError();
+      if (meta.status !== "failed" && meta.status !== "interrupted") throw new RetryNotAllowedError("실패하거나 중단된 세션만 재시도할 수 있습니다");
+      const plan = planRetry(rec.events, meta.participants);
+      if (typeof plan === "string") throw new RetryNotAllowedError(plan);
+      const history = restoreHistory(rec.events, meta.participants);
+      const workspaceDir = join(this.deps.workspaceRoot, id);
+      await mkdir(workspaceDir, { recursive: true });
+      await this.deps.store.reopen(id);
+      this.launch(run, {
+        topic: meta.topic, participants: meta.participants, rounds: plan.rounds, untilConsensus: plan.untilConsensus,
+        workspaceDir, referenceDir: meta.referenceDir,
+        retry: { plan, mode, history, resumeIds: { ...meta.resumeIds } },
+      });
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+    return { id };
+  }
+
+  private launch(
+    run: Running,
+    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "workspaceDir" | "referenceDir" | "resume" | "retry">,
+  ) {
+    const { id } = run;
+    const emit = (e: SessionEvent) => {
+      // 종료 이벤트는 결과 저장이 확정된 뒤 finish가 기록·전파한다 (저장 실패인데 화면엔 완료로 보이는 것 방지)
+      if (e.type === "session_end") return;
+      // 앞선 필수 이벤트 저장이 실패했으면 대기 중인 이벤트는 버린다: 질문 없는 답변 같은 반쪽 기록이
+      // 남으면 다음 후속 질문에서 restoreHistory가 정상 기록으로 복원한다
+      run.pipe = run.pipe.then(() => (run.storageFailed ? undefined : this.record(run, e))).catch((err) => {
+        console.error("[session] 이벤트 저장 실패 — 세션을 중단하고 실패로 종료", err);
+        // 빠진 이벤트가 있으면 화면·기록이 어긋나고 후속 질문의 맥락 복원도 틀어진다 → 더 진행하지 않는다
+        run.storageFailed = true;
+        run.controller.abort();
+      });
+    };
+    const end = async (status: SessionStatus, result?: string) => {
+      // 저장 실패 여부는 체인 안에서 판정한다: 앞선 이벤트 저장이 아직 끝나지 않았을 수 있다
+      run.pipe = run.pipe.then(async () => {
+        if (!run.storageFailed) return this.end(run, status, result);
+        await this.note(run, "이벤트 저장 실패: 세션을 실패로 종료합니다");
+        await this.end(run, "failed");
+      });
+      await run.pipe;
+    };
+    const onResume = (slotId: string, resumeId: string) => {
+      run.pipe = run.pipe.then(() => (run.storageFailed ? undefined : this.deps.store.setResumeId(id, slotId, resumeId))).catch((err) => console.error("[session] resumeId 저장 실패", err));
+    };
+
+    void runSession({
+      ...opts, adapters: this.deps.agents.adapters(), // 시작 시점 스냅숏: 실행 중 수정돼도 이 세션은 같은 어댑터
+      signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
+      shouldConclude: () => run.concludeRequested,
+    })
+      .then(async (r) => {
+        // 서버 종료로 끊긴 세션은 사용자 중지(stopped)와 구분해 interrupted로 남긴다
+        await end(run.interrupted && r.status === "stopped" ? "interrupted" : r.status, r.result);
+      })
+      .catch(async (err) => {
+        console.error("[session] 실행 실패", err);
+        await end("failed");
+      })
+      .finally(() => this.release(run));
+  }
+
+  /**
+   * 실행 자리를 비우고 구독자에게 종료를 알린다. 정상 종료와 준비 실패가 같은 길을 탄다:
+   * 준비 중(mkdir·reopen 대기)에도 subscribe가 리스너를 붙일 수 있어서, 끊지 않으면 그 SSE는 ping만 받으며 남는다.
+   */
+  private release(run: Running) {
+    if (this.running === run) this.running = null;
+    for (const l of run.listeners) l.onEnd?.();
+    run.listeners.clear();
+    run.settle();
+  }
+
+  /**
+   * 종료 이벤트·결과를 저장하고 전파한다. 결과 저장에 실패하면 오류를 남기고 failed로 끝낸다.
+   * 오류 기록과 실패 종료 저장은 각각 따로 시도하고, 둘 다 못 쓰면(디스크 가득 참 등) 메모리 상태라도
+   * failed로 바꾸고 구독자에게 종료를 알린다 — running으로 남으면 후속 질문·새 세션이 막히고 SSE가 재접속을 반복한다.
+   * 디스크엔 running으로 남을 수 있지만 재시작 시 markInterrupted가 정리한다.
+   */
+  private async end(run: Running, status: SessionStatus, result?: string) {
+    try {
+      this.broadcast(run, await this.deps.store.finish(run.id, status, result));
+      return;
+    } catch (err) {
+      console.error("[session] 종료 저장 실패", err);
+    }
+    await this.note(run, "결과 저장 실패: 세션을 실패로 종료합니다");
+    try {
+      this.broadcast(run, await this.deps.store.finish(run.id, "failed"));
+    } catch (err) {
+      console.error("[session] 실패 종료도 저장하지 못함 — 메모리에서만 failed 처리", err);
+      const end = this.deps.store.endInMemory(run.id, "failed");
+      this.broadcast(run, end ?? { type: "session_end", status: "failed", seq: run.lastSeq + 1, ts: new Date().toISOString() });
+    }
+  }
+
+  /** 오류를 기록·전파한다. 저장도 실패하면 현재 구독자에게라도 알린다 */
+  private async note(run: Running, message: string) {
+    const error: SessionEvent = { type: "error", message };
+    try {
+      await this.record(run, error);
+    } catch (err) {
+      console.error("[session] 오류 이벤트 저장 실패", err);
+      this.broadcast(run, { ...error, seq: run.lastSeq + 1, ts: new Date().toISOString() });
+    }
+  }
+
+  private async record(run: Running, e: SessionEvent) {
+    this.broadcast(run, await this.deps.store.append(run.id, e));
+  }
+
+  private broadcast(run: Running, stored: StoredEvent) {
+    const e = stored;
+    run.lastSeq = stored.seq;
+    if (e.type === "turn_start" || e.type === "summary_start") run.partial = { slotId: e.slotId, text: "" };
+    else if (e.type === "text_delta" && run.partial?.slotId === e.slotId) run.partial.text = e.replace ? e.text : run.partial.text + e.text;
+    else if (e.type === "turn_end" || e.type === "session_end") run.partial = null;
+    for (const l of run.listeners) l.onEvent(stored);
+  }
+
+  stop(id: string): boolean {
+    if (this.running?.id !== id) return false;
+    this.running.controller.abort();
+    return true;
+  }
+
+  /** 진행 중인 그 세션이면 결론 요청 플래그를 세운다 (현재 발언은 끝까지, 다음 턴 대신 결론) */
+  conclude(id: string): boolean {
+    if (this.running?.id !== id) return false;
+    this.running.concludeRequested = true;
+    return true;
+  }
+
+  async shutdown(): Promise<void> {
+    this.closing = true;
+    const run = this.running;
+    if (!run) return;
+    run.interrupted = true;
+    run.controller.abort();
+    await run.done;
+  }
+
+  /** 저장된 이벤트를 리플레이하고, 진행 중이면 누적 텍스트를 합성 델타 1개로 보낸 뒤 라이브로 이어준다. */
+  async subscribe(id: string, onEvent: (e: StoredEvent) => void, onEnd?: () => void): Promise<(() => void) | null> {
+    const run = this.running?.id === id ? this.running : null;
+    if (!run) {
+      const rec = await this.deps.store.get(id);
+      if (!rec) return null;
+      rec.events.forEach(onEvent);
+      onEnd?.();
+      return () => {};
+    }
+    const listener: Listener = { onEvent, onEnd };
+    // 체인 안에서 등록해야 리플레이와 라이브 사이에 빠지거나 겹치는 이벤트가 없다
+    const registered = run.pipe.then(async () => {
+      const rec = await this.deps.store.get(id);
+      rec?.events.forEach(onEvent);
+      if (run.partial?.text) {
+        // 저장되지 않는 델타를 복원: 다음 라이브 이벤트(lastSeq+1)보다 앞서도록 소수 seq를 쓴다
+        // replace: 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적이 아니라 교체해야 한다
+        onEvent({ type: "text_delta", slotId: run.partial.slotId, text: run.partial.text, replace: true, seq: run.lastSeq + 0.5, ts: new Date().toISOString() });
+      }
+      if (this.running === run) run.listeners.add(listener);
+      else onEnd?.();
+    });
+    run.pipe = registered;
+    await registered;
+    return () => run.listeners.delete(listener);
+  }
+}
