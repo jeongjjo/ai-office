@@ -123,3 +123,23 @@ dialog aside { height: 100%; overscroll-behavior: contain; }
 .rounds-warn { display: block; margin-top: 4px; color: #c92a2a; font-size: 12px; }
 .followup-rounds .rounds-warn { flex-basis: 100%; }
 .followup-actions > button { margin-left: auto; }
+
+/* 토론/대결 탭 */
+.mode-wrap { max-width: 720px; margin: 32px auto 0; width: 100%; }
+.mode-wrap .new-session { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.mode-tabs { display: flex; gap: 4px; }
+.mode-tabs [role="tab"] { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 0; border-radius: 12px 12px 0 0; background: #dde1ea; color: #555; font-weight: 600; text-align: left; cursor: pointer; }
+.mode-tabs [role="tab"] small { font-weight: 400; font-size: 12px; color: inherit; opacity: 0.8; }
+.mode-tabs [role="tab"].active { background: #fff; color: #1f2a44; }
+.mode-tabs [role="tab"]:focus-visible { outline: 2px solid #3b5bdb; outline-offset: -2px; }
+.duel-steps { margin: 0; padding: 12px 12px 12px 32px; background: #f4f6fb; border-radius: 8px; font-size: 13px; color: #444; display: grid; gap: 4px; }
+.duel-steps b { margin-right: 6px; color: #1f2a44; }
+.duel-agents { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.duel-agents label { display: flex; align-items: center; gap: 8px; }
+.duel-agents .vs { font-weight: 800; color: #c92a2a; }
+.duel-output { border: 0; padding: 0; margin: 0; }
+.duel-output legend { font-weight: 600; font-size: 13px; margin-bottom: 6px; padding: 0; }
+.duel-output label { display: flex; align-items: baseline; gap: 6px; }
+.duel-output label.disabled { color: #999; }
+.duel-output small { color: #888; font-size: 12px; }
+@media (max-width: 760px) { .mode-wrap { margin: 0; } }

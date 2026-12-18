@@ -9,6 +9,8 @@ import { ResultCard } from "./components/ResultCard.tsx";
 import { SessionList } from "./components/SessionList.tsx";
 import { FollowupForm } from "./components/FollowupForm.tsx";
 import { roundsChoiceValue } from "./components/RoundsSelect.tsx";
+import { ModeTabs, type Mode } from "./components/ModeTabs.tsx";
+import { DuelForm } from "./components/DuelForm.tsx";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -16,6 +18,7 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(() => new URLSearchParams(location.search).get("s"));
   const [showForm, setShowForm] = useState(!selected);
   const [generation, setGeneration] = useState(0);
+  const [mode, setMode] = useState<Mode>("debate");
   const view = useSessionStream(showForm ? null : selected, generation);
 
   const refresh = useCallback(() => listSessions().then(setSessions).catch(() => {}), []);
@@ -77,6 +80,10 @@ export function App() {
           onClick={() => drawer.current?.showModal()}>☰ 세션 목록</button>
         {showForm ? (
           agents.length ? (
+            <div className="mode-wrap">
+            <ModeTabs mode={mode} onChange={setMode} />
+            <div id="mode-panel" role="tabpanel" aria-labelledby={`mode-tab-${mode}`}>
+            {mode === "duel" ? <DuelForm agents={agents} /> : (
             <NewSessionForm
               agents={agents}
               disabled={running}
@@ -86,6 +93,9 @@ export function App() {
                 select(id);
               }}
             />
+            )}
+            </div>
+            </div>
           ) : (
             <p className="empty">에이전트 목록을 불러오는 중…</p>
           )

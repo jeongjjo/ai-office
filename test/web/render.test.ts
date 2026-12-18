@@ -123,3 +123,30 @@ describe("후속 질문 라운드 선택", () => {
   });
 });
 
+import { ModeTabs } from "../../web/components/ModeTabs.tsx";
+import { DuelForm } from "../../web/components/DuelForm.tsx";
+
+describe("토론/대결 탭 (UI만)", () => {
+  const agents = [
+    { id: "claude", displayName: "Claude", avatar: "🧑‍💻", color: "#d97757", available: true },
+    { id: "codex", displayName: "Codex", avatar: "🧑‍🔧", color: "#10a37f", available: true },
+  ] as never;
+  it("탭 두 개, 선택된 탭만 aria-selected", () => {
+    const html = renderToStaticMarkup(createElement(ModeTabs, { mode: "duel", onChange: () => {} }));
+    expect(html).toContain('role="tablist"');
+    expect(html.match(/role="tab"/g)).toHaveLength(2);
+    expect(html).toMatch(/aria-selected="true"[^>]*>대결|>대결<\/button>/);
+    expect(html).toContain("토론");
+  });
+  it("대결 폼: 1안·2안 에이전트, 결과물 선택(코드 변경은 준비 중), 시작 버튼 비활성", () => {
+    const html = renderToStaticMarkup(createElement(DuelForm, { agents }));
+    expect(html).toContain("1안");
+    expect(html).toContain("2안");
+    const radio = (v: string) => html.match(new RegExp(`<input[^>]*value="${v}"[^>]*>`))?.[0] ?? "";
+    expect(radio("analysis")).toContain("checked");
+    expect(radio("code")).toContain("disabled");
+    expect(html).toContain("준비 중");
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled/);
+  });
+});
+
