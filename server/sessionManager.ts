@@ -48,8 +48,8 @@ export class SessionManager {
   constructor(
     private deps: {
       store: SessionStore;
-      adapters: Record<string, AgentAdapter>;
-      agentConfigs: AgentConfig[];
+      /** 에이전트 목록·어댑터 (등록·수정으로 바뀔 수 있어 실행할 때마다 조회한다) */
+      agents: { configs(): AgentConfig[]; adapters(): Record<string, AgentAdapter> };
       workspaceRoot: string;
       turnTimeoutMs?: number;
     },
@@ -79,7 +79,7 @@ export class SessionManager {
   async start(input: CreateSessionInput): Promise<{ id: string }> {
     if (this.closing) throw new ShuttingDownError();
     if (this.running) throw new BusyError();
-    const participants = assignSlots(input.participants, this.deps.agentConfigs);
+    const participants = assignSlots(input.participants, this.deps.agents.configs());
     const id = nanoid(10);
     const workspaceDir = join(this.deps.workspaceRoot, id);
     const run = this.occupy(id);
@@ -157,7 +157,8 @@ export class SessionManager {
     };
 
     void runSession({
-      ...opts, adapters: this.deps.adapters, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
+      ...opts, adapters: this.deps.agents.adapters(), // 시작 시점 스냅숏: 실행 중 수정돼도 이 세션은 같은 어댑터
+      signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
       shouldConclude: () => run.concludeRequested,
     })
       .then(async (r) => {

@@ -5,18 +5,12 @@ import { storagePaths } from "./paths.ts";
 import { acquireLock, LockedError } from "./lock.ts";
 import { SessionManager } from "./sessionManager.ts";
 import { SessionStore } from "./store/sessionStore.ts";
-import { checkAvailability, createAdapter, loadAgentConfigs } from "./agents/registry.ts";
+import { AgentRegistry, defaultFactory } from "./agents/registry.ts";
 import { demoAdapter } from "./agents/demo.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const PORT = Number(process.env.PORT ?? 4317);
 const FAKE = process.env.COMM_FAKE === "1";
-
-const agentConfigs = loadAgentConfigs(join(ROOT, "agents.json"));
-const availability = FAKE
-  ? Object.fromEntries(agentConfigs.map((c) => [c.id, true]))
-  : await checkAvailability(agentConfigs);
-const adapters = Object.fromEntries(agentConfigs.map((c) => [c.id, FAKE ? demoAdapter(c) : createAdapter(c)]));
 
 const paths = storagePaths(ROOT, FAKE);
 // 중단 세션 정리(markInterrupted)보다 먼저: 다른 서버가 이 저장소를 쓰는 중이면 건드리지 않고 끝낸다
@@ -30,16 +24,28 @@ try {
   }
   throw e;
 }
+const agents = await AgentRegistry.load({
+  builtinPath: join(ROOT, "agents.json"),
+  userPath: paths.agentsFile,
+  factory: FAKE ? (c) => demoAdapter(c) : defaultFactory(paths.threadsDir),
+});
+await agents.refresh();
 const store = new SessionStore(paths.sessionsDir);
 const interrupted = await store.markInterrupted();
 const reconciled = await store.reconcileResults();
-const manager = new SessionManager({ store, adapters, agentConfigs, workspaceRoot: paths.workspaceRoot });
+const manager = new SessionManager({ store, agents, workspaceRoot: paths.workspaceRoot });
 const webDist = join(ROOT, "dist", "web");
-const app = buildApp({ manager, store, agentConfigs, availability, webDist: existsSync(webDist) ? webDist : undefined });
+const app = buildApp({ manager, store, agents, webDist: existsSync(webDist) ? webDist : undefined });
 
 await app.listen({ port: PORT, host: "127.0.0.1" });
 console.log(`comm 서버: http://127.0.0.1:${PORT}${FAKE ? ` (데모 모드, 기록: ${paths.sessionsDir})` : ""}`);
-console.log(`에이전트: ${agentConfigs.map((c) => `${c.id}=${availability[c.id] ? "OK" : "사용 불가"}`).join(", ")}`);
+console.log(
+  `에이전트: ${agents.configs().filter((c) => !c.hidden).map((c) => {
+    const s = agents.status(c.id);
+    if (!s) return `${c.id}=?`;
+    return `${c.id}=${s.state === "ok" ? "OK" : `${s.state} (${s.hint})`}`;
+  }).join(", ")}`,
+);
 if (interrupted) console.log(`중단된 세션 ${interrupted}개를 interrupted로 정리`);
 if (reconciled) console.log(`확정되지 않은 결론 파일 ${reconciled}개를 기록 기준으로 복구`);
 

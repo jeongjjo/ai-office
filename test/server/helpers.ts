@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../server/sessionManager.ts";
 import { SessionStore } from "../../server/store/sessionStore.ts";
-import { loadAgentConfigs } from "../../server/agents/registry.ts";
-import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../../server/types.ts";
+import { AgentRegistry, loadAgentConfigs } from "../../server/agents/registry.ts";
+import type { AgentAdapter, AgentConfig, AgentEvent, AgentRunInput, AgentStatus } from "../../server/types.ts";
+import { FakeAgent } from "../../server/agents/fake.ts";
 
 export const cfgs = loadAgentConfigs("agents.json");
 
@@ -36,10 +37,15 @@ export class GateAgent implements AgentAdapter {
   }
 }
 
-export function makeManager(adapters: Record<string, AgentAdapter>) {
+type Source = Pick<AgentRegistry, "configs" | "adapters">;
+
+/** 어댑터 맵 또는 레지스트리로 매니저를 만든다 */
+export function makeManager(agents: Record<string, AgentAdapter> | Source) {
   const root = mkdtempSync(join(tmpdir(), "mgr-"));
   const store = new SessionStore(join(root, "data"));
-  const manager = new SessionManager({ store, adapters, agentConfigs: cfgs, workspaceRoot: join(root, "ws"), turnTimeoutMs: 5000 });
+  const source: Source =
+    typeof (agents as Source).adapters === "function" ? (agents as Source) : { configs: () => cfgs, adapters: () => agents as Record<string, AgentAdapter> };
+  const manager = new SessionManager({ store, agents: source, workspaceRoot: join(root, "ws"), turnTimeoutMs: 5000 });
   return { store, manager, root };
 }
 
@@ -56,3 +62,13 @@ export const input = (rounds = 1) => ({
   participants: [{ agentId: "claude", role: "proposer" as const }, { agentId: "codex", role: "critic" as const }],
   rounds,
 });
+
+/** 기본 agents.json + 임시 사용자 파일. 어댑터는 id로 adapters에서 찾고, 새로 등록된 것은 makeExtra로 만든다. */
+export async function makeRegistry(adapters: Record<string, AgentAdapter>, makeExtra?: (cfg: AgentConfig) => AgentAdapter) {
+  const userPath = join(mkdtempSync(join(tmpdir(), "reg-")), "agents.json");
+  return AgentRegistry.load({
+    builtinPath: "agents.json",
+    userPath,
+    factory: (cfg) => adapters[cfg.id] ?? makeExtra?.(cfg) ?? (adapters[cfg.id] = new FakeAgent(cfg.id, () => [{ type: "final", text: cfg.id }])),
+  });
+}

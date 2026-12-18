@@ -228,10 +228,3 @@ export class AgentRegistry {
     await rename(tmp, this.userPath);
   }
 }
-
-/** main.ts 전환 전까지 쓰는 임시 호환 함수 (Task 4에서 제거) */
-export async function checkAvailability(cfgs: AgentConfig[]): Promise<Record<string, boolean>> {
-  const f = defaultFactory("data/llm-threads");
-  const entries = await Promise.all(cfgs.map(async (c) => [c.id, (await f(c).checkStatus()).state === "ok"] as const));
-  return Object.fromEntries(entries);
-}

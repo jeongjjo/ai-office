@@ -2,7 +2,8 @@ import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { AgentConfig, CreateSessionInput, FollowupInput, Role } from "./types.ts";
+import type { AgentInfo, CreateSessionInput, FollowupInput, Role } from "./types.ts";
+import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
 import { BusyError, NotFoundError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
@@ -35,7 +36,7 @@ function validateFollowup(body: any): FollowupInput | string {
   return { question, ...rounds };
 }
 
-function validate(body: any, cfgs: AgentConfig[], availability: Record<string, boolean>): CreateSessionInput | string {
+function validate(body: any, agents: AgentRegistry): CreateSessionInput | string {
   if (!body || typeof body !== "object") return "요청 본문이 없습니다";
   const topic = typeof body.topic === "string" ? body.topic.trim() : "";
   if (!topic) return "주제를 입력하세요";
@@ -46,10 +47,10 @@ function validate(body: any, cfgs: AgentConfig[], availability: Record<string, b
   if (!Array.isArray(ps) || ps.length < MIN_PARTICIPANTS || ps.length > MAX_PARTICIPANTS) {
     return `참가자는 ${MIN_PARTICIPANTS}~${MAX_PARTICIPANTS}명이어야 합니다`;
   }
-  const known = new Set(cfgs.map((c) => c.id));
   for (const p of ps) {
-    if (!known.has(p?.agentId)) return `등록되지 않은 에이전트: ${p?.agentId}`;
-    if (!availability[p.agentId]) return `사용할 수 없는 에이전트(CLI 미설치/미로그인): ${p.agentId}`;
+    const cfg = agents.get(p?.agentId);
+    if (!cfg) return `등록되지 않은 에이전트: ${p?.agentId}`;
+    if (cfg.hidden) return `숨긴 에이전트는 새 회의에 넣을 수 없습니다: ${cfg.displayName}`;
     if (!ROLES.includes(p.role)) return `잘못된 역할: ${p.role}`;
   }
   let referenceDir: string | undefined;
@@ -62,6 +63,8 @@ function validate(body: any, cfgs: AgentConfig[], availability: Record<string, b
       return "참고 폴더가 존재하지 않습니다";
     }
   }
+  const noFiles = referenceDir && ps.map((p: any) => agents.get(p.agentId)!).find((c: { id: string }) => !agents.capabilities(c.id).readFiles);
+  if (noFiles) return `로컬 LLM은 참고 폴더를 읽을 수 없습니다: ${noFiles.displayName}`;
   return {
     topic, ...rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })),
     ...(referenceDir ? { referenceDir } : {}),
@@ -87,12 +90,29 @@ function isLocalOrigin(origin: string): boolean {
 export function buildApp(deps: {
   manager: SessionManager;
   store: SessionStore;
-  agentConfigs: AgentConfig[];
-  availability: Record<string, boolean>;
+  agents: AgentRegistry;
   webDist?: string;
 }): FastifyInstance {
   const app = Fastify({ logger: false });
-  const { manager, store, agentConfigs, availability } = deps;
+  const { manager, store, agents } = deps;
+
+  const agentList = (): AgentInfo[] =>
+    agents.configs().map((c) => {
+      const status = agents.status(c.id) ?? { state: "error", hint: "확인 전" };
+      return { ...c, status, available: status.state === "ok", capabilities: agents.capabilities(c.id) };
+    });
+  /** 참가 에이전트를 지금 다시 확인한다 (로그아웃·서버 꺼짐을 회의 시작 전에 잡는다). 문제가 있으면 메시지. */
+  const recheck = async (ids: string[]): Promise<string | null> => {
+    const unique = [...new Set(ids)];
+    await agents.refresh(unique);
+    for (const id of unique) {
+      const s = agents.status(id);
+      if (s?.state !== "ok") return `${agents.get(id)?.displayName ?? id}: ${s ? s.hint : "상태 확인 실패"}`;
+    }
+    return null;
+  };
+  const agentError = (reply: any, e: unknown) =>
+    e instanceof AgentInputError ? reply.code(400).send({ error: e.message }) : reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
 
   // DNS 리바인딩 방지: 127.0.0.1 바인딩만으로는 외부 사이트가 자기 도메인을 127.0.0.1로 돌려 동일 출처 요청을
   // 보낼 수 있다 → Host·Origin이 로컬일 때만 받는다. Vite 프록시는 Host(localhost:5173)를 그대로 넘긴다.
@@ -102,11 +122,38 @@ export function buildApp(deps: {
     }
   });
 
-  app.get("/api/agents", async () => agentConfigs.map((c) => ({ ...c, available: !!availability[c.id] })));
+  app.get("/api/agents", async () => agentList());
+  app.post("/api/agents/refresh", async () => {
+    await agents.refresh();
+    return agentList();
+  });
+  app.post("/api/agents/test", async (req, reply) => {
+    try {
+      return await agents.test(req.body);
+    } catch (e) {
+      return agentError(reply, e);
+    }
+  });
+  app.post("/api/agents", async (req, reply) => {
+    try {
+      return await agents.add(req.body);
+    } catch (e) {
+      return agentError(reply, e);
+    }
+  });
+  app.patch<{ Params: { id: string } }>("/api/agents/:id", async (req, reply) => {
+    try {
+      return await agents.update(req.params.id, req.body);
+    } catch (e) {
+      return agentError(reply, e);
+    }
+  });
 
   app.post("/api/sessions", async (req, reply) => {
-    const input = validate(req.body, agentConfigs, availability);
+    const input = validate(req.body, agents);
     if (typeof input === "string") return reply.code(400).send({ error: input });
+    const down = await recheck(input.participants.map((p) => p.agentId));
+    if (down) return reply.code(400).send({ error: down });
     try {
       return await manager.start(input);
     } catch (e) {
@@ -121,8 +168,10 @@ export function buildApp(deps: {
     if (typeof input === "string") return reply.code(400).send({ error: input });
     const rec = await store.get(req.params.id);
     if (!rec) return reply.code(404).send({ error: "세션 없음" });
-    const unavailable = rec.meta.participants.find((p) => !availability[p.agentId]);
-    if (unavailable) return reply.code(400).send({ error: `사용할 수 없는 에이전트(CLI 미설치/미로그인): ${unavailable.agentId}` });
+    const missing = rec.meta.participants.find((p) => !agents.get(p.agentId));
+    if (missing) return reply.code(400).send({ error: `등록되지 않은 에이전트: ${missing.agentId}` });
+    const down = await recheck(rec.meta.participants.map((p) => p.agentId));
+    if (down) return reply.code(400).send({ error: down });
     try {
       return await manager.continue(req.params.id, input);
     } catch (e) {

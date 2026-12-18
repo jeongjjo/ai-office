@@ -30,6 +30,9 @@ export type AgentEvent =
   | { type: "final"; text: string; resumeId?: string }
   | { type: "error"; message: string };
 
+/** GET /api/agents 항목 (웹도 사용) */
+export type AgentInfo = AgentConfig & { available: boolean; status: AgentStatus; capabilities: AgentCapabilities };
+
 export interface AgentRunInput {
   prompt: string;
   systemPrompt: string;

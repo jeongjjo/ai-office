@@ -1,23 +1,30 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../server/http.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
-import { cfgs, GateAgent, input, makeManager, waitFor } from "./helpers.ts";
+import { GateAgent, input, makeManager, makeRegistry, waitFor } from "./helpers.ts";
 import type { FastifyInstance } from "fastify";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 
 const quick = (id: string) => new FakeAgent(id, () => [{ type: "text_delta", text: id }, { type: "final", text: id }]);
 let app: FastifyInstance;
 afterEach(async () => app?.close());
 
-function make(adapters = { claude: quick("claude"), codex: quick("codex") } as any, availability = { claude: true, codex: true }) {
-  const m = makeManager(adapters);
-  app = buildApp({ manager: m.manager, store: m.store, agentConfigs: cfgs, availability });
-  return m;
+const AUTH = { state: "auth", hint: "터미널에서 codex login" } as const;
+
+/** unavailable에 든 에이전트는 로그인 필요 상태로 만든다 */
+async function make(adapters = { claude: quick("claude"), codex: quick("codex") } as any, unavailable: string[] = []) {
+  for (const id of unavailable) adapters[id].status = AUTH;
+  const registry = await makeRegistry(adapters);
+  await registry.refresh();
+  const m = makeManager(registry);
+  app = buildApp({ manager: m.manager, store: m.store, agents: registry });
+  return { ...m, registry, adapters };
 }
 
 describe("HTTP API", () => {
   it("GET /api/agents: 설정 + available", async () => {
-    make(undefined, { claude: true, codex: false });
+    await make(undefined, ["codex"]);
     const res = await app.inject("/api/agents");
     expect(res.json()).toEqual([
       expect.objectContaining({ id: "claude", available: true }),
@@ -35,21 +42,21 @@ describe("HTTP API", () => {
     ["미등록 에이전트", { ...input(), participants: [{ agentId: "claude", role: "proposer" }, { agentId: "gemini", role: "critic" }] }],
     ["잘못된 역할", { ...input(), participants: [{ agentId: "claude", role: "boss" }, { agentId: "codex", role: "critic" }] }],
   ])("POST /api/sessions 400: %s", async (_n, body) => {
-    make();
+    await make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: body });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBeTruthy();
   });
 
   it("사용 불가 에이전트로 시작하면 400", async () => {
-    make(undefined, { claude: true, codex: false });
+    await make(undefined, ["codex"]);
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: input() });
     expect(res.statusCode).toBe(400);
   });
 
   it("실행 중 두 번째 POST는 409, stop 후 목록에 stopped", async () => {
     const gate = new GateAgent("claude");
-    const { manager } = make({ claude: gate, codex: quick("codex") });
+    const { manager } = await make({ claude: gate, codex: quick("codex") });
     const first = await app.inject({ method: "POST", url: "/api/sessions", payload: input() });
     expect(first.statusCode).toBe(200);
     const { id } = first.json();
@@ -61,7 +68,7 @@ describe("HTTP API", () => {
   });
 
   it("서버 종료 중이면 새 세션·후속 질문은 503", async () => {
-    const m = make();
+    const m = await make();
     const { id } = await m.manager.start(input());
     await waitFor(() => m.manager.runningId() === null);
     await m.manager.shutdown();
@@ -70,7 +77,7 @@ describe("HTTP API", () => {
   });
 
   it("DNS 리바인딩 방지: 로컬이 아닌 Host·Origin은 403", async () => {
-    make();
+    await make();
     expect((await app.inject({ url: "/api/agents", headers: { host: "evil.example:4317" } })).statusCode).toBe(403);
     expect((await app.inject({ url: "/api/agents", headers: { host: "127.0.0.1:4317", origin: "http://evil.example" } })).statusCode).toBe(403);
     expect((await app.inject({ method: "POST", url: "/api/sessions", headers: { host: "localhost:4317", origin: "null" }, payload: input() })).statusCode).toBe(403);
@@ -80,12 +87,12 @@ describe("HTTP API", () => {
     [{ host: "localhost:5173", origin: "http://localhost:5173" }],
     [{ host: "[::1]:4317", origin: "http://[::1]:4317" }],
   ])("로컬 Host·Origin은 허용 %o", async (headers) => {
-    make();
+    await make();
     expect((await app.inject({ url: "/api/agents", headers })).statusCode).toBe(200);
   });
 
   it("GET /api/sessions/:id 404 / 200", async () => {
-    const { manager } = make();
+    const { manager } = await make();
     expect((await app.inject("/api/sessions/nope")).statusCode).toBe(404);
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
     await waitFor(() => manager.runningId() === null);
@@ -94,7 +101,7 @@ describe("HTTP API", () => {
   });
 
   it("끝난 세션 SSE: data 줄로 리플레이 후 응답 종료", async () => {
-    const { manager } = make();
+    const { manager } = await make();
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
     await waitFor(() => manager.runningId() === null);
     const res = await app.inject(`/api/sessions/${id}/events`);
@@ -105,7 +112,7 @@ describe("HTTP API", () => {
   });
 
   it("없는 세션 SSE는 404", async () => {
-    make();
+    await make();
     expect((await app.inject("/api/sessions/nope/events")).statusCode).toBe(404);
   });
 
@@ -116,13 +123,13 @@ describe("HTTP API 참고 폴더", () => {
     ["파일", "/etc/hosts"],
     ["문자열 아님", 123],
   ])("referenceDir 400: %s", async (_n, referenceDir) => {
-    make();
+    await make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), referenceDir } });
     expect(res.statusCode).toBe(400);
   });
 
   it("유효한 폴더면 세션 메타에 저장된다", async () => {
-    const { manager } = make();
+    const { manager } = await make();
     const dir = process.cwd();
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), referenceDir: dir } })).json();
     await waitFor(() => manager.runningId() === null);
@@ -133,11 +140,11 @@ describe("HTTP API 참고 폴더", () => {
 });
 
 describe("POST /api/sessions/:id/followups", () => {
-  async function done(availability = { claude: true, codex: true }, adapters?: any) {
-    const m = make(adapters, availability);
+  async function done(adapters?: any) {
+    const m = await make(adapters);
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
     await waitFor(() => m.manager.runningId() === null);
-    return { ...m, id, availability };
+    return { ...m, id };
   }
   const post = (id: string, payload: unknown) => app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: payload as any });
 
@@ -160,7 +167,7 @@ describe("POST /api/sessions/:id/followups", () => {
 
   it("실행 중이면 409", async () => {
     const gate = new GateAgent("claude");
-    const m = make({ claude: gate, codex: quick("codex") });
+    const m = await make({ claude: gate, codex: quick("codex") });
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
     expect((await post(id, { question: "q", rounds: 1 })).statusCode).toBe(409);
     m.manager.stop(id);
@@ -168,8 +175,8 @@ describe("POST /api/sessions/:id/followups", () => {
   });
 
   it("참가자 에이전트가 사용 불가면 400", async () => {
-    const { id, availability } = await done();
-    availability.codex = false;
+    const { id, adapters } = await done();
+    adapters.codex.status = AUTH; // 세션 시작 뒤 로그아웃 → 후속 질문 직전 재확인에서 걸린다
     expect((await post(id, { question: "q", rounds: 1 })).statusCode).toBe(400);
   });
 
@@ -184,7 +191,7 @@ describe("POST /api/sessions/:id/followups", () => {
 });
 
 it("주제 4000자는 허용", async () => {
-  const m = make();
+  const m = await make();
   const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), topic: "가".repeat(4000) } });
   expect(res.statusCode).toBe(200);
   await waitFor(() => m.manager.runningId() === null);
@@ -192,7 +199,7 @@ it("주제 4000자는 허용", async () => {
 
 describe("SSE 연결 종료", () => {
   it("구독이 끝나기 전에 연결이 닫혀도 구독을 해제한다 (리스너·ping 누수 방지)", async () => {
-    const m = make();
+    const m = await make();
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
     await waitFor(() => m.manager.runningId() === null);
     let resolveSub!: (u: () => void) => void;
@@ -215,7 +222,7 @@ describe("합의 모드·결론 요청 API", () => {
   const consensusInput = () => { const { rounds: _r, ...rest } = input(); return { ...rest, untilConsensus: true }; };
 
   it("untilConsensus만 주면 rounds 없이 생성, meta rounds 10", async () => {
-    const m = make();
+    const m = await make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: consensusInput() });
     expect(res.statusCode).toBe(200);
     await waitFor(() => m.manager.runningId() === null);
@@ -224,7 +231,7 @@ describe("합의 모드·결론 요청 API", () => {
   });
 
   it("unlimited: true면 합의 모드 + meta rounds 50, boolean이 아니면 400", async () => {
-    const m = make();
+    const m = await make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...consensusInput(), unlimited: true } });
     expect(res.statusCode).toBe(200);
     await waitFor(() => m.manager.runningId() === null);
@@ -233,13 +240,13 @@ describe("합의 모드·결론 요청 API", () => {
   });
 
   it("untilConsensus가 boolean이 아니면 400", async () => {
-    make();
+    await make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), untilConsensus: "yes" } });
     expect(res.statusCode).toBe(400);
   });
 
   it("후속 질문도 untilConsensus 허용, 잘못된 값 400", async () => {
-    const m = make();
+    const m = await make();
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
     await waitFor(() => m.manager.runningId() === null);
     const bad = await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", untilConsensus: 1 } });
@@ -253,7 +260,7 @@ describe("합의 모드·결론 요청 API", () => {
 
   it("conclude: 진행 중 200, 없거나 끝난 세션 409", async () => {
     const gate = new GateAgent("claude");
-    const m = make({ claude: gate, codex: quick("codex") });
+    const m = await make({ claude: gate, codex: quick("codex") });
     expect((await app.inject({ method: "POST", url: "/api/sessions/nope/conclude" })).statusCode).toBe(409);
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input(3) })).json();
     expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/conclude` })).statusCode).toBe(200);
@@ -263,5 +270,97 @@ describe("합의 모드·결론 요청 API", () => {
     expect(rec.meta.status).toBe("done");
     expect(rec.events.filter((e: any) => e.type === "turn_start")).toHaveLength(1);
     expect(rec.events.find((e: any) => e.type === "rounds_end")).toMatchObject({ reason: "user", round: 1 });
+  });
+});
+
+describe("에이전트 API", () => {
+  const llama = (baseUrl = "http://127.0.0.1:9/v1") => ({ displayName: "Llama", avatar: "🦙", color: "#123456", adapter: "openai-compat", baseUrl, model: "llama3" });
+
+  it("GET /api/agents: status·capabilities·available", async () => {
+    await make(undefined, ["codex"]);
+    const list = (await app.inject("/api/agents")).json();
+    expect(list[0]).toMatchObject({ id: "claude", builtin: true, available: true, status: { state: "ok" }, capabilities: { readFiles: true } });
+    expect(list[1]).toMatchObject({ id: "codex", available: false, status: AUTH });
+  });
+
+  it("POST /api/agents: 등록 후 목록에 포함 / 잘못된 입력은 400", async () => {
+    await make();
+    const res = await app.inject({ method: "POST", url: "/api/agents", payload: llama() });
+    expect(res.statusCode).toBe(200);
+    const id = res.json().id;
+    expect((await app.inject("/api/agents")).json().map((a: any) => a.id)).toContain(id);
+    const bad = await app.inject({ method: "POST", url: "/api/agents", payload: { ...llama(), color: "red" } });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toBe("색은 #rrggbb 형식이어야 합니다");
+  });
+
+  it("PATCH: 기본 에이전트 400, 사용자 에이전트 숨김 200", async () => {
+    await make();
+    expect((await app.inject({ method: "PATCH", url: "/api/agents/claude", payload: { hidden: true } })).statusCode).toBe(400);
+    const { id } = (await app.inject({ method: "POST", url: "/api/agents", payload: llama() })).json();
+    const res = await app.inject({ method: "PATCH", url: `/api/agents/${id}`, payload: { hidden: true } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ id, hidden: true });
+  });
+
+  it("POST /api/agents/refresh: 다시 확인한 목록", async () => {
+    const { adapters } = await make();
+    adapters.codex.status = AUTH;
+    const list = (await app.inject({ method: "POST", url: "/api/agents/refresh" })).json();
+    expect(list.find((a: any) => a.id === "codex")).toMatchObject({ available: false, status: AUTH });
+  });
+
+  it("POST /api/agents/test: 로컬 LLM 연결 테스트 + 모델 목록", async () => {
+    await make();
+    const srv = createServer((_q, r) => r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "llama3" }] })));
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    try {
+      const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`;
+      const res = await app.inject({ method: "POST", url: "/api/agents/test", payload: llama(url) });
+      expect(res.json()).toEqual({ status: { state: "ok" }, models: ["llama3"] });
+    } finally {
+      srv.close();
+    }
+  });
+
+  it("세션 시작 직전 재확인: 그새 로그아웃했으면 400 + 이름과 안내", async () => {
+    const { adapters } = await make();
+    adapters.codex.status = AUTH; // 마지막 확인은 ok였음
+    const res = await app.inject({ method: "POST", url: "/api/sessions", payload: input() });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("Codex: 터미널에서 codex login");
+  });
+
+  it("숨긴 에이전트로 새 세션은 400, 기존 세션 후속 질문은 허용", async () => {
+    const m = await make();
+    const { id: agentId } = (await app.inject({ method: "POST", url: "/api/agents", payload: { displayName: "Haiku", avatar: "🐇", color: "#abcdef", adapter: "claude-cli" } })).json();
+    const body = { ...input(), participants: [{ agentId: "claude", role: "proposer" }, { agentId, role: "critic" }] };
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: body })).json();
+    await waitFor(() => m.manager.runningId() === null);
+    await app.inject({ method: "PATCH", url: `/api/agents/${agentId}`, payload: { hidden: true } });
+    const again = await app.inject({ method: "POST", url: "/api/sessions", payload: body });
+    expect(again.statusCode).toBe(400);
+    expect(again.json().error).toContain("숨긴 에이전트");
+    const fu = await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", rounds: 1 } });
+    expect(fu.statusCode).toBe(200);
+    await waitFor(() => m.manager.runningId() === null);
+  });
+
+  it("로컬 LLM + 참고 폴더는 400", async () => {
+    const { registry } = await make();
+    const cfg = await registry.add(llama());
+    (registry.adapters()[cfg.id] as any).status = { state: "ok" };
+    const res = await app.inject({
+      method: "POST", url: "/api/sessions",
+      payload: { ...input(), referenceDir: process.cwd(), participants: [{ agentId: "claude", role: "proposer" }, { agentId: cfg.id, role: "critic" }] },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("로컬 LLM은 참고 폴더를 읽을 수 없습니다: Llama");
+  });
+
+  it("외부 Origin의 에이전트 등록은 403", async () => {
+    await make();
+    const res = await app.inject({ method: "POST", url: "/api/agents", headers: { origin: "http://evil.example" }, payload: llama() });
+    expect(res.statusCode).toBe(403);
   });
 });
