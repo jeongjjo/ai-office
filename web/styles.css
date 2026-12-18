@@ -118,3 +118,4 @@ dialog aside { height: 100%; overscroll-behavior: contain; }
   .slot-row, .field.inline, .followup-actions { flex-wrap: wrap; }
   input, select, textarea { min-width: 0; max-width: 100%; }
 }
+.rounds-warn { display: block; margin-top: 4px; color: #c92a2a; font-size: 12px; }

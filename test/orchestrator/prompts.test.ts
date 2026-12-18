@@ -130,6 +130,12 @@ describe("합의 모드 프롬프트", () => {
     const s = buildTurnPrompt({ ...args, round: 1, totalRounds: 10, untilConsensus: true, followup: { question: "q" } });
     expect(s).toContain("[후속 질문 · 라운드 1 · 합의할 때까지 (최대 10)]");
   });
+  it("무제한(상한 50)은 헤더에 최대를 안 쓰고 마지막 지시도 숨은 상한에서만", () => {
+    const s = buildTurnPrompt({ ...args, round: 2, totalRounds: 50, untilConsensus: true });
+    expect(s).toContain("[라운드 2 · 합의할 때까지]");
+    expect(s).not.toContain("최대");
+    expect(s).not.toContain(CONVERGE_MARKER);
+  });
   it("폴백 프롬프트도 같은 헤더·지시", () => {
     const s = buildFallbackPrompt({ participant: A, round: 2, totalRounds: 10, topic: "주제", transcript: [], untilConsensus: true });
     expect(s).toContain("[라운드 2 · 합의할 때까지 (최대 10)]");

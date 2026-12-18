@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CONSENSUS_ROUNDS, parseAgreement, stripAgreement } from "../../server/orchestrator/consensus.ts";
+import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS, consensusCap, isUnlimited, parseAgreement, stripAgreement } from "../../server/orchestrator/consensus.ts";
 
 describe("parseAgreement", () => {
   it("마지막 줄 [합의: 예] → agreed", () => {
@@ -49,3 +49,17 @@ describe("합의 표시: '예' 뒤 임의 문자열", () => {
   });
 });
 
+
+describe("무제한 모드 (숨은 상한)", () => {
+  it("상한: 무제한 값이면 50, 아니면 10", () => {
+    expect(UNLIMITED_ROUNDS).toBe(50);
+    expect(consensusCap(UNLIMITED_ROUNDS)).toBe(50);
+    expect(consensusCap(3)).toBe(MAX_CONSENSUS_ROUNDS);
+    expect(consensusCap(10)).toBe(MAX_CONSENSUS_ROUNDS);
+  });
+  it("무제한 판정은 합의 모드 + 상한 50일 때만", () => {
+    expect(isUnlimited(true, 50)).toBe(true);
+    expect(isUnlimited(true, 10)).toBe(false);
+    expect(isUnlimited(false, 50)).toBe(false);
+  });
+});

@@ -89,4 +89,12 @@ describe("합의 모드 UI", () => {
     expect(card(view({ status: "stopped", result: "r", resultStale: true }))).toContain("직전 결론");
     expect(card(view({ status: "running", result: "r" }))).toContain("직전 결론");
   });
+  it("무제한 선택지·경고·요청 값·진행 표시", () => {
+    const sel = (value: string) => renderToStaticMarkup(createElement(RoundsSelect, { value, onChange: () => {} }));
+    expect(sel("3")).toContain('<option value="unlimited"');
+    expect(sel("3")).not.toContain("사용량");
+    expect(sel("unlimited")).toContain("사용량");
+    expect(parseRoundsChoice("unlimited")).toEqual({ untilConsensus: true, unlimited: true });
+    expect(bar(view({ status: "running", rounds: 50, untilConsensus: true, currentRound: 3 }))).toContain("R3 / 무제한");
+  });
 });

@@ -6,7 +6,7 @@ import type { AgentConfig, CreateSessionInput, FollowupInput, Role } from "./typ
 import { BusyError, NotFoundError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
-import { MAX_CONSENSUS_ROUNDS } from "./orchestrator/consensus.ts";
+import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS } from "./orchestrator/consensus.ts";
 
 const ROLES: Role[] = ["proposer", "critic", "free"];
 const PING_MS = 15_000;
@@ -16,9 +16,12 @@ export const MAX_TOPIC_LENGTH = 4000;
 const ROUNDS_ERROR = "라운드는 1~5 사이 정수여야 합니다";
 const validRounds = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 5;
 
-/** 합의 모드면 rounds 대신 상한을 쓰고, 아니면 1~5 검증 */
+/** 무제한·합의 모드면 rounds 대신 상한(50·10)을 쓰고, 아니면 1~5 검증 */
 function parseRounds(body: any): { rounds: number; untilConsensus?: true } | string {
   if (body.untilConsensus !== undefined && typeof body.untilConsensus !== "boolean") return "untilConsensus는 true/false여야 합니다";
+  if (body.unlimited !== undefined && typeof body.unlimited !== "boolean") return "unlimited는 true/false여야 합니다";
+  // 무제한: 합의하거나 결론 요청할 때까지 (숨은 상한 50)
+  if (body.unlimited) return { rounds: UNLIMITED_ROUNDS, untilConsensus: true };
   if (body.untilConsensus) return { rounds: MAX_CONSENSUS_ROUNDS, untilConsensus: true };
   return validRounds(body.rounds) ? { rounds: body.rounds } : ROUNDS_ERROR;
 }

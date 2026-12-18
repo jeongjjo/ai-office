@@ -1,3 +1,4 @@
+import { isUnlimited } from "./consensus.ts";
 import type { Participant, Role } from "../types.ts";
 import type { Followup } from "./history.ts";
 
@@ -59,7 +60,8 @@ function roundInstruction(role: Role, round: number, total: number, untilConsens
 }
 
 function roundHeader(followup: boolean, round: number, total: number, untilConsensus = false): string {
-  const counter = untilConsensus ? `${round} · 합의할 때까지 (최대 ${total})` : `${round}/${total}`;
+  // 무제한은 숨은 상한을 알리지 않는다 (상한을 알면 그 전에 끝내려고 서두를 수 있음)
+  const counter = !untilConsensus ? `${round}/${total}` : isUnlimited(true, total) ? `${round} · 합의할 때까지` : `${round} · 합의할 때까지 (최대 ${total})`;
   return followup ? `[후속 질문 · 라운드 ${counter}]` : `[라운드 ${counter}]`;
 }
 

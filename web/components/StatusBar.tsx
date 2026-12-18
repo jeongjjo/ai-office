@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { AgentInfo } from "../api.ts";
 import type { SessionView } from "../sessionView.ts";
 import { ROLE_LABELS, SLOT_LABELS } from "../labels.ts";
+import { isUnlimited } from "../../server/orchestrator/consensus.ts";
 
 export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onStop?: () => void; onConclude?: () => Promise<void> }) {
   const { view, agents } = props;
@@ -13,7 +14,8 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
   const total = seg ? seg.rounds : view.rounds;
   const progress = total ? Math.min(done / total, 1) : 0;
   const untilConsensus = seg ? !!seg.untilConsensus : view.untilConsensus;
-  const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}R${done || 0} / ${untilConsensus ? "최대 " : ""}${total}`;
+  const limit = isUnlimited(untilConsensus, total) ? "무제한" : `${untilConsensus ? "최대 " : ""}${total}`;
+  const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}R${done || 0} / ${limit}`;
   // 종료된 세션은 마지막 메시지가 summary로 남아도 정리 중이 아니다
   const summarizing = view.status === "running" && view.messages.at(-1)?.round === "summary";
   // 결론 요청 상태는 다음 구간(후속 질문)에서 다시 쓸 수 있게 running이 끝나면 풀린다

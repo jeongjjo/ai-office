@@ -223,6 +223,15 @@ describe("합의 모드·결론 요청 API", () => {
     expect(rec.meta).toMatchObject({ rounds: 10, untilConsensus: true });
   });
 
+  it("unlimited: true면 합의 모드 + meta rounds 50, boolean이 아니면 400", async () => {
+    const m = make();
+    const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...consensusInput(), unlimited: true } });
+    expect(res.statusCode).toBe(200);
+    await waitFor(() => m.manager.runningId() === null);
+    expect((await app.inject(`/api/sessions/${res.json().id}`)).json().meta).toMatchObject({ rounds: 50, untilConsensus: true });
+    expect((await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), unlimited: "yes" } })).statusCode).toBe(400);
+  });
+
   it("untilConsensus가 boolean이 아니면 400", async () => {
     make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), untilConsensus: "yes" } });

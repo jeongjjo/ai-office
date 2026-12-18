@@ -293,6 +293,14 @@ describe("runSession 합의 모드·결론 요청", () => {
     expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "max", round: 10 });
   });
 
+  it("무제한(rounds 50): 끝까지 아니오면 숨은 상한 50라운드에서 rounds_end max", async () => {
+    const { events, promise } = setup({ a: agreeFrom("a", 999), b: agreeFrom("b", 999) }, ps, { untilConsensus: true, rounds: 50 });
+    await promise;
+    expect(events[0]).toMatchObject({ type: "session_start", rounds: 50, untilConsensus: true });
+    expect(turns(events)).toHaveLength(100);
+    expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "max", round: 50 });
+  });
+
   it("표시 없는 발언은 합의로 세지 않고 agreement도 없다", async () => {
     const a = new FakeAgent("a", () => speak("표시 없음"));
     const { events, promise } = setup({ a, b: agreeFrom("b", 0) }, ps, { untilConsensus: true });

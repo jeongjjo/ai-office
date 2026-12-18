@@ -1,7 +1,7 @@
 import type { AgentAdapter, Participant, Role, SessionEvent, SessionStatus } from "../types.ts";
 import { buildFallbackPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt } from "./prompts.ts";
 import { pickSummarizer } from "./participants.ts";
-import { MAX_CONSENSUS_ROUNDS, parseAgreement } from "./consensus.ts";
+import { consensusCap, parseAgreement } from "./consensus.ts";
 import type { Followup, History, Said } from "./history.ts";
 
 export interface RunSessionOptions {
@@ -16,7 +16,7 @@ export interface RunSessionOptions {
   turnTimeoutMs?: number;
   /** 후속 질문: 이전 토론 상태에서 이어간다. rounds = 이번 후속 라운드 수 */
   resume?: { question: string; history: History; resumeIds: Record<string, string> };
-  /** 합의 모드: rounds 대신 MAX_CONSENSUS_ROUNDS를 상한으로, 한 라운드 전원 [합의: 예]면 결론으로 */
+  /** 합의 모드: 상한은 consensusCap(rounds) (무제한=50, 그 외 10), 한 라운드 전원 [합의: 예]면 결론으로 */
   untilConsensus?: boolean;
   /** 사용자 "지금 결론 내기": 턴 사이에 확인한다 (진행 중인 발언은 끝까지) */
   shouldConclude?: () => boolean;
@@ -41,7 +41,7 @@ class Stop extends Error {
 export async function runSession(opts: RunSessionOptions): Promise<{ status: SessionStatus; result?: string }> {
   const { topic, participants, emit, signal } = opts;
   const untilConsensus = !!opts.untilConsensus;
-  const rounds = untilConsensus ? MAX_CONSENSUS_ROUNDS : opts.rounds;
+  const rounds = untilConsensus ? consensusCap(opts.rounds) : opts.rounds;
   const consensusFlag = untilConsensus ? { untilConsensus: true as const } : {};
   const timeoutMs = opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
   const { referenceDir, resume } = opts;
