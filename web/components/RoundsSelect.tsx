@@ -1,4 +1,4 @@
-import { MAX_CONSENSUS_ROUNDS } from "../../server/orchestrator/consensus.ts";
+import { isUnlimited, MAX_CONSENSUS_ROUNDS } from "../../server/orchestrator/consensus.ts";
 
 export type RoundsChoice = { rounds: number } | { untilConsensus: true; unlimited?: true };
 
@@ -6,6 +6,19 @@ export type RoundsChoice = { rounds: number } | { untilConsensus: true; unlimite
 export function parseRoundsChoice(value: string): RoundsChoice {
   if (value === "unlimited") return { untilConsensus: true, unlimited: true };
   return value === "consensus" ? { untilConsensus: true } : { rounds: Number(value) };
+}
+
+/** 세션에 저장된 방식(untilConsensus, rounds) → select 값. 후속 질문 기본값을 직전 방식으로 채울 때 쓴다 */
+export function roundsChoiceValue(untilConsensus: boolean, rounds: number): string {
+  if (!untilConsensus) return String(rounds);
+  return isUnlimited(true, rounds) ? "unlimited" : "consensus";
+}
+
+/** select 값 → 버튼 등에 보일 짧은 문구 */
+export function roundsChoiceLabel(value: string): string {
+  if (value === "unlimited") return "무제한";
+  if (value === "consensus") return "합의할 때까지";
+  return `${value}라운드`;
 }
 
 export function RoundsSelect(props: { value: string; onChange: (value: string) => void }) {

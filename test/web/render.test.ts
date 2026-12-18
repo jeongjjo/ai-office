@@ -98,3 +98,28 @@ describe("합의 모드 UI", () => {
     expect(bar(view({ status: "running", rounds: 50, untilConsensus: true, currentRound: 3 }))).toContain("R3 / 무제한");
   });
 });
+
+import { FollowupForm } from "../../web/components/FollowupForm.tsx";
+import { roundsChoiceValue, roundsChoiceLabel } from "../../web/components/RoundsSelect.tsx";
+
+describe("후속 질문 라운드 선택", () => {
+  it("세션의 직전 방식 → 선택값", () => {
+    expect(roundsChoiceValue(false, 3)).toBe("3");
+    expect(roundsChoiceValue(true, 10)).toBe("consensus");
+    expect(roundsChoiceValue(true, 50)).toBe("unlimited");
+  });
+  it("선택값 → 버튼 문구", () => {
+    expect(roundsChoiceLabel("2")).toBe("2라운드");
+    expect(roundsChoiceLabel("consensus")).toBe("합의할 때까지");
+    expect(roundsChoiceLabel("unlimited")).toBe("무제한");
+  });
+  it("직전 방식이 기본값이고, 라벨과 버튼에 선택값이 보인다", () => {
+    const form = (initial: string) => renderToStaticMarkup(createElement(FollowupForm, { disabled: false, initialRounds: initial, onSubmit: async () => {} }));
+    const html = form("consensus");
+    expect(html).toContain("토론 라운드");
+    expect(html).toMatch(/<option value="consensus" selected="">/);
+    expect(html).toContain("이어서 토론 (합의할 때까지)");
+    expect(form("4")).toContain("이어서 토론 (4라운드)");
+  });
+});
+

@@ -8,6 +8,7 @@ import { ChatLog } from "./components/ChatLog.tsx";
 import { ResultCard } from "./components/ResultCard.tsx";
 import { SessionList } from "./components/SessionList.tsx";
 import { FollowupForm } from "./components/FollowupForm.tsx";
+import { roundsChoiceValue } from "./components/RoundsSelect.tsx";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -103,6 +104,10 @@ export function App() {
             <ResultCard key={`result-${selected}`} view={view} />
             {selected && view.status !== "running" && view.status !== "idle" && (
               <FollowupForm
+                key={`followup-${selected}`}
+                initialRounds={view.segment
+                  ? roundsChoiceValue(!!view.segment.untilConsensus, view.segment.rounds)
+                  : roundsChoiceValue(view.untilConsensus, view.rounds)}
                 disabled={running}
                 onSubmit={async (question, rounds) => {
                   await followupSession(selected, { question, ...rounds });

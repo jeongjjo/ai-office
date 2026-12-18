@@ -59,7 +59,9 @@ textarea, select, input { font: inherit; padding: 6px 8px; border: 1px solid #cc
 .load-error { margin-top: 20px; } .load-error p { margin: 0 0 8px; }
 .ref-dir { font-weight: normal; font-size: 12px; color: #666; margin-top: 4px; }
 .followup-form { margin: 0 20px 16px; padding: 12px 16px; background: #fff; border: 1px solid #ccd; border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
-.followup-actions { display: flex; gap: 12px; align-items: center; justify-content: flex-end; }
+.followup-actions { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.followup-rounds { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.followup-rounds select { width: auto; font-size: 15px; padding: 4px 6px; }
 .followup-divider { margin: 16px 0; padding: 8px 12px; border-top: 2px dashed #3b5bdb; color: #3b5bdb; }
 .followup-divider span { font-weight: 600; font-size: 0.9em; }
 .followup-divider p { margin: 4px 0 0; color: #222; white-space: pre-wrap; }
@@ -119,3 +121,5 @@ dialog aside { height: 100%; overscroll-behavior: contain; }
   input, select, textarea { min-width: 0; max-width: 100%; }
 }
 .rounds-warn { display: block; margin-top: 4px; color: #c92a2a; font-size: 12px; }
+.followup-rounds .rounds-warn { flex-basis: 100%; }
+.followup-actions > button { margin-left: auto; }
