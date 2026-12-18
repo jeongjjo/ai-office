@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Role } from "../../server/types.ts";
 import type { AgentInfo } from "../api.ts";
-import { unavailableReason } from "../agentStatus.ts";
+import { reconcileSelection, unavailableReason } from "../agentStatus.ts";
 import { ROLE_LABELS } from "../labels.ts";
 import { parseRoundsChoice, RoundsSelect, type RoundsChoice } from "./RoundsSelect.tsx";
 
@@ -26,6 +26,14 @@ export function NewSessionForm(props: {
     { agentId: first, role: "proposer" },
     { agentId: second, role: "critic" },
   ]);
+  // 관리 창에서 숨긴 에이전트가 선택돼 있으면 화면엔 다른 이름이 보이는데 숨긴 id로 제출된다 → 목록이 바뀌면 정리
+  useEffect(() => {
+    setSlots((s) => {
+      const ids = s.map((x) => x.agentId);
+      const next = reconcileSelection(ids, agents);
+      return next === ids ? s : s.map((x, i) => ({ ...x, agentId: next[i] }));
+    });
+  }, [agents]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 

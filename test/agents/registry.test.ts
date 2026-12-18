@@ -103,6 +103,29 @@ describe("AgentRegistry", () => {
     expect(r.configs()).toHaveLength(2);
   });
 
+  it("동시 add·update도 파일과 메모리가 일치한다 (마지막 저장이 앞 변경을 덮지 않음)", async () => {
+    const userPath = join(tmp(), "agents.json");
+    const r = await load(userPath);
+    const first = await r.add(llama);
+    await Promise.all([
+      r.add({ ...llama, displayName: "B" }),
+      r.add({ ...llama, displayName: "C" }),
+      r.update(first.id, { hidden: true }),
+    ]);
+    const onDisk = JSON.parse(readFileSync(userPath, "utf8"));
+    expect(onDisk).toHaveLength(3);
+    expect(onDisk.find((c: any) => c.id === first.id).hidden).toBe(true);
+    const again = await load(userPath);
+    expect(again.configs().map((c) => c.id)).toEqual(r.configs().map((c) => c.id));
+  });
+
+  it("CLI 에이전트 모델을 빈 값으로 수정하면 모델 지정이 풀린다", async () => {
+    const r = await load();
+    const c = await r.add({ displayName: "Haiku", avatar: "🐇", color: "#abcdef", adapter: "claude-cli", model: "haiku" });
+    const u = await r.update(c.id, { model: "" });
+    expect("model" in u).toBe(false);
+  });
+
   it("깨진 사용자 파일 → 경로를 담아 load 실패", async () => {
     const userPath = join(tmp(), "agents.json");
     writeFileSync(userPath, "{oops");

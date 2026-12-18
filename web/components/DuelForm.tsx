@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AgentInfo } from "../api.ts";
-import { unavailableReason } from "../agentStatus.ts";
+import { reconcileSelection, unavailableReason } from "../agentStatus.ts";
 
 type Output = "analysis" | "code";
 
@@ -17,6 +17,11 @@ export function DuelForm(props: { agents: AgentInfo[] }) {
   const [a, setA] = useState(avail[0]?.id ?? agents[0]?.id ?? "");
   const [b, setB] = useState(avail[1]?.id ?? avail[0]?.id ?? "");
   const [output, setOutput] = useState<Output>("analysis");
+  useEffect(() => {
+    const [na, nb] = reconcileSelection([a, b], agents);
+    if (na !== a) setA(na);
+    if (nb !== b) setB(nb);
+  }, [agents, a, b]);
 
   const agentSelect = (value: string, onChange: (v: string) => void) => (
     <select value={value} onChange={(e) => onChange(e.target.value)}>

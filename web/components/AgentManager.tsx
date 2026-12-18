@@ -12,12 +12,14 @@ export function emptyDraft(kind: AdapterKind): Draft {
   return { adapter: kind, displayName: "", avatar: DEFAULT_AVATAR[kind], color: "#6b7bd6", model: "", baseUrl: kind === "openai-compat" ? DEFAULT_LOCAL_BASE_URL : "" };
 }
 
-/** 서버로 보낼 입력. CLI는 주소를 보내지 않고, 빈 모델은 빼서 CLI 기본값을 쓰게 한다. */
+/**
+ * 서버로 보낼 입력. CLI는 주소를 보내지 않는다.
+ * 빈 모델도 ""로 보낸다: 빼면 수정 시 서버가 기존 모델을 유지해 "CLI 기본값으로 되돌리기"가 안 된다(서버가 빈 값을 지운다).
+ */
 export function draftToInput(d: Draft): unknown {
   const model = d.model.trim();
-  const base = { adapter: d.adapter, displayName: d.displayName, avatar: d.avatar, color: d.color };
-  if (d.adapter === "openai-compat") return { ...base, baseUrl: d.baseUrl, model };
-  return { ...base, ...(model ? { model } : {}) };
+  const base = { adapter: d.adapter, displayName: d.displayName, avatar: d.avatar, color: d.color, model };
+  return d.adapter === "openai-compat" ? { ...base, baseUrl: d.baseUrl } : base;
 }
 
 function toDraft(a: AgentInfo): Draft {

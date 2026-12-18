@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { statusLabel, unavailableReason, visibleAgents } from "../../web/agentStatus.ts";
+import { reconcileSelection, statusLabel, unavailableReason, visibleAgents } from "../../web/agentStatus.ts";
 import { AgentStatusBar } from "../../web/components/AgentStatusBar.tsx";
 import type { AgentInfo, AgentStatus } from "../../server/types.ts";
 
@@ -48,5 +48,20 @@ describe("AgentStatusBar", () => {
     ]);
     expect(html).toContain("Codex: 로그인 필요 — 터미널에서 codex login");
     expect(html).not.toContain("Claude: ");
+  });
+});
+
+describe("reconcileSelection", () => {
+  const ok = (id: string) => agent({ id, status: { state: "ok" } });
+  it("목록에서 사라진(숨긴) 에이전트 선택은 선택 가능한 첫 에이전트로 바꾼다", () => {
+    expect(reconcileSelection(["gone", "b"], [ok("a"), ok("b")])).toEqual(["a", "b"]);
+  });
+  it("목록에 있는 선택은 상태와 무관하게 유지 (사용자가 고른 것)", () => {
+    const down = agent({ id: "x", status: { state: "auth", hint: "" } });
+    expect(reconcileSelection(["x"], [ok("a"), down])).toEqual(["x"]);
+  });
+  it("바뀐 게 없으면 같은 배열을 돌려준다 (불필요한 렌더 방지)", () => {
+    const ids = ["a"];
+    expect(reconcileSelection(ids, [ok("a")])).toBe(ids);
   });
 });

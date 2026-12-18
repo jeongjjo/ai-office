@@ -18,9 +18,9 @@ describe("AgentManager 폼 값", () => {
     expect(emptyDraft("openai-compat").baseUrl).toBe("http://127.0.0.1:11434/v1");
   });
 
-  it("CLI는 빈 모델을 보내지 않고 주소도 보내지 않는다", () => {
+  it("CLI는 빈 모델도 빈 문자열로 보낸다 (수정 시 모델 지정 해제), 주소는 보내지 않는다", () => {
     const input = draftToInput({ ...emptyDraft("claude-cli"), displayName: "X", model: "  " }) as Record<string, unknown>;
-    expect("model" in input).toBe(false);
+    expect(input.model).toBe("");
     expect("baseUrl" in input).toBe(false);
     expect(input.adapter).toBe("claude-cli");
   });

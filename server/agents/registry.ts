@@ -98,6 +98,7 @@ export class AgentRegistry {
   private adapterMap = new Map<string, AgentAdapter>();
   private statuses = new Map<string, AgentStatus>();
   private inflight = new Map<string, Promise<void>>();
+  private writing: Promise<unknown> = Promise.resolve(); // 변경(add·update)을 한 줄로 세운다
 
   private constructor(
     private builtin: AgentConfig[],
@@ -181,19 +182,38 @@ export class AgentRegistry {
     return p;
   }
 
+  /**
+   * 변경을 순서대로 실행한다. 목록은 반드시 잠금 안에서 만든다:
+   * 밖에서 만들면 겹친 요청이 같은 옛 목록을 기준으로 저장해 앞 변경이 디스크에서 사라진다.
+   */
+  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.writing.then(fn, fn);
+    this.writing = run.catch(() => {});
+    return run;
+  }
+
   async add(raw: unknown): Promise<AgentConfig> {
     const fields = validateAgentInput(raw);
     if (typeof fields === "string") throw new AgentInputError(fields);
     const cfg = { id: `${slug(fields.displayName)}-${nanoid(6)}`, ...fields } as AgentConfig;
-    await this.save([...this.user, cfg]);
-    this.user = [...this.user, cfg];
-    this.adapterMap.set(cfg.id, this.factory(cfg));
+    await this.serialize(async () => {
+      const list = [...this.user, cfg];
+      await this.save(list);
+      this.user = list;
+      this.adapterMap.set(cfg.id, this.factory(cfg));
+    });
     await this.refresh([cfg.id]);
     return cfg;
   }
 
   /** 표시·연결 필드와 hidden만 바꾼다. 종류(adapter)는 바꿀 수 없다. */
   async update(id: string, raw: unknown): Promise<AgentConfig> {
+    const next = await this.serialize(() => this.applyUpdate(id, raw));
+    await this.refresh([id]);
+    return next;
+  }
+
+  private async applyUpdate(id: string, raw: unknown): Promise<AgentConfig> {
     if (this.builtin.some((c) => c.id === id)) throw new AgentInputError("기본 에이전트는 수정할 수 없습니다");
     const cur = this.user.find((c) => c.id === id);
     if (!cur) throw new AgentInputError(`없는 에이전트: ${id}`);
@@ -209,7 +229,6 @@ export class AgentRegistry {
     this.user = list;
     this.adapterMap.set(id, this.factory(next));
     this.statuses.delete(id);
-    await this.refresh([id]);
     return next;
   }
 
@@ -223,7 +242,7 @@ export class AgentRegistry {
 
   private async save(list: AgentConfig[]) {
     await mkdir(dirname(this.userPath), { recursive: true });
-    const tmp = `${this.userPath}.${process.pid}.tmp`;
+    const tmp = `${this.userPath}.${process.pid}.${nanoid(6)}.tmp`; // 요청마다 다른 임시 파일
     await writeFile(tmp, JSON.stringify(list, null, 2) + "\n");
     await rename(tmp, this.userPath);
   }

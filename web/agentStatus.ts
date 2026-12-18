@@ -23,3 +23,14 @@ export function unavailableReason(a: AgentInfo, opts: { referenceDir: boolean })
 export function visibleAgents(list: AgentInfo[]): AgentInfo[] {
   return list.filter((a) => !a.hidden);
 }
+
+/**
+ * 폼 선택값 정리: 목록에서 사라진(숨긴) 에이전트를 고른 칸은 선택 가능한 첫 에이전트로 바꾼다.
+ * 목록에 있는 선택은 상태가 나빠도 그대로 둔다(사용자가 고른 것, 시작 때 서버가 안내).
+ */
+export function reconcileSelection(ids: string[], agents: AgentInfo[]): string[] {
+  const known = new Set(agents.map((a) => a.id));
+  if (ids.every((id) => known.has(id))) return ids;
+  const fallback = agents.find((a) => !unavailableReason(a, { referenceDir: false }))?.id ?? agents[0]?.id ?? "";
+  return ids.map((id) => (known.has(id) ? id : fallback));
+}
