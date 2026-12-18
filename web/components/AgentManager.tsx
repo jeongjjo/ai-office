@@ -97,7 +97,7 @@ export function AgentManager(props: { dialogRef: RefObject<HTMLDialogElement | n
                 </small>
               </div>
               {a.builtin ? (
-                <span className="badge" title="저장소 agents.json의 기본 에이전트는 바꿀 수 없습니다">🔒 기본</span>
+                <span className="builtin-badge" title="저장소 agents.json의 기본 에이전트는 바꿀 수 없습니다">🔒 기본</span>
               ) : (
                 <span className="agent-actions">
                   <button type="button" disabled={busy} onClick={() => open(a.id, toDraft(a))}>수정</button>

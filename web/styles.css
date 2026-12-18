@@ -159,7 +159,7 @@ dialog aside { height: 100%; overscroll-behavior: contain; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* 에이전트 관리 창 (전역 dialog 스타일은 모바일 서랍용이라 덮어쓴다) */
-dialog.agent-manager { margin: auto; height: auto; max-height: min(90dvh, 760px); width: min(94vw, 560px); border-radius: 12px; background: #fff; color: #1d2130; overflow: auto; overscroll-behavior: contain; }
+dialog.agent-manager { margin: auto; height: fit-content; max-height: min(90dvh, 760px); width: min(94vw, 560px); border-radius: 12px; background: #fff; color: #1d2130; overflow: auto; overscroll-behavior: contain; }
 .agent-manager-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
 .agent-manager header { display: flex; align-items: center; justify-content: space-between; }
 .agent-manager h2 { font-size: 17px; margin: 0; }
@@ -174,7 +174,7 @@ dialog.agent-manager { margin: auto; height: auto; max-height: min(90dvh, 760px)
 .agent-manager .ok { color: #1f8a4c; }
 .agent-manager .bad { color: #c0392b; }
 .agent-actions { display: flex; gap: 4px; flex: none; }
-.badge { font-size: 12px; color: #5b6275; flex: none; }
+.builtin-badge { font-size: 12px; color: #5b6275; flex: none; }
 .agent-form { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid #e3e7ef; padding-top: 12px; }
 .agent-form-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .agent-form-row .grow { flex: 1; min-width: 10rem; }
