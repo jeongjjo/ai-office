@@ -9,6 +9,7 @@ class FakeES {
   onmessage: ((m: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
   closed = false;
+  readyState = 0; // 0 CONNECTING, 1 OPEN, 2 CLOSED
   constructor(public url: string) {
     FakeES.last = this;
   }
@@ -26,11 +27,13 @@ const turn: SessionEvent = { type: "turn_start", slotId: "s1", agentId: "claude"
 
 function connect() {
   let view: SessionView = initialView;
+  const failed: string[] = [];
   const stop = connectSessionStream("/api/sessions/x/events", {
     reset: () => (view = initialView),
     event: (e) => (view = reduceView(view, e)),
+    fail: (m) => failed.push(m),
   }, FakeES as never);
-  return { es: FakeES.last, view: () => view, stop };
+  return { es: FakeES.last, view: () => view, stop, failed };
 }
 
 describe("connectSessionStream", () => {
@@ -67,5 +70,32 @@ describe("connectSessionStream", () => {
     const { es, stop } = connect();
     stop();
     expect(es.closed).toBe(true);
+  });
+  it("서버가 연결을 거부해 브라우저가 닫으면(404 등, readyState CLOSED) 실패를 알린다", () => {
+    const { es, failed } = connect();
+    es.readyState = 2;
+    es.onerror?.();
+    expect(failed).toHaveLength(1);
+    expect(es.closed).toBe(true);
+  });
+  it("일시적 끊김(재접속 중, readyState CONNECTING)은 실패가 아니다", () => {
+    const { es, failed } = connect();
+    es.onopen?.();
+    es.send(start, 1);
+    es.readyState = 0;
+    es.onerror?.();
+    expect(failed).toEqual([]);
+    expect(es.closed).toBe(false);
+  });
+});
+
+import { streamReducer } from "../../web/useSessionStream.ts";
+
+describe("streamReducer", () => {
+  it("fail은 빈 화면 대신 loadError를 남기고, reset이 다시 지운다", () => {
+    const v = streamReducer(initialView, { type: "fail", message: "없음" });
+    expect(v.loadError).toBe("없음");
+    expect(v.status).toBe("idle");
+    expect(streamReducer(v, { type: "reset" }).loadError).toBeUndefined();
   });
 });

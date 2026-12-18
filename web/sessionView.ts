@@ -24,6 +24,7 @@ export interface SessionView {
   result?: string;
   resultStale?: boolean; // 후속 구간이 시작된 뒤 새 결론이 아직 없음 (result는 직전 결론)
   error?: string;
+  loadError?: string; // 세션 스트림 연결이 거부됨 (삭제된 세션·잘못된 링크)
   lastSeq: number;
 }
 

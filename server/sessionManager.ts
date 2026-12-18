@@ -19,6 +19,12 @@ export class NotFoundError extends Error {
   }
 }
 
+export class ShuttingDownError extends Error {
+  constructor() {
+    super("서버가 종료 중입니다");
+  }
+}
+
 type Listener = { onEvent: (e: StoredEvent) => void; onEnd?: () => void };
 
 interface Running {
@@ -37,6 +43,7 @@ interface Running {
 
 export class SessionManager {
   private running: Running | null = null;
+  private closing = false; // shutdown 시작 후 새 실행 거부 (shutdown은 처음 잡은 실행만 기다리므로)
 
   constructor(
     private deps: {
@@ -70,6 +77,7 @@ export class SessionManager {
   }
 
   async start(input: CreateSessionInput): Promise<{ id: string }> {
+    if (this.closing) throw new ShuttingDownError();
     if (this.running) throw new BusyError();
     const participants = assignSlots(input.participants, this.deps.agentConfigs);
     const id = nanoid(10);
@@ -83,8 +91,7 @@ export class SessionManager {
         ...(input.referenceDir ? { referenceDir: input.referenceDir } : {}),
       });
     } catch (e) {
-      this.running = null;
-      run.settle();
+      this.release(run);
       throw e;
     }
     this.launch(run, {
@@ -95,6 +102,7 @@ export class SessionManager {
 
   /** 끝난 세션에 후속 질문: 저장된 기록·resumeId로 같은 세션을 이어간다 */
   async continue(id: string, input: FollowupInput): Promise<{ id: string }> {
+    if (this.closing) throw new ShuttingDownError();
     if (this.running) throw new BusyError();
     const run = this.occupy(id);
     try {
@@ -112,8 +120,7 @@ export class SessionManager {
         resume: { question: input.question, history, resumeIds: { ...meta.resumeIds } },
       });
     } catch (e) {
-      this.running = null;
-      run.settle();
+      this.release(run);
       throw e;
     }
     return { id };
@@ -159,12 +166,18 @@ export class SessionManager {
         console.error("[session] 실행 실패", err);
         await end("failed");
       })
-      .finally(() => {
-        this.running = null;
-        for (const l of run.listeners) l.onEnd?.();
-        run.listeners.clear();
-        run.settle();
-      });
+      .finally(() => this.release(run));
+  }
+
+  /**
+   * 실행 자리를 비우고 구독자에게 종료를 알린다. 정상 종료와 준비 실패가 같은 길을 탄다:
+   * 준비 중(mkdir·reopen 대기)에도 subscribe가 리스너를 붙일 수 있어서, 끊지 않으면 그 SSE는 ping만 받으며 남는다.
+   */
+  private release(run: Running) {
+    if (this.running === run) this.running = null;
+    for (const l of run.listeners) l.onEnd?.();
+    run.listeners.clear();
+    run.settle();
   }
 
   /**
@@ -228,6 +241,7 @@ export class SessionManager {
   }
 
   async shutdown(): Promise<void> {
+    this.closing = true;
     const run = this.running;
     if (!run) return;
     run.interrupted = true;

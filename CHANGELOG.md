@@ -17,10 +17,17 @@
   `attempted`를 항상 true로 넘겨 curl/node가 없거나 시간 초과여도 `blocked`였다. `sandboxAttempted`(126·127·28·null·시간 초과 제외)로 판정하고, `--sandbox-only`에서도 HTTP 대조군을 돌려 실패 시 5번 차단을 inconclusive로 내린다.
 - **후속 질문 실패 시 직전 결론이 '최종 결론'으로 표시**
   `reduceView`에 `resultStale`(후속 시작~새 결론 전)을 두고 `ResultCard`가 이때 '직전 결론'으로 표시한다. 최신 질문이 반영된 결과로 오인해 내려받는 것을 막는다.
+- **후속 질문 준비 실패 시 SSE 구독이 남음**
+  `continue()`가 자리를 잡고 `mkdir`·`reopen`을 기다리는 사이 붙은 구독자는 준비가 실패해도 `onEnd`를 못 받아 ping만 받으며 남았다. 정상 종료와 준비 실패가 같은 `release()`를 거치게 해 리스너를 끊는다.
+- **서버 종료 중 새 실행 허용**
+  `shutdown()`은 처음 잡은 실행만 기다리는데, 그 사이 들어온 start·후속 질문이 새 CLI를 띄워 `process.exit`에 방치될 수 있었다. `closing` 플래그를 먼저 세우고 `ShuttingDownError`(HTTP 503)로 거부한다.
+- **없는 세션 링크(`?s=`)가 빈 회의 화면으로 남음**
+  이벤트 API 404로 `EventSource`가 닫혀도 `onerror`가 무시했다. `readyState === CLOSED`(재접속 안 함)면 `fail`로 알리고 `App`이 안내와 새 세션 버튼을 보여준다. 일시적 끊김(CONNECTING)은 기존대로 자동 재접속.
 - **종료된 세션 상태바에 '결론 정리'가 계속 보임**
   `session_end` 뒤에도 마지막 메시지 round가 `summary`라 정리 중으로 판정됐다. `StatusBar`의 `summarizing`에 `status === "running"` 조건 추가.
 
 ### 관련 커밋
+- `[fix] Codex 리뷰 반영: 준비 실패 구독 정리·종료 중 실행 거부·없는 세션 안내`
 - `[fix] Codex 리뷰 반영: 권한 실측 오판 3건·결론 표시 2건`
 - `[docs] 합의 모드 라운드 설계`
 - `[docs] 합의 모드 라운드 구현 계획`

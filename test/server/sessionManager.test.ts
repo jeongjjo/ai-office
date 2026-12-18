@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BusyError, NotFoundError } from "../../server/sessionManager.ts";
+import { BusyError, NotFoundError, ShuttingDownError } from "../../server/sessionManager.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
 import { GateAgent, input, makeManager, waitFor } from "./helpers.ts";
 import type { AgentEvent, StoredEvent } from "../../server/types.ts";
@@ -292,6 +292,36 @@ describe("SessionManager 경계", () => {
     const rec = (await store.get(id))!;
     expect(rec.meta.status).toBe("interrupted");
     expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "interrupted" });
+  });
+
+  it("후속 준비 중 붙은 구독자는 준비가 실패하면 onEnd로 끊긴다", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    let fail!: (e: Error) => void;
+    store.reopen = () => new Promise((_, rej) => (fail = rej));
+    const cont = manager.continue(id, fq).catch((e) => e);
+    await waitFor(() => fail !== undefined);
+    let ended = false;
+    await manager.subscribe(id, () => {}, () => (ended = true));
+    fail(new Error("디스크 오류"));
+    expect(await cont).toBeInstanceOf(Error);
+    expect(ended).toBe(true);
+    expect(manager.runningId()).toBeNull();
+  });
+
+  it("shutdown이 시작되면 새 start·continue를 거부한다", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.partialText(id) !== "");
+    const sd = manager.shutdown();
+    await expect(manager.start(input())).rejects.toBeInstanceOf(ShuttingDownError);
+    await sd;
+    expect(manager.runningId()).toBeNull();
+    await expect(manager.start(input())).rejects.toBeInstanceOf(ShuttingDownError);
+    await expect(manager.continue(id, fq)).rejects.toBeInstanceOf(ShuttingDownError);
+    expect(manager.runningId()).toBeNull();
   });
 
   it("준비 단계가 실패해도 shutdown은 끝난다", async () => {

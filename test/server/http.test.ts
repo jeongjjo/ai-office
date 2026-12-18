@@ -60,6 +60,15 @@ describe("HTTP API", () => {
     expect(list[0]).toMatchObject({ id, status: "stopped" });
   });
 
+  it("서버 종료 중이면 새 세션·후속 질문은 503", async () => {
+    const m = make();
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    await m.manager.shutdown();
+    expect((await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).statusCode).toBe(503);
+    expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", rounds: 1 } })).statusCode).toBe(503);
+  });
+
   it("GET /api/sessions/:id 404 / 200", async () => {
     const { manager } = make();
     expect((await app.inject("/api/sessions/nope")).statusCode).toBe(404);

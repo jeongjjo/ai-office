@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import type { AgentConfig, CreateSessionInput, FollowupInput, Role } from "./types.ts";
-import { BusyError, NotFoundError, type SessionManager } from "./sessionManager.ts";
+import { BusyError, NotFoundError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 import { MAX_CONSENSUS_ROUNDS } from "./orchestrator/consensus.ts";
@@ -83,6 +83,7 @@ export function buildApp(deps: {
     try {
       return await manager.start(input);
     } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
       if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
       return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
     }
@@ -98,6 +99,7 @@ export function buildApp(deps: {
     try {
       return await manager.continue(req.params.id, input);
     } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
       if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
       if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
       return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });

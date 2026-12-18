@@ -88,6 +88,12 @@ export function App() {
           ) : (
             <p className="empty">에이전트 목록을 불러오는 중…</p>
           )
+        ) : view.loadError ? (
+          <div className="banner banner-failed load-error">
+            <p>{view.loadError}</p>
+            <p>목록에서 다른 세션을 선택하거나 새 세션을 시작하세요.</p>
+            <button className="primary" onClick={() => setShowForm(true)}>+ 새 세션</button>
+          </div>
         ) : (
           <>
             <StatusBar key={`status-${selected}`} view={view} agents={agents}
