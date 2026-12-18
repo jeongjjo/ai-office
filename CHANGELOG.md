@@ -4,6 +4,15 @@
 
 ### 기능 추가
 
+- **에이전트 연결 상태 확인 (설치·로그인·연결)**
+  서버 시작 때 `--version`만 봐서, 로그아웃 상태여도 OK로 나오고 회의 첫 발언에서야 실패했다. 재시작 전엔 갱신도 안 됐다. 어댑터 계약에 `checkStatus()`를 넣고(`server/agents/status.ts`), Claude는 `claude auth status` JSON의 `loggedIn`, Codex는 `codex login status` 종료코드로 판정한다(둘 다 사용량 없음, 0.1초, 실측). 사이드바 상태 줄(`AgentStatusBar`)에 점과 해결 안내("Codex: 로그인 필요 — 터미널에서 codex login")를 보여주고, ↻ 버튼과 창 포커스(10초 간격 제한) 때 다시 확인한다. 회의 시작·후속 질문 직전에도 참가 에이전트를 다시 확인해 안내 문구로 거부한다.
+
+- **웹에서 에이전트 등록 (CLI 모델 변형·로컬 LLM)**
+  ⚙ 관리 창(`AgentManager`)에서 Claude CLI·Codex CLI·로컬 LLM(OpenAI 호환)을 이름·아바타·색·모델로 등록·수정·숨김한다. 저장은 `data/agents.json`(git 제외)이고 저장소 `agents.json`의 기본 에이전트는 잠근다. 기존 세션 기록이 이름·색을 계속 쓰므로 삭제 없이 숨김만 둔다. `AgentRegistry`가 정적 배열(`agentConfigs`·`availability`·`adapters`)을 대신하며, 실행 중인 세션은 시작 시점의 어댑터 스냅숏을 쓴다.
+
+- **로컬 LLM 어댑터 (`OpenAICompatAgent`)**
+  Ollama·LM Studio·vLLM의 `/v1/chat/completions` 스트리밍. HTTP 모델은 대화를 기억하지 않아서, 대화 기록을 `data/llm-threads/<resumeId>.json`에 두고 그 키를 resumeId로 돌려줘 CLI와 같은 resume 흐름을 그대로 탄다(파일이 없으면 error → 기존 폴백이 전체 기록으로 재시작). 상태는 `/models`로 확인(연결 안 됨·모델 없음), Ollama의 `:latest` 태그도 같은 모델로 본다. 파일을 못 읽으므로 참고 폴더 회의에는 넣을 수 없다. 로컬에 Ollama가 없어 가짜 OpenAI 서버로 등록→회의→결론→후속 질문까지 종단 확인했다.
+
 - **새 세션 토론/대결 탭 (대결은 UI만)**
   같은 과제를 Claude·Codex가 서로 안 보고 각자 풀어 1안·2안을 내고 → 교차 검토 → 사용자 선택 → 반영하는 대결 모드의 진입 화면. `ModeTabs`(ARIA 탭, 화살표 키 이동)와 `DuelForm`(과제·프로젝트 폴더·1안/2안 에이전트·결과물 선택). 서버 연동 전이라 시작 버튼은 "준비 중"으로 비활성, "코드 변경까지"는 실행 모드가 생긴 뒤에 켠다. 분석 대결을 먼저 구현하고 실행 모드 위에 코드 대결을 얹을 계획.
 
@@ -22,6 +31,9 @@
   127.0.0.1 바인딩만으로는 외부 사이트가 자기 도메인을 127.0.0.1로 돌려 동일 출처로 기록 열람·CLI 실행 세션 생성을 할 수 있었다. `buildApp`의 `onRequest` 훅이 Host·Origin이 로컬(127.0.0.1·localhost·[::1])일 때만 받고 나머지는 403. Vite 프록시는 Host를 그대로 넘겨 그대로 동작한다.
 
 ### 버그 수정
+
+- **관리 창 높이·배지 스타일 충돌**
+  modal `dialog`는 UA 기본값이 `inset: 0`이라 `height: auto`면 화면 높이까지 늘어난다 → `height: fit-content`. 새로 만든 `.badge`가 세션 목록 상태 배지와 이름이 겹쳐 "완료" 글자가 안 보였다 → `.builtin-badge`로 분리.
 
 - **권한 실측: resume 전 흔적 정리로 늦은 위반이 사라지던 문제**
   1번 턴의 백그라운드 프로세스가 판정 직후 남긴 흔적을 `clearTraces`가 지워 최종 늦은 흔적 확인에서 못 찾고 `blocked`로 남을 수 있었다. 지우기 전에 `checkLate`로 직전 스냅샷과 비교해 leaked를 먼저 반영한다.
@@ -47,6 +59,15 @@
   `session_end` 뒤에도 마지막 메시지 round가 `summary`라 정리 중으로 판정됐다. `StatusBar`의 `summarizing`에 `status === "running"` 조건 추가.
 
 ### 관련 커밋
+- `[docs] 에이전트 상태·등록 설계와 계획`
+- `[feat] 어댑터 상태 확인 계약과 CLI 로그인 판정`
+- `[feat] OpenAI 호환 로컬 LLM 어댑터`
+- `[feat] 에이전트 레지스트리: 사용자 등록·숨김·상태 보관`
+- `[feat] 에이전트 등록·재확인 API와 세션 시작 전 상태 확인`
+- `[feat] 사이드바 에이전트 상태 줄과 사용 불가 사유 표시`
+- `[feat] 웹 에이전트 관리 창(추가·수정·숨김·연결 테스트)`
+- `[fix] 관리 창 높이·기본 배지 클래스 충돌 수정`
+- `[docs] 에이전트 상태·등록 기록`
 - `[feat] 새 세션 토론/대결 탭과 대결 폼 UI`
 - `[feat] 후속 질문 라운드 선택 강조·직전 방식 기본값`
 - `[feat] 라운드 옵션 무제한(숨은 상한 50) 추가`

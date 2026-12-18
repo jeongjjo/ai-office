@@ -51,3 +51,7 @@
 - SessionManager 실행 자리 해제는 반드시 `release(run)`로 한다(준비 실패 포함). 준비 중에도 subscribe가 리스너를 붙이므로, `running = null`만 하면 그 SSE가 끊기지 않는다. `shutdown()` 이후엔 `closing`으로 새 실행을 거부한다.
 - 서버는 Host·Origin이 로컬(127.0.0.1·localhost·[::1])인 요청만 받는다(DNS 리바인딩 방지, `server/http.ts` `onRequest`). 다른 기기·도메인에서 접속하는 기능을 만들면 이 검사를 같이 바꿔야 한다. `app.inject` 기본 Host는 `localhost:80`이라 테스트는 통과한다.
 - 무제한 모드는 별도 필드가 없다: "합의 모드 + rounds 50(`UNLIMITED_ROUNDS`)"이 곧 무제한이다(`isUnlimited`). 숫자 모드(1~5)나 합의 상한(10)을 50과 겹치게 바꾸면 무제한으로 오인된다.
+- 로그인 판정(실측): `claude auth status`는 JSON `loggedIn`(로그아웃이면 종료코드 1), `codex login status`는 로그아웃이면 "Not logged in" + 종료코드 1. 로그아웃 재현은 `CLAUDE_CONFIG_DIR`/`CODEX_HOME`을 빈 폴더로 주면 된다(실제 로그인 안 건드림).
+- 에이전트 목록은 `AgentRegistry`(기본 `agents.json` + 사용자 `data/agents.json`)가 가진다. 삭제는 없고 숨김만 있다(기존 세션 화면이 이름·색을 씀). 새 어댑터 종류는 `checkStatus()`를 구현하고 `defaultFactory`·`validateAgentInput`에 추가한다.
+- 로컬 LLM(openai-compat) resumeId = `data/llm-threads/<id>.json` 대화 기록 파일 키. 지우면 후속 질문은 전체 기록 폴백으로 새로 시작한다. 데모는 `data/demo-agents.json`·`data/demo-llm-threads`.
+- 전역 `dialog` CSS는 모바일 서랍용(높이 100dvh)이다. 다른 modal dialog는 클래스로 덮어쓰고 `height: fit-content`를 줘야 한다(UA modal은 `inset: 0`이라 auto면 늘어남). `.badge`는 세션 상태 배지 전용.
