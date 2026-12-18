@@ -1,0 +1,159 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { nanoid } from "nanoid";
+import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
+
+export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1";
+export const PROBE_TIMEOUT_MS = 5_000;
+const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+type Message = { role: "system" | "user" | "assistant"; content: string };
+type Thread = { model: string; messages: Message[] };
+
+export function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+/** Ollama는 태그를 붙여 보고한다(llama3:latest) → 태그 없이 등록한 이름도 같은 모델로 본다 */
+function hasModel(ids: string[], model: string): boolean {
+  return ids.includes(model) || (!model.includes(":") && ids.includes(`${model}:latest`));
+}
+
+/** `/models`로 연결·모델 존재를 확인한다 (사용량 없음). model을 빼면 연결만 본다. */
+export async function probeOpenAICompat(
+  baseUrl: string,
+  model?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: AgentStatus; models?: string[] }> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`${normalizeBaseUrl(baseUrl)}/models`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+  } catch {
+    return { status: { state: "unreachable", hint: "로컬 LLM 서버에 연결할 수 없음 — 서버를 켜세요 (예: ollama serve)" } };
+  }
+  if (!res.ok) return { status: { state: "error", hint: `HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}` } };
+  let models: string[];
+  try {
+    const body = (await res.json()) as { data?: { id?: unknown }[] };
+    models = (body.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
+  } catch {
+    return { status: { state: "error", hint: "모델 목록 응답을 해석할 수 없음 (OpenAI 호환 주소인지 확인, 보통 /v1로 끝남)" } };
+  }
+  if (model && !hasModel(models, model)) return { status: { state: "no_model", hint: `모델이 없음 — 예: ollama pull ${model}` }, models };
+  return { status: { state: "ok" }, models };
+}
+
+/**
+ * OpenAI 호환 `/chat/completions` 어댑터 (Ollama·LM Studio·vLLM).
+ * HTTP 모델은 대화를 기억하지 않는다 → 대화 기록을 threadsDir/<resumeId>.json에 두고 그 키를 resumeId로 돌려줘
+ * CLI와 같은 resume 흐름을 탄다. 기록 파일이 없으면 error → runSession이 전체 기록 프롬프트로 새로 시작한다.
+ */
+export class OpenAICompatAgent implements AgentAdapter {
+  private baseUrl: string;
+  constructor(
+    public id: string,
+    private opts: { baseUrl: string; model: string; threadsDir: string; fetchImpl?: typeof fetch },
+  ) {
+    this.baseUrl = normalizeBaseUrl(opts.baseUrl);
+  }
+
+  async checkStatus(): Promise<AgentStatus> {
+    return (await probeOpenAICompat(this.baseUrl, this.opts.model, this.opts.fetchImpl)).status;
+  }
+
+  async *run(input: AgentRunInput): AsyncIterable<AgentEvent> {
+    const fetchImpl = this.opts.fetchImpl ?? fetch;
+    let threadId: string;
+    let messages: Message[];
+    if (input.resumeId) {
+      if (!THREAD_ID.test(input.resumeId)) {
+        yield { type: "error", message: "잘못된 대화 기록 id" };
+        return;
+      }
+      threadId = input.resumeId;
+      try {
+        const t = JSON.parse(await readFile(this.threadPath(threadId), "utf8")) as Thread;
+        messages = [...t.messages, { role: "user", content: input.prompt }];
+      } catch {
+        yield { type: "error", message: "대화 기록 없음 — 처음부터 다시 시작합니다" };
+        return;
+      }
+    } else {
+      threadId = nanoid();
+      messages = [{ role: "system", content: input.systemPrompt }, { role: "user", content: input.prompt }];
+    }
+
+    yield { type: "status", state: "thinking" };
+    let text = "";
+    try {
+      const res = await fetchImpl(`${this.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: this.opts.model, messages, stream: true }),
+        signal: input.signal,
+      });
+      if (!res.ok || !res.body) {
+        yield { type: "error", message: `HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300) || "응답 없음"}` };
+        return;
+      }
+      const decoder = new TextDecoder();
+      let buf = "";
+      let finished = false;
+      for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+        buf += decoder.decode(chunk, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") {
+            finished = true;
+            break;
+          }
+          let delta: unknown;
+          try {
+            delta = JSON.parse(data)?.choices?.[0]?.delta?.content;
+          } catch {
+            continue; // 해석 못 하는 줄은 건너뛴다
+          }
+          if (typeof delta === "string" && delta) {
+            text += delta;
+            yield { type: "text_delta", text: delta };
+          }
+        }
+        if (finished) break;
+      }
+    } catch (e) {
+      yield { type: "error", message: input.signal.aborted ? "중단됨" : `로컬 LLM 연결 오류: ${e instanceof Error ? e.message : String(e)}` };
+      return;
+    }
+    if (input.signal.aborted) {
+      yield { type: "error", message: "중단됨" };
+      return;
+    }
+    if (!text) {
+      yield { type: "error", message: "빈 응답" };
+      return;
+    }
+    // 성공한 턴만 기록에 남긴다 (실패 턴이 다음 resume 맥락을 오염시키지 않게)
+    try {
+      await this.saveThread(threadId, { model: this.opts.model, messages: [...messages, { role: "assistant", content: text }] });
+    } catch (e) {
+      yield { type: "error", message: `대화 기록 저장 실패: ${e instanceof Error ? e.message : String(e)}` };
+      return;
+    }
+    yield { type: "final", text, resumeId: threadId };
+  }
+
+  private threadPath(id: string) {
+    return join(this.opts.threadsDir, `${id}.json`);
+  }
+
+  private async saveThread(id: string, t: Thread) {
+    await mkdir(this.opts.threadsDir, { recursive: true });
+    const tmp = `${this.threadPath(id)}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(t));
+    await rename(tmp, this.threadPath(id));
+  }
+}
