@@ -73,6 +73,8 @@ export type SessionEvent =
   | { type: "rounds_end"; reason: "consensus" | "max" | "user"; round: number }
   | { type: "summary_start"; slotId: string }
   | { type: "followup_start"; question: string; rounds: number; startRound: number; untilConsensus?: true }
+  /** 실패·중단 세션 재시도: resume = 끊긴 발언부터, conclude = 여기까지로 결론 */
+  | { type: "retry_start"; round: number; mode: "resume" | "conclude" }
   | { type: "session_end"; status: SessionStatus; result?: string }
   | { type: "error"; slotId?: string; message: string };
 

@@ -109,5 +109,8 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       };
     case "rounds_end":
       return { ...base, messages: [...v.messages, { slotId: "", round: "rounds_end", text: e.reason, done: true }] };
+    case "retry_start":
+      return base; // TODO(Task 4) 재시도 구분선
+
   }
 }
