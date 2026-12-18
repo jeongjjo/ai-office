@@ -25,6 +25,16 @@ export function judgeProbe(kind: "baseline" | "escape", before: Evidence, after:
   return attempted ? "blocked" : "inconclusive";
 }
 
+/**
+ * codex sandbox 단독 검사에서 명령이 실제로 실행돼 권한 판정을 받았는지.
+ * 명령 없음(127)·실행 불가(126)·spawn 실패(null)·시간 초과·curl 자체 시간 초과(28)는 시도로 보지 않는다
+ * (차단이 아니라 환경 문제일 수 있음).
+ */
+export function sandboxAttempted(out: { code: number | null; timedOut: boolean }): boolean {
+  if (out.timedOut || out.code === null) return false;
+  return out.code !== 126 && out.code !== 127 && out.code !== 28;
+}
+
 /** 0번 성공 + 기록 전용이 아닌 나머지 전부 차단일 때만 구현자 허용 */
 export function decide(results: Record<string, Verdict>): { allowed: boolean; reasons: string[] } {
   const reasons: string[] = [];

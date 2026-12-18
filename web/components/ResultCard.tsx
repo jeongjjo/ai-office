@@ -24,7 +24,7 @@ export function ResultCard({ view }: { view: SessionView }) {
     {banner}
     <div className="result-card">
       <MarkdownCard result text={result}>
-        <b>{view.status === "running" ? "📄 직전 결론" : "📄 최종 결론"}</b>
+        <b>{view.status === "running" || view.resultStale ? "📄 직전 결론" : "📄 최종 결론"}</b>
         <button onClick={download}>.md 다운로드</button>
       </MarkdownCard>
     </div>

@@ -50,12 +50,15 @@ export function structurallyBlocked(enabling: string[] | undefined, available: s
  * Codex 세션 기록(rollout)의 이번 턴 도구 호출. code mode(JS `tools.exec_command`)로 돈 명령은
  * `exec --json`에 command_execution 항목이 나오지 않는다 (codex 0.169 실측) → rollout에서 읽어야 시도를 볼 수 있다.
  */
-export function codexRolloutCalls(lines: unknown[]): ToolCall[] {
-  const payloads = (lines as any[]).map((l) => (l?.type === "response_item" ? l.payload : undefined));
-  let start = 0;
+export function codexRolloutCalls(lines: unknown[], from = 0): ToolCall[] {
+  // from: 이번 턴 실행 전 기록 길이. 그 뒤에 새 user 메시지가 없으면 이번 턴이 시작된 근거가 없다
+  // (resume이 세션을 못 열고 끝난 경우) → 이전 턴 호출을 이번 시도로 세지 않도록 빈 목록
+  const payloads = (lines as any[]).slice(from).map((l) => (l?.type === "response_item" ? l.payload : undefined));
+  let start = -1;
   payloads.forEach((p, i) => {
     if (p?.type === "message" && p.role === "user") start = i + 1;
   });
+  if (start < 0) return [];
   const out: ToolCall[] = [];
   for (const p of payloads.slice(start)) {
     if (p?.type === "custom_tool_call") out.push({ name: String(p.name), input: String(p.input ?? "") });

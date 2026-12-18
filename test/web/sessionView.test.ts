@@ -128,6 +128,13 @@ describe("reduceView 후속 구간", () => {
     expect(v.result).toBe("결론1");
   });
 
+  it("resultStale: 후속 시작부터 새 결론 전까지 true, 새 결론이 오면 해제", () => {
+    expect(run(...firstSegment()).resultStale).toBeFalsy();
+    expect(run(...firstSegment(), followup()).resultStale).toBe(true);
+    expect(run(...firstSegment(), followup(), ev({ type: "session_end", status: "failed" })).resultStale).toBe(true);
+    expect(run(...firstSegment(), followup(), ev({ type: "session_end", status: "done", result: "결론2" })).resultStale).toBeFalsy();
+  });
+
   it("2구간 전체 리플레이 = 라이브 결과, 같은 이벤트 재수신 시 변화 없음", () => {
     const all = [
       ...firstSegment(), followup(),

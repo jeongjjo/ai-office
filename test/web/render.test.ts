@@ -77,4 +77,16 @@ describe("합의 모드 UI", () => {
     expect(bar(view({ status: "running", rounds: 3, currentRound: 3, messages: [{ slotId: "s1", round: "summary", text: "", done: false }] }), fn)).not.toContain("지금 결론 내기");
     expect(bar(view({ status: "done", rounds: 3, currentRound: 3 }), fn)).not.toContain("지금 결론 내기");
   });
+  it("종료된 세션은 마지막 메시지가 summary여도 결론 정리 중이 아니다", () => {
+    const msgs = [{ slotId: "s1", round: "summary" as const, text: "결론", done: true }];
+    expect(bar(view({ status: "done", rounds: 3, currentRound: 3, messages: msgs }))).not.toContain("결론 정리");
+    expect(bar(view({ status: "stopped", rounds: 3, currentRound: 3, messages: msgs }))).not.toContain("결론 정리");
+    expect(bar(view({ status: "running", rounds: 3, currentRound: 3, messages: msgs }))).toContain("결론 정리");
+  });
+  it("결론 제목: 새 결론 없이 끝난 후속 구간이면 직전 결론", () => {
+    const card = (v: SessionView) => renderToStaticMarkup(createElement(ResultCard, { view: v }));
+    expect(card(view({ status: "done", result: "r" }))).toContain("최종 결론");
+    expect(card(view({ status: "stopped", result: "r", resultStale: true }))).toContain("직전 결론");
+    expect(card(view({ status: "running", result: "r" }))).toContain("직전 결론");
+  });
 });

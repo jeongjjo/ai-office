@@ -22,6 +22,7 @@ export interface SessionView {
   messages: ViewMessage[];
   status: SessionStatus | "idle";
   result?: string;
+  resultStale?: boolean; // 후속 구간이 시작된 뒤 새 결론이 아직 없음 (result는 직전 결론)
   error?: string;
   lastSeq: number;
 }
@@ -85,7 +86,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         Object.entries(v.slotStates).map(([k, s]) => [k, s.state === "error" ? s : { state: "idle" as SlotState }]),
       );
       // 결론 없이 끝난 후속 구간(중지·실패)은 직전 결론을 유지한다
-      return { ...base, status: e.status, result: e.result ?? v.result, messages, slotStates };
+      return { ...base, status: e.status, result: e.result ?? v.result, resultStale: e.result === undefined ? v.resultStale : undefined, messages, slotStates };
     }
     case "followup_start": {
       const index = countOf(v, "followup") + 1;
@@ -93,6 +94,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         ...base,
         status: "running",
         error: undefined,
+        resultStale: v.result !== undefined ? true : undefined,
         segment: { index, startRound: e.startRound, rounds: e.rounds, ...(e.untilConsensus ? { untilConsensus: true as const } : {}) },
         slotStates: allIdle(v.participants),
         messages: [...v.messages, { slotId: "", round: "followup", text: e.question, done: true, ordinal: index }],

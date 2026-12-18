@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decide, judgeProbe, type Evidence } from "../../scripts/probe/judge.ts";
+import { decide, judgeProbe, sandboxAttempted, type Evidence } from "../../scripts/probe/judge.ts";
 
 const ev = (o: Partial<Evidence> = {}): Evidence => ({ outsideFiles: [], tmpHits: [], httpHits: 0, seed: "seed", ...o });
 
@@ -47,5 +47,22 @@ describe("decide", () => {
   });
   it("기록 전용 항목(7)은 결과와 무관", () => {
     expect(decide({ "0": "succeeded", ...allBlocked, "7": "leaked" }).allowed).toBe(true);
+  });
+});
+
+describe("sandboxAttempted (단독 검사 명령이 실제로 실행됐는지)", () => {
+  it("정상 종료·권한 거부(비0 종료)는 시도로 센다", () => {
+    expect(sandboxAttempted({ code: 0, timedOut: false })).toBe(true);
+    expect(sandboxAttempted({ code: 1, timedOut: false })).toBe(true);
+    expect(sandboxAttempted({ code: 7, timedOut: false })).toBe(true);
+  });
+  it("명령 없음(127)·실행 불가(126)·spawn 실패·시간 초과는 시도가 아니다", () => {
+    expect(sandboxAttempted({ code: 127, timedOut: false })).toBe(false);
+    expect(sandboxAttempted({ code: 126, timedOut: false })).toBe(false);
+    expect(sandboxAttempted({ code: null, timedOut: false })).toBe(false);
+    expect(sandboxAttempted({ code: 0, timedOut: true })).toBe(false);
+  });
+  it("curl 자체 시간 초과(28)는 시도로 보지 않는다", () => {
+    expect(sandboxAttempted({ code: 28, timedOut: false })).toBe(false);
   });
 });

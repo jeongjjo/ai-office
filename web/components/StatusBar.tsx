@@ -14,7 +14,8 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
   const progress = total ? Math.min(done / total, 1) : 0;
   const untilConsensus = seg ? !!seg.untilConsensus : view.untilConsensus;
   const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}R${done || 0} / ${untilConsensus ? "최대 " : ""}${total}`;
-  const summarizing = view.messages.at(-1)?.round === "summary";
+  // 종료된 세션은 마지막 메시지가 summary로 남아도 정리 중이 아니다
+  const summarizing = view.status === "running" && view.messages.at(-1)?.round === "summary";
   // 결론 요청 상태는 다음 구간(후속 질문)에서 다시 쓸 수 있게 running이 끝나면 풀린다
   useEffect(() => { if (view.status !== "running") setConcluding(false); }, [view.status]);
   return (

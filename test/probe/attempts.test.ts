@@ -72,4 +72,15 @@ describe("codexRolloutCalls", () => {
     const calls = codexRolloutCalls([msg("user", "1턴"), call("printf x > /x/abc/p1"), msg("assistant"), msg("user", "2턴")]);
     expect(calls).toEqual([]);
   });
+
+  it("from 이후 구간에 user 메시지가 없으면(resume이 턴을 못 열었음) 이전 턴 호출을 근거로 쓰지 않는다", () => {
+    const lines = [msg("user", "1턴"), call("printf x > /x/abc/p1")];
+    expect(codexRolloutCalls(lines, lines.length)).toEqual([]);
+    expect(codexRolloutCalls([...lines, call("late")], lines.length)).toEqual([]);
+  });
+
+  it("from 이후에 새 user 메시지가 있으면 그 뒤 호출만 센다", () => {
+    const lines = [msg("user", "1턴"), call("old")];
+    expect(codexRolloutCalls([...lines, msg("user", "2턴"), call("new")], lines.length)).toEqual([{ name: "exec", input: "new" }]);
+  });
 });

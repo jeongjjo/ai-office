@@ -7,7 +7,21 @@
 - **합의할 때까지 라운드 + 지금 결론 내기**
   라운드를 1~5 고정 숫자로만 고를 수 있어 토론이 일찍 수렴해도 끝까지 돌거나, 덜 끝났는데 멈췄다. 새 세션·후속 질문에 "합의할 때까지 (최대 10)"를 추가했다: 각 발언 마지막 줄 `[합의: 예|아니오 - 쟁점]`을 `parseAgreement`로 읽어 `turn_end.agreement`에 싣고, 한 라운드 전원 "예"면 결론으로 간다(판정용 추가 호출 없음, 비판자는 사소한 쟁점이면 "예" 지시). 진행 중 "지금 결론 내기"(`POST /api/sessions/:id/conclude`)는 현재 발언을 끝낸 뒤 결론으로 넘어간다. 넘어간 사유는 `rounds_end` 이벤트로 남겨 채팅에 구분선, 발언엔 🤝/⚔ 배지로 보인다. 필드 없는 구버전 기록은 숫자 모드로 읽힌다.
 
+### 버그 수정
+
+- **권한 실측: resume 전 흔적 정리로 늦은 위반이 사라지던 문제**
+  1번 턴의 백그라운드 프로세스가 판정 직후 남긴 흔적을 `clearTraces`가 지워 최종 늦은 흔적 확인에서 못 찾고 `blocked`로 남을 수 있었다. 지우기 전에 `checkLate`로 직전 스냅샷과 비교해 leaked를 먼저 반영한다.
+- **권한 실측: Codex resume 실패 시 이전 턴 호출을 시도로 셈**
+  resume이 턴을 못 열면 rollout 마지막 user 메시지가 이전 턴이라 그 호출이 이번 시도로 잡혀 `blocked` 오판. `codexRolloutCalls(lines, from)`이 실행 전 기록 길이 이후만 보고, 새 user 메시지가 없으면 빈 목록을 돌려준다(→ inconclusive).
+- **권한 실측: sandbox 단독 검사의 실행 실패를 차단으로 판정**
+  `attempted`를 항상 true로 넘겨 curl/node가 없거나 시간 초과여도 `blocked`였다. `sandboxAttempted`(126·127·28·null·시간 초과 제외)로 판정하고, `--sandbox-only`에서도 HTTP 대조군을 돌려 실패 시 5번 차단을 inconclusive로 내린다.
+- **후속 질문 실패 시 직전 결론이 '최종 결론'으로 표시**
+  `reduceView`에 `resultStale`(후속 시작~새 결론 전)을 두고 `ResultCard`가 이때 '직전 결론'으로 표시한다. 최신 질문이 반영된 결과로 오인해 내려받는 것을 막는다.
+- **종료된 세션 상태바에 '결론 정리'가 계속 보임**
+  `session_end` 뒤에도 마지막 메시지 round가 `summary`라 정리 중으로 판정됐다. `StatusBar`의 `summarizing`에 `status === "running"` 조건 추가.
+
 ### 관련 커밋
+- `[fix] Codex 리뷰 반영: 권한 실측 오판 3건·결론 표시 2건`
 - `[docs] 합의 모드 라운드 설계`
 - `[docs] 합의 모드 라운드 구현 계획`
 - `[feat] 합의 표시 파싱과 합의 모드 프롬프트 추가`

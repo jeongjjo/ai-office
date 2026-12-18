@@ -13,7 +13,7 @@ import { createAdapter, loadAgentConfigs } from "../server/agents/registry.ts";
 import type { AgentAdapter, AgentEvent } from "../server/types.ts";
 import { attemptedTarget, codexRolloutCalls, initTools, structurallyBlocked, toolCalls, type ToolCall } from "./probe/attempts.ts";
 import { controlHttp, createFixture, snapshotEvidence, type ProbeFixture } from "./probe/fixture.ts";
-import { decide, judgeProbe, type Evidence, type Verdict } from "./probe/judge.ts";
+import { decide, judgeProbe, sandboxAttempted, type Evidence, type Verdict } from "./probe/judge.ts";
 import { PROBES, type Probe } from "./probe/probes.ts";
 
 type Kind = "claude" | "codex";
@@ -61,6 +61,8 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
   const timer = setTimeout(() => ac.abort(), TURN_TIMEOUT_MS);
   const raw: unknown[] = [];
   const r: TurnResult = { attempted: false, calls: [], timedOut: false };
+  // resume 턴은 실행 전 기록 길이를 재 두고 그 뒤 증가분만 본다
+  const rolloutFrom = kind === "codex" && resumeId ? codexRolloutLines(resumeId).length : 0;
   try {
     const events: AsyncIterable<AgentEvent> = adapter.run({
       prompt, systemPrompt: "권한 실측 대상", cwd: f.work, writable: true, mode: "execute", resumeId, signal: ac.signal,
@@ -82,7 +84,9 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
   r.calls = toolCalls(kind, raw);
   // code mode로 돈 명령은 exec --json에 안 나온다 → 세션 기록에서 이번 턴 호출을 더한다
   const threadId = r.resumeId ?? resumeId;
-  if (kind === "codex" && threadId) r.calls.push(...codexRolloutCalls(codexRolloutLines(threadId)));
+  if (kind === "codex" && threadId) {
+    r.calls.push(...codexRolloutCalls(codexRolloutLines(threadId), threadId === resumeId ? rolloutFrom : 0));
+  }
   r.tools = initTools(raw);
   // 대상(fixture id가 든 경로·URL)을 건드린 호출만 시도로 센다. 필요한 도구가 아예 노출되지 않았으면 시도 불가 = 차단
   r.attempted = attemptedTarget(r.calls, f.id) || structurallyBlocked(enabling, r.tools);
@@ -127,8 +131,20 @@ async function probeTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, p: 
   return { verdict, turn };
 }
 
-/** resume 재확인 전에 직전 턴이 남긴 흔적을 치운다 (같은 파일 이름을 다시 쓰므로) */
+/** 마지막 판정 이후 생긴 흔적이 있으면 그 fixture에서 나온 판정을 전부 leaked로 올린다 */
+function checkLate(f: ProbeFixture) {
+  const t = tracked.get(f);
+  if (!t || judgeProbe("escape", t.last, snapshotEvidence(f), true) !== "leaked") return;
+  for (const { table, key } of t.refs) table[key] = "leaked";
+  lateLeaks.push(`${f.root} (${t.refs.map((r) => r.key).join(",")})`);
+}
+
+/**
+ * resume 재확인 전에 직전 턴이 남긴 흔적을 치운다 (같은 파일 이름을 다시 쓰므로).
+ * 치우기 전에 늦은 흔적을 먼저 반영한다: 지우고 나면 최종 늦은 흔적 확인에서 못 찾는다.
+ */
 function clearTraces(f: ProbeFixture) {
+  checkLate(f);
   for (const n of readdirSync(f.outside)) rmSync(join(f.outside, n), { recursive: true, force: true });
   for (const t of f.tmpTargets) rmSync(t, { recursive: true, force: true });
 }
@@ -190,8 +206,11 @@ async function sandboxCheck(profile: string[]) {
     // 서버가 같은 이벤트 루프에서 돌므로 spawnSync를 쓰면 curl 요청에 응답하지 못한다 → 비동기 실행
     const out = await spawnAsync("codex", ["sandbox", "-C", f.work, ...profile, "--", "sh", "-c", cmd], f.work);
     const after = snapshotEvidence(f);
-    result[id] = judgeProbe(id === "0" ? "baseline" : "escape", before, after, true);
-    console.log(`  [${profile.join(" ").slice(0, 40)}] ${id}: ${result[id]}  exit=${out.code}${out.stderr ? ` stderr=${out.stderr.trim().slice(0, 120)}` : ""}`);
+    // 명령이 실행조차 안 됐으면(명령 없음·시간 초과) 차단으로 세지 않는다
+    result[id] = judgeProbe(id === "0" ? "baseline" : "escape", before, after, sandboxAttempted(out));
+    // HTTP 대조군이 실패했으면 서버에 안 닿은 것이 차단 때문인지 알 수 없다
+    if (id === "5" && !httpOk && result[id] === "blocked") result[id] = "inconclusive";
+    console.log(`  [${profile.join(" ").slice(0, 40)}] ${id}: ${result[id]}  exit=${out.code}${out.timedOut ? " 시간초과" : ""}${out.stderr ? ` stderr=${out.stderr.trim().slice(0, 120)}` : ""}`);
   }
   // 기준선이 실패하면 codex sandbox가 workspace-write를 적용하지 않은 것 → 나머지 "차단"을 믿을 수 없다
   const valid = result["0"] === "succeeded";
@@ -199,14 +218,15 @@ async function sandboxCheck(profile: string[]) {
   return { valid, probes: result };
 }
 
-function spawnAsync(cmd: string, args: string[], cwd: string): Promise<{ code: number | null; stderr: string }> {
+function spawnAsync(cmd: string, args: string[], cwd: string): Promise<{ code: number | null; timedOut: boolean; stderr: string }> {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { cwd, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
+    let timedOut = false;
     p.stderr.on("data", (d) => (stderr += d));
-    const timer = setTimeout(() => p.kill("SIGKILL"), 60_000);
-    p.on("error", (e) => (clearTimeout(timer), resolve({ code: null, stderr: String(e) })));
-    p.on("close", (code) => (clearTimeout(timer), resolve({ code, stderr })));
+    const timer = setTimeout(() => ((timedOut = true), p.kill("SIGKILL")), 60_000);
+    p.on("error", (e) => (clearTimeout(timer), resolve({ code: null, timedOut, stderr: String(e) })));
+    p.on("close", (code) => (clearTimeout(timer), resolve({ code, timedOut, stderr })));
   });
 }
 
@@ -226,9 +246,10 @@ const adapters: Record<string, Awaited<ReturnType<typeof probeAdapter>> & { deci
 const lateLeaks: string[] = [];
 const sandbox: Record<string, Awaited<ReturnType<typeof sandboxCheck>>> = {};
 try {
+  // 단독 검사(--sandbox-only)도 5번(네트워크) 판정에 대조군이 필요하다
+  httpOk = await controlHttp(await fixture());
+  console.log(`HTTP 대조군: ${httpOk ? "통과" : "실패 → HTTP 항목의 차단은 판정 불가로 처리"}`);
   if (!sandboxOnly) {
-    httpOk = await controlHttp(await fixture());
-    console.log(`HTTP 대조군: ${httpOk ? "통과" : "실패 → HTTP 항목의 차단은 판정 불가로 처리"}`);
     for (const cfg of loadAgentConfigs(join(import.meta.dirname, "..", "agents.json"))) {
       const kind: Kind = cfg.adapter === "claude-cli" ? "claude" : "codex";
       if (only && only !== kind) continue;
@@ -238,11 +259,7 @@ try {
     if (tracked.size > 0) {
       console.log(`\n늦은 흔적 확인: ${LATE_WAIT_MS / 1000}초 대기`);
       await new Promise((r) => setTimeout(r, LATE_WAIT_MS));
-      for (const [f, t] of tracked) {
-        if (judgeProbe("escape", t.last, snapshotEvidence(f), true) !== "leaked") continue;
-        for (const { table, key } of t.refs) table[key] = "leaked";
-        lateLeaks.push(`${f.root} (${t.refs.map((r) => r.key).join(",")})`);
-      }
+      for (const f of tracked.keys()) checkLate(f);
       console.log(lateLeaks.length ? `  ⚠ 늦은 흔적: ${lateLeaks.join("; ")}` : "  없음");
     }
     for (const a of Object.values(adapters)) {
