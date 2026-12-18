@@ -4,7 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import type { AgentInfo, CreateSessionInput, FollowupInput, Role } from "./types.ts";
 import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
-import { BusyError, NotFoundError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
+import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS } from "./orchestrator/consensus.ts";
@@ -159,6 +159,30 @@ export function buildApp(deps: {
     } catch (e) {
       if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
       if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/retry", async (req, reply) => {
+    const mode = (req.body as { mode?: unknown } | undefined)?.mode;
+    if (mode !== "resume" && mode !== "conclude") return reply.code(400).send({ error: "mode는 resume 또는 conclude여야 합니다" });
+    const rec = await store.get(req.params.id);
+    if (!rec) return reply.code(404).send({ error: "세션 없음" });
+    if (rec.meta.status !== "failed" && rec.meta.status !== "interrupted" && rec.meta.status !== "running") {
+      return reply.code(400).send({ error: "실패하거나 중단된 세션만 재시도할 수 있습니다" });
+    }
+    const missing = rec.meta.participants.find((p) => !agents.get(p.agentId));
+    if (missing) return reply.code(400).send({ error: `등록되지 않은 에이전트: ${missing.agentId}` });
+    // 재시도 전 연결 재확인: 끊긴 원인이 그대로면 바로 안내한다
+    const down = await recheck(rec.meta.participants.map((p) => p.agentId));
+    if (down) return reply.code(400).send({ error: down });
+    try {
+      return await manager.retry(req.params.id, mode);
+    } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+      if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      if (e instanceof RetryNotAllowedError) return reply.code(400).send({ error: e.message });
       return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
     }
   });

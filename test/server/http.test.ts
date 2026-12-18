@@ -364,3 +364,53 @@ describe("에이전트 API", () => {
     expect(res.statusCode).toBe(403);
   });
 });
+
+describe("POST /api/sessions/:id/retry", () => {
+  const retry = (id: string, payload: unknown) => app.inject({ method: "POST", url: `/api/sessions/${id}/retry`, payload: payload as any });
+  async function failed() {
+    let down = true;
+    const codex = new FakeAgent("codex", () => (down ? [{ type: "error", message: "끊김" }] : [{ type: "final", text: "x" }]));
+    const m = await make({ claude: quick("claude"), codex });
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
+    await waitFor(() => m.manager.runningId() === null);
+    down = false;
+    return { ...m, id };
+  }
+
+  it("mode 누락·잘못된 값 400", async () => {
+    const { id } = await failed();
+    expect((await retry(id, {})).statusCode).toBe(400);
+    expect((await retry(id, { mode: "again" })).statusCode).toBe(400);
+  });
+
+  it("없는 세션 404", async () => {
+    await make();
+    expect((await retry("nope", { mode: "resume" })).statusCode).toBe(404);
+  });
+
+  it("완료 세션 400 + 안내", async () => {
+    const m = await make();
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input() })).json();
+    await waitFor(() => m.manager.runningId() === null);
+    const res = await retry(id, { mode: "resume" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("실패하거나 중단된 세션만 재시도할 수 있습니다");
+  });
+
+  it("실패 세션 재시도 200 → done", async () => {
+    const { id, manager, store } = await failed();
+    const res = await retry(id, { mode: "resume" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ id });
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.meta.status).toBe("done");
+  });
+
+  it("참가 에이전트가 아직 끊겨 있으면 400 + 안내", async () => {
+    const { id, adapters } = await failed();
+    adapters.codex.status = AUTH;
+    const res = await retry(id, { mode: "resume" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("Codex: 터미널에서 codex login");
+  });
+});

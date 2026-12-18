@@ -6,6 +6,7 @@ import type { SessionStore } from "./store/sessionStore.ts";
 import { assignSlots } from "./orchestrator/participants.ts";
 import { runSession, type RunSessionOptions } from "./orchestrator/runSession.ts";
 import { restoreHistory } from "./orchestrator/history.ts";
+import { planRetry, type RetryMode } from "./orchestrator/retry.ts";
 
 export class BusyError extends Error {
   constructor() {
@@ -18,6 +19,9 @@ export class NotFoundError extends Error {
     super("세션 없음");
   }
 }
+
+/** 재시도할 수 없는 세션 (실패·중단이 아니거나 재개 위치를 못 찾음) */
+export class RetryNotAllowedError extends Error {}
 
 export class ShuttingDownError extends Error {
   constructor() {
@@ -126,9 +130,41 @@ export class SessionManager {
     return { id };
   }
 
+  /**
+   * 실패·중단 세션 재시도: 끊긴 발언부터(resume) 또는 여기까지로 결론(conclude).
+   * 재개 위치는 저장된 이벤트로 계산한다(planRetry) → 서버 재시작 뒤에도 기록만으로 이어간다.
+   */
+  async retry(id: string, mode: RetryMode): Promise<{ id: string }> {
+    if (this.closing) throw new ShuttingDownError();
+    if (this.running) throw new BusyError();
+    const run = this.occupy(id);
+    try {
+      const rec = await this.deps.store.get(id);
+      if (!rec) throw new NotFoundError();
+      const { meta } = rec;
+      if (meta.status === "running") throw new BusyError();
+      if (meta.status !== "failed" && meta.status !== "interrupted") throw new RetryNotAllowedError("실패하거나 중단된 세션만 재시도할 수 있습니다");
+      const plan = planRetry(rec.events, meta.participants);
+      if (typeof plan === "string") throw new RetryNotAllowedError(plan);
+      const history = restoreHistory(rec.events, meta.participants);
+      const workspaceDir = join(this.deps.workspaceRoot, id);
+      await mkdir(workspaceDir, { recursive: true });
+      await this.deps.store.reopen(id);
+      this.launch(run, {
+        topic: meta.topic, participants: meta.participants, rounds: plan.rounds, untilConsensus: plan.untilConsensus,
+        workspaceDir, referenceDir: meta.referenceDir,
+        retry: { plan, mode, history, resumeIds: { ...meta.resumeIds } },
+      });
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+    return { id };
+  }
+
   private launch(
     run: Running,
-    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "workspaceDir" | "referenceDir" | "resume">,
+    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "workspaceDir" | "referenceDir" | "resume" | "retry">,
   ) {
     const { id } = run;
     const emit = (e: SessionEvent) => {
