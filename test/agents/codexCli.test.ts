@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CODEX_WRITE_CONFIG, buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
+import { CODEX_ISOLATION_ARGS, CODEX_WRITE_CONFIG, buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
@@ -43,13 +43,29 @@ describe("buildCodexArgs", () => {
 
   it("참고 폴더가 있으면 셸을 켜 둔다 (Codex는 셸로만 파일을 읽는다, 쓰기는 read-only 샌드박스가 막음)", () => {
     const args = buildCodexArgs({ ...base, referenceDir: "/repo" });
-    expect(args).not.toContain("--disable");
+    expect(args.join(" ")).not.toContain("--disable shell_tool");
     expect(args.join(" ")).toContain('-c sandbox_mode="read-only"');
   });
 
   it("model이 있으면 -m을 붙인다", () => {
     const args = buildCodexArgs(base, "gpt-x");
     expect(args.slice(args.indexOf("-m"), args.indexOf("-m") + 2)).toEqual(["-m", "gpt-x"]);
+  });
+});
+
+describe("buildCodexArgs 격리", () => {
+  it("모든 경로(토론·참고 폴더·구현자 × 새 턴·resume)에 격리 플래그", () => {
+    const cases: Array<typeof base & { resumeId?: string; referenceDir?: string; writable?: boolean }> = [
+      base, { ...base, resumeId: "tid" },
+      { ...base, referenceDir: "/repo" }, { ...base, referenceDir: "/repo", resumeId: "tid" },
+      { ...base, writable: true }, { ...base, writable: true, resumeId: "tid" },
+    ];
+    for (const c of cases) {
+      const args = buildCodexArgs(c);
+      expect(args.join(" ")).toContain(CODEX_ISOLATION_ARGS.join(" "));
+      expect(args.at(-1)).toBe("-");
+      if (c.resumeId) expect(args.slice(-2)).toEqual(["tid", "-"]);
+    }
   });
 });
 

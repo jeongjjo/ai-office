@@ -22,11 +22,19 @@ export const CODEX_WRITE_CONFIG: string[] = [
   "-c", 'web_search="disabled"',
 ];
 
+/**
+ * 격리 플래그(토론·구현자, 새 턴·resume 전부). codex 0.169 실측(docs/superpowers/specs/2026-12-21-codex-mcp-isolation-design.md):
+ * - `--ignore-user-config`: 사용자 config.toml의 MCP 서버·플러그인과, 사용자가 신뢰한 폴더의 `.codex/config.toml`
+ *   (샌드박스 밖에서 MCP 명령을 실행함)을 함께 끊는다. 인증은 CODEX_HOME 그대로.
+ * - `--disable apps`: 계정 단위 ChatGPT 앱 커넥터(codex_apps MCP)는 config와 무관하게 붙으므로 따로 끈다.
+ */
+export const CODEX_ISOLATION_ARGS: string[] = ["--ignore-user-config", "--disable", "apps"];
+
 export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
   const common = input.writable
-    ? ["--json", ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
-    : ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+    ? ["--json", ...CODEX_ISOLATION_ARGS, ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
+    : ["--json", ...CODEX_ISOLATION_ARGS, "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
   // read-only 샌드박스는 쓰기만 막고 셸 명령 실행은 허용한다. 참고 폴더가 없으면 읽을 것도 없으니 셸 도구를 끈다.
   // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
   // 구현자는 셸로 파일을 읽고 고치므로 항상 켠다.
