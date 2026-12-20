@@ -53,10 +53,18 @@ export async function checkClaudeStatus(exec: Exec = execCommand): Promise<Agent
   return { state: "error", hint: `로그인 상태를 알 수 없음: ${r.stdout.trim().slice(0, 200) || `종료 코드 ${r.code}`}` };
 }
 
+/** Codex 격리 플래그(codexCli.ts CODEX_ISOLATION_ARGS). 이걸 모르는 구버전은 사용자 MCP를 막을 수 없어 발언자로 쓰지 않는다 */
+export const CODEX_REQUIRED_FLAG = "--ignore-user-config";
+
 /** 로그인 확인: `codex login status`는 로그아웃이면 "Not logged in" + 종료코드 1 (실측). */
 export async function checkCodexStatus(exec: Exec = execCommand): Promise<AgentStatus> {
   const installed = await checkInstalled(exec, "codex", "Codex CLI 설치 필요 — npm i -g @openai/codex");
   if (installed) return installed;
+  // 버전 숫자 대신 도움말에 플래그가 있는지로 판정한다 (기능 기준)
+  const help = await exec("codex", ["exec", "--help"], CHECK_TIMEOUT_MS);
+  if (help.failure === "timeout") return TIMEOUT_STATUS;
+  if (help.failure === "spawn" || help.code !== 0) return { state: "error", hint: "codex exec --help 실패" };
+  if (!help.stdout.includes(CODEX_REQUIRED_FLAG)) return { state: "error", hint: `Codex CLI 업데이트 필요 (${CODEX_REQUIRED_FLAG} 미지원)` };
   const r = await exec("codex", ["login", "status"], CHECK_TIMEOUT_MS);
   if (r.failure === "timeout") return TIMEOUT_STATUS;
   if (r.code === 0) return { state: "ok" };

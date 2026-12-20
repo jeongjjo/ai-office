@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CODEX_ISOLATION_ARGS, CODEX_WRITE_CONFIG, buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
+import { CODEX_REQUIRED_FLAG } from "../../server/agents/status.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
@@ -66,6 +67,10 @@ describe("buildCodexArgs 격리", () => {
       expect(args.at(-1)).toBe("-");
       if (c.resumeId) expect(args.slice(-2)).toEqual(["tid", "-"]);
     }
+  });
+
+  it("상태 확인이 보는 플래그는 격리 플래그에 들어 있다", () => {
+    expect(CODEX_ISOLATION_ARGS).toContain(CODEX_REQUIRED_FLAG);
   });
 });
 
