@@ -6,8 +6,16 @@ const ITEM_LABELS: Record<string, string> = {
   web_search: "웹 검색",
   command_execution: "명령 실행",
   file_change: "파일 수정",
-  mcp_tool_call: "도구 호출",
 };
+
+/**
+ * MCP 호출 감시(2차 방어, 1차는 CODEX_ISOLATION_ARGS): 격리가 뚫려 MCP 도구가 호출되면 턴을 실패시킨다.
+ * error를 내면 runCli가 바로 프로세스 그룹을 정리한다. 한계: code mode(JS exec)로 부른 호출은 exec --json에 안 나와 못 본다.
+ */
+function blockMcp(item: any): AgentEvent[] | undefined {
+  if (item?.type !== "mcp_tool_call") return undefined;
+  return [{ type: "error", message: `MCP 도구 호출 차단: ${item.server ?? "?"}.${item.tool ?? "?"}` }];
+}
 
 /**
  * 구현자 샌드박스 설정(-c 쌍). B 기준: 명령은 허용하고, cwd 밖 쓰기와 네트워크를 막는다.
@@ -82,10 +90,14 @@ export function createCodexMapper(resumeId?: string): CodexMapper {
       case "turn.started":
         return [{ type: "status", state: "thinking" }];
       case "item.started": {
+        const blocked = blockMcp(o.item);
+        if (blocked) return blocked;
         const label = ITEM_LABELS[o.item?.type];
         return label ? [{ type: "status", state: "tool", detail: label }] : [];
       }
       case "item.completed": {
+        const blocked = blockMcp(o.item);
+        if (blocked) return blocked;
         if (o.item?.type === "reasoning") return [{ type: "status", state: "thinking" }];
         if (o.item?.type !== "agent_message" || !o.item.text) return [];
         lastMessage = o.item.text;

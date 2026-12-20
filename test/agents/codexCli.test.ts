@@ -171,3 +171,19 @@ describe("buildCodexArgs 구현자", () => {
     expect(buildCodexArgs({ ...base, writable: true }).join(" ")).toContain(CODEX_WRITE_CONFIG.join(" "));
   });
 });
+
+describe("createCodexMapper MCP 감시", () => {
+  const mcpItem = { type: "mcp_tool_call", server: "node_repl", tool: "js" };
+  it("item.started mcp_tool_call → error", () => {
+    expect(createCodexMapper()({ type: "item.started", item: mcpItem })).toEqual([{ type: "error", message: "MCP 도구 호출 차단: node_repl.js" }]);
+  });
+  it("item.completed만 와도 error", () => {
+    expect(createCodexMapper()({ type: "item.completed", item: mcpItem })).toEqual([{ type: "error", message: "MCP 도구 호출 차단: node_repl.js" }]);
+  });
+  it("서버·도구 이름이 없으면 ?", () => {
+    expect(createCodexMapper()({ type: "item.started", item: { type: "mcp_tool_call" } })).toEqual([{ type: "error", message: "MCP 도구 호출 차단: ?.?" }]);
+  });
+  it("다른 항목은 그대로", () => {
+    expect(createCodexMapper()({ type: "item.started", item: { type: "command_execution" } })).toEqual([{ type: "status", state: "tool", detail: "명령 실행" }]);
+  });
+});
