@@ -24,8 +24,20 @@ interface AgentBase {
 export type AgentConfig = AgentBase &
   ({ adapter: "claude-cli" | "codex-cli"; model?: string } | { adapter: "openai-compat"; baseUrl: string; model: string });
 
+/** 도구 사용 기록 종류: read 파일 읽기, search 파일 검색(Grep·Glob), command 셸 명령, web 웹 검색·읽기 */
+export type ToolKind = "read" | "search" | "command" | "web" | "other";
+
+/** 도구 대상(경로·명령·검색어) 최대 길이: 기록 파일 크기를 묶어 둔다 */
+export const TOOL_TARGET_MAX = 500;
+export const clipTarget = (s: string): string => (s.length > TOOL_TARGET_MAX ? `${s.slice(0, TOOL_TARGET_MAX - 1)}…` : s);
+
 export type AgentEvent =
   | { type: "status"; state: "thinking" | "tool"; detail?: string }
+  // 도구 사용 기록 (화면 표시용). 기록을 못 읽어도 턴은 실패시키지 않는다 → tool_notice로 안내만
+  | { type: "tool_start"; callId: string; kind: ToolKind; target: string }
+  // ok 없음 = 끝났지만 결과 미확인 (명령별 종료 코드를 확실히 짝지을 수 없을 때)
+  | { type: "tool_end"; callId: string; ok?: boolean; exitCode?: number }
+  | { type: "tool_notice"; message: string }
   | { type: "text_delta"; text: string }
   | { type: "final"; text: string; resumeId?: string }
   // fatal: 재시도해도 소용없는 실패(격리 차단 등) → resume 폴백 재시도 없이 바로 실패로 끝낸다
@@ -70,6 +82,9 @@ export type SessionEvent =
   | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true; independentFirst?: true }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
+  | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }
+  | { type: "tool_end"; slotId: string; callId: string; ok?: boolean; exitCode?: number }
+  | { type: "tool_notice"; slotId: string; message: string }
   | { type: "text_delta"; slotId: string; text: string; replace?: boolean } // replace: 재접속 복원용 전체 텍스트
   | { type: "turn_end"; slotId: string; round: number; text: string; agreement?: Agreement } // agreement: 합의 모드에서만
   /** 결론으로 넘어가는 이유 (숫자 모드 정상 종료는 기록하지 않음) */

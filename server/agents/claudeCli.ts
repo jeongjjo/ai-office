@@ -1,4 +1,4 @@
-import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
+import { clipTarget, type AgentAdapter, type AgentEvent, type AgentRunInput, type AgentStatus, type ToolKind } from "../types.ts";
 import { runCli } from "./runCli.ts";
 import { checkClaudeStatus } from "./status.ts";
 
@@ -57,10 +57,48 @@ export function mapClaudeLine(line: unknown): AgentEvent[] {
   return [];
 }
 
+/** 도구 호출 → 화면 표시용 종류·대상 */
+function toolTarget(name: string, input: any): { kind: ToolKind; target: string } {
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const where = str(input?.path) ? ` in ${input.path}` : "";
+  switch (name) {
+    case "Read": return { kind: "read", target: str(input?.file_path) || name };
+    case "Grep":
+    case "Glob": return { kind: "search", target: `${str(input?.pattern)}${where}` || name };
+    case "WebSearch": return { kind: "web", target: str(input?.query) || name };
+    case "WebFetch": return { kind: "web", target: str(input?.url) || name };
+    case "Bash": return { kind: "command", target: str(input?.command) || name };
+    default: return { kind: "other", target: name };
+  }
+}
+
+/**
+ * mapClaudeLine + 도구 기록. 도구 인자는 완성된 `assistant` 메시지에서 읽는다(stream_event 시작 블록은 input이 비어 있음).
+ * 같은 tool_use가 다시 와도 한 번만 내고, 숨긴 도구(ToolSearch)는 결과도 버린다.
+ */
+export function createClaudeMapper(): (line: unknown) => AgentEvent[] {
+  const seen = new Set<string>();
+  return (line) => {
+    const out = mapClaudeLine(line);
+    const o = line as any;
+    const content = (o?.type === "assistant" || o?.type === "user") && Array.isArray(o.message?.content) ? o.message.content : [];
+    for (const b of content) {
+      if (o.type === "assistant" && b?.type === "tool_use" && typeof b.id === "string" && !seen.has(b.id) && !HIDDEN_TOOLS.has(b.name)) {
+        seen.add(b.id);
+        const { kind, target } = toolTarget(String(b.name), b.input);
+        out.push({ type: "tool_start", callId: b.id, kind, target: clipTarget(target) });
+      } else if (o.type === "user" && b?.type === "tool_result" && seen.has(b.tool_use_id)) {
+        out.push({ type: "tool_end", callId: b.tool_use_id, ok: !b.is_error });
+      }
+    }
+    return out;
+  };
+}
+
 export class ClaudeCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
-    return runCli("claude", buildClaudeArgs(input, this.model), { cwd: input.cwd, signal: input.signal, stdin: input.prompt, onRawLine: input.onRawLine }, mapClaudeLine);
+    return runCli("claude", buildClaudeArgs(input, this.model), { cwd: input.cwd, signal: input.signal, stdin: input.prompt, onRawLine: input.onRawLine }, createClaudeMapper());
   }
   checkStatus(): Promise<AgentStatus> {
     return checkClaudeStatus();

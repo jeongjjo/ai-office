@@ -1,8 +1,9 @@
 import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
-import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
+import { clipTarget, type AgentAdapter, type AgentEvent, type AgentRunInput, type AgentStatus } from "../types.ts";
 import { runCli } from "./runCli.ts";
+import { codexSessionsDir, ROLLOUT_POLL_MS, RolloutTail, rolloutSize } from "./codexRollout.ts";
 import { checkCodexStatus } from "./status.ts";
 
 const ITEM_LABELS: Record<string, string> = {
@@ -100,7 +101,7 @@ export function codexCwd(input: Pick<AgentRunInput, "cwd" | "referenceDir" | "wr
   return input.referenceDir ?? input.cwd;
 }
 
-export type CodexMapper = ((line: unknown) => AgentEvent[]) & { lastError(): string | undefined };
+export type CodexMapper = ((line: unknown) => AgentEvent[]) & { lastError(): string | undefined; threadId(): string | undefined };
 
 /**
  * Codex는 델타가 없고 한 턴에 agent_message가 여러 개 올 수 있어 상태가 필요하다. final = 마지막 agent_message.
@@ -125,12 +126,18 @@ export function createCodexMapper(resumeId?: string): CodexMapper {
         const blocked = blockMcp(o.item);
         if (blocked) return blocked;
         const label = ITEM_LABELS[o.item?.type];
-        return label ? [{ type: "status", state: "tool", detail: label }] : [];
+        const status: AgentEvent[] = label ? [{ type: "status", state: "tool", detail: label }] : [];
+        // 도구 기록: 웹 검색만 여기서 낸다. 명령은 실행 기록 파일(codexRollout)이 맡는다 (code mode 명령은 여기에 안 나와서 출처를 하나로)
+        if (o.item?.type === "web_search" && typeof o.item.id === "string") {
+          status.push({ type: "tool_start", callId: o.item.id, kind: "web", target: clipTarget(String(o.item.query || "웹 검색")) });
+        }
+        return status;
       }
       case "item.completed": {
         const blocked = blockMcp(o.item);
         if (blocked) return blocked;
         if (o.item?.type === "reasoning") return [{ type: "status", state: "thinking" }];
+        if (o.item?.type === "web_search" && typeof o.item.id === "string") return [{ type: "tool_end", callId: o.item.id, ok: true }];
         if (o.item?.type !== "agent_message" || !o.item.text) return [];
         lastMessage = o.item.text;
         return [{ type: "text_delta", text: (messageCount++ > 0 ? "\n\n" : "") + o.item.text }];
@@ -146,7 +153,7 @@ export function createCodexMapper(resumeId?: string): CodexMapper {
         return [];
     }
   };
-  return Object.assign(map, { lastError: () => lastError });
+  return Object.assign(map, { lastError: () => lastError, threadId: () => threadId });
 }
 
 /** final 없이 끝나 runCli가 만든 "종료 코드" 오류는, Codex가 남긴 마지막 error 메시지가 있으면 그것으로 바꾼다 */
@@ -158,12 +165,67 @@ export async function* preferLastError(src: AsyncIterable<AgentEvent>, lastError
   }
 }
 
+/**
+ * CLI 이벤트와 실행 기록 추적(폴링) 결과를 한 흐름으로 합친다. final 직전에 finish()로 한 번 더 읽어 마지막 명령이 final 뒤로 밀리지 않게 하고,
+ * 끝까지 기록을 못 찾았으면 짧은 턴이어도 안내를 낸다.
+ * 소비자가 멈추면 타이머를 치우고 원본 반복자를 닫는다(runCli가 CLI를 정리하도록).
+ */
+export async function* withRollout(
+  src: AsyncIterable<AgentEvent>,
+  tail: RolloutTail,
+  opts: { pollMs?: number; threadIdOf?: () => string | undefined } = {},
+): AsyncIterable<AgentEvent> {
+  const queue: AgentEvent[] = [];
+  let wake: (() => void) | undefined;
+  const poll = () => {
+    const id = opts.threadIdOf?.();
+    if (id) tail.setThreadId(id);
+    const evs = tail.poll();
+    if (evs.length) {
+      queue.push(...evs);
+      wake?.();
+    }
+  };
+  const timer = setInterval(poll, opts.pollMs ?? ROLLOUT_POLL_MS);
+  const it = src[Symbol.asyncIterator]();
+  let pending: Promise<IteratorResult<AgentEvent>> | undefined;
+  try {
+    while (true) {
+      pending ??= it.next();
+      const woke = new Promise<"wake">((r) => { wake = () => r("wake"); });
+      const r = queue.length ? "wake" : await Promise.race([pending, woke]);
+      wake = undefined;
+      while (queue.length) yield queue.shift()!;
+      if (r === "wake") continue;
+      pending = undefined;
+      if (r.done) return;
+      if (r.value.type === "final") {
+        const id = opts.threadIdOf?.();
+        if (id) tail.setThreadId(id);
+        while (queue.length) yield queue.shift()!; // 앞선 yield 동안 타이머가 넣은 것
+        yield* tail.finish();
+      }
+      yield r.value;
+    }
+  } finally {
+    clearInterval(timer);
+    // 원본이 다음 값을 기다리는 중이면 return이 그 뒤로 밀린다 → 기다리지 않는다 (중단 신호로 CLI는 따로 정리됨)
+    const closing = it.return?.();
+    if (!pending) await closing;
+    else closing?.catch(() => {});
+  }
+}
+
 export class CodexCliAgent implements AgentAdapter {
   constructor(public id: string, private model?: string) {}
   run(input: AgentRunInput): AsyncIterable<AgentEvent> {
     const map = createCodexMapper(input.resumeId);
+    // resume면 CLI 실행 전 기록 크기부터 읽는다 (이전 턴 명령을 이번 발언에 넣지 않음)
+    const dir = codexSessionsDir();
+    // 시작 위치를 못 구하면 undefined → 추적기가 이전 턴을 섞지 않고 안내만 낸다
+    const tail = new RolloutTail({ dir, threadId: input.resumeId, startOffset: input.resumeId ? rolloutSize(dir, input.resumeId) : 0 });
     const events = runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input), onRawLine: input.onRawLine }, map);
-    return preferLastError(events, map.lastError);
+    return withRollout(preferLastError(events, map.lastError), tail, { threadIdOf: map.threadId });
   }
   checkStatus(): Promise<AgentStatus> {
     return checkCodexStatus();

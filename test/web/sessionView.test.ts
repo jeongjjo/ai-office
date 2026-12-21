@@ -227,3 +227,42 @@ describe("retry_start", () => {
     expect(v.messages.at(-1)).toEqual({ slotId: "", round: "retry", text: "resume", done: true, ordinal: 1 });
   });
 });
+
+describe("reduceView 도구 사용", () => {
+  const open = () => {
+    let v = reduceView(started(), ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }, 2));
+    v = reduceView(v, ev({ type: "turn_start", slotId: "s2", agentId: "codex", round: 1, role: "critic" }, 3));
+    return v;
+  };
+  it("tool_start는 해당 슬롯 열린 메시지에 running으로 붙는다", () => {
+    const v = reduceView(open(), ev({ type: "tool_start", slotId: "s1", callId: "c1", kind: "read", target: "a.ts" }, 4));
+    expect(v.messages[0].tools).toEqual([{ callId: "c1", kind: "read", target: "a.ts", state: "running" }]);
+    expect(v.messages[1].tools).toBeUndefined();
+  });
+  it("tool_end는 같은 callId의 상태를 바꾼다", () => {
+    let v = reduceView(open(), ev({ type: "tool_start", slotId: "s2", callId: "c1", kind: "command", target: "ls" }, 4));
+    v = reduceView(v, ev({ type: "tool_start", slotId: "s2", callId: "c2", kind: "command", target: "rg x" }, 5));
+    v = reduceView(v, ev({ type: "tool_end", slotId: "s2", callId: "c1", ok: true }, 6));
+    v = reduceView(v, ev({ type: "tool_end", slotId: "s2", callId: "c2", ok: false, exitCode: 2 }, 7));
+    expect(v.messages[1].tools).toEqual([
+      { callId: "c1", kind: "command", target: "ls", state: "ok" },
+      { callId: "c2", kind: "command", target: "rg x", state: "fail", exitCode: 2 },
+    ]);
+    expect(v.messages[0].tools).toBeUndefined();
+  });
+  it("ok가 없는 tool_end는 결과 미확인", () => {
+    let v = reduceView(open(), ev({ type: "tool_start", slotId: "s2", callId: "c1", kind: "command", target: "npm test" }, 4));
+    v = reduceView(v, ev({ type: "tool_end", slotId: "s2", callId: "c1" }, 5));
+    expect(v.messages[1].tools).toEqual([{ callId: "c1", kind: "command", target: "npm test", state: "unknown" }]);
+  });
+  it("열린 메시지가 없으면 버린다", () => {
+    const before = started();
+    const v = reduceView(before, ev({ type: "tool_start", slotId: "s1", callId: "c1", kind: "read", target: "a.ts" }, 2));
+    expect(v.messages).toEqual(before.messages);
+    expect(v.lastSeq).toBe(2);
+  });
+  it("tool_notice는 열린 메시지에 안내를 남긴다", () => {
+    const v = reduceView(open(), ev({ type: "tool_notice", slotId: "s2", message: "못 읽음" }, 4));
+    expect(v.messages[1].notice).toBe("못 읽음");
+  });
+});

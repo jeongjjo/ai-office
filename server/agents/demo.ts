@@ -19,6 +19,13 @@ export function demoAdapter(cfg: AgentConfig, delayMs = 120): AgentAdapter {
     const events: AgentEvent[] = [
       { type: "status", state: "thinking" },
       { type: "status", state: "tool", detail: "웹 검색" },
+      // 발언 카드의 도구 사용 목록 확인용
+      { type: "tool_start", callId: `d${n}-r`, kind: "read", target: "server/http.ts" },
+      { type: "tool_end", callId: `d${n}-r`, ok: true },
+      { type: "tool_start", callId: `d${n}-c`, kind: "command", target: 'rg -n "referencePin" server' },
+      { type: "tool_end", callId: `d${n}-c`, ok: true, exitCode: 0 },
+      { type: "tool_start", callId: `d${n}-w`, kind: "web", target: "fastify host header check" },
+      { type: "tool_end", callId: `d${n}-w`, ok: true },
       ...chunks.map((c) => ({ type: "text_delta" as const, text: c })),
       { type: "final", text, resumeId: `demo-${cfg.id}` },
     ];

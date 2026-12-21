@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { CODEX_ISOLATION_ARGS, CODEX_WRITE_CONFIG, buildCodexArgs, codexReadLimitArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
+import { CODEX_ISOLATION_ARGS, CODEX_WRITE_CONFIG, buildCodexArgs, codexReadLimitArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError, withRollout } from "../../server/agents/codexCli.ts";
+import { RolloutTail } from "../../server/agents/codexRollout.ts";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CODEX_REQUIRED_FLAG } from "../../server/agents/status.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
@@ -236,5 +240,84 @@ describe("참고 폴더 읽기 제한 (권한 프로필, 실측 0.169)", () => {
   it("참고 폴더가 없거나 구현자면 붙이지 않는다", () => {
     expect(buildCodexArgs(base).join(" ")).not.toContain("default_permissions");
     expect(buildCodexArgs({ ...base, writable: true }).join(" ")).not.toContain("default_permissions");
+  });
+});
+
+describe("Codex 도구 기록", () => {
+  it("codex-websearch: 웹 검색 시작·완료 도구 이벤트 (명령은 기록 파일 담당이라 command_execution은 무시)", () => {
+    const evs = replay("codex-websearch");
+    const tools = evs.filter((e) => e.type === "tool_start" || e.type === "tool_end");
+    expect(tools).toEqual([
+      { type: "tool_start", callId: "exec-75d610ca-28b4-4589-8679-27702bcbf1f4", kind: "web", target: "웹 검색" },
+      { type: "tool_end", callId: "exec-75d610ca-28b4-4589-8679-27702bcbf1f4", ok: true },
+    ]);
+    const map = createCodexMapper();
+    expect(map({ type: "item.started", item: { id: "x", type: "command_execution", command: "ls" } }).some((e) => e.type === "tool_start")).toBe(false);
+    expect(map({ type: "item.started", item: { id: "w", type: "web_search", query: "날씨" } })).toContainEqual({ type: "tool_start", callId: "w", kind: "web", target: "날씨" });
+  });
+
+  it("매퍼는 thread.started의 threadId를 알려준다", () => {
+    const map = createCodexMapper();
+    expect(map.threadId()).toBeUndefined();
+    map({ type: "thread.started", thread_id: "th9" });
+    expect(map.threadId()).toBe("th9");
+  });
+
+  describe("withRollout", () => {
+    let dir: string;
+    let file: string;
+    const line = (id: string, cmd: string) => JSON.stringify({ type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id: id, input: `text(await tools.exec_command({cmd:'${cmd}'}))` } }) + "\n";
+    const setup = () => {
+      dir = mkdtempSync(join(tmpdir(), "withrollout-"));
+      mkdirSync(join(dir, "d"));
+      file = join(dir, "d", "rollout-x-th1.jsonl");
+      writeFileSync(file, "");
+    };
+    const collect = async (it: AsyncIterable<AgentEvent>) => { const out: AgentEvent[] = []; for await (const e of it) out.push(e); return out; };
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    it("턴 도중 기록에 붙은 명령을 final 전에 실시간으로 낸다", async () => {
+      setup();
+      async function* src(): AsyncIterable<AgentEvent> {
+        yield { type: "text_delta", text: "a" };
+        appendFileSync(file, line("c1", "ls"));
+        await sleep(80);
+        yield { type: "final", text: "a" };
+      }
+      const evs = await collect(withRollout(src(), new RolloutTail({ dir, startOffset: 0 }), { pollMs: 10, threadIdOf: () => "th1" }));
+      expect(evs.map((e) => e.type)).toEqual(["text_delta", "tool_start", "final"]);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("final 직전에 기록된 명령도 final보다 먼저 낸다 (마지막 읽기)", async () => {
+      setup();
+      async function* src(): AsyncIterable<AgentEvent> {
+        appendFileSync(file, line("c1", "late"));
+        yield { type: "final", text: "a" };
+      }
+      const evs = await collect(withRollout(src(), new RolloutTail({ dir, threadId: "th1", startOffset: 0 }), { pollMs: 10_000 }));
+      expect(evs).toEqual([{ type: "tool_start", callId: "c1#0", kind: "command", target: "late" }, { type: "final", text: "a" }]);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("짧은 턴: 끝날 때까지 기록 파일을 못 찾으면 final 전에 안내", async () => {
+      setup();
+      async function* src(): AsyncIterable<AgentEvent> { yield { type: "final", text: "a" }; }
+      const evs = await collect(withRollout(src(), new RolloutTail({ dir, threadId: "missing", startOffset: 0 }), { pollMs: 10_000 }));
+      expect(evs.map((e) => e.type)).toEqual(["tool_notice", "final"]);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("소비자가 중간에 멈추면 원본 반복자도 정리한다", async () => {
+      setup();
+      let cleaned = false;
+      async function* src(): AsyncIterable<AgentEvent> {
+        try { yield { type: "error", message: "x" }; await sleep(1000); } finally { cleaned = true; }
+      }
+      for await (const e of withRollout(src(), new RolloutTail({ dir, threadId: "th1", startOffset: 0 }), { pollMs: 10 })) { if (e.type === "error") break; }
+      await sleep(5);
+      expect(cleaned).toBe(true);
+      rmSync(dir, { recursive: true, force: true });
+    });
   });
 });

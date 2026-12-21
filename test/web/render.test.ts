@@ -38,6 +38,7 @@ describe("ChatLog 미완료 발언", () => {
 });
 
 import { RoundsSelect, parseRoundsChoice } from "../../web/components/RoundsSelect.tsx";
+import { displayTarget, toolSummary } from "../../web/components/ToolList.tsx";
 import { StatusBar } from "../../web/components/StatusBar.tsx";
 
 describe("합의 모드 UI", () => {
@@ -226,5 +227,44 @@ describe("세션 목록 보관·삭제", () => {
     expect(html).toContain("삭제 미완료");
     expect(html).toMatch(/disabled=""[^>]*>보관<\/button>/);
     expect(html).not.toMatch(/disabled=""[^>]*>삭제<\/button>/);
+  });
+});
+
+describe("발언 도구 사용 목록", () => {
+  const tools = [
+    { callId: "a", kind: "read" as const, target: "/ref/server/http.ts", state: "ok" as const },
+    { callId: "b", kind: "search" as const, target: "referencePin in /ref/server", state: "ok" as const },
+    { callId: "c", kind: "command" as const, target: "rg x <script>alert(1)</script>", state: "fail" as const, exitCode: 2 },
+  ];
+  it("접는 목록: 요약·대상(참고 폴더 기준 상대경로)·종료 코드, 대상은 이스케이프", () => {
+    const html = chat(view({ referenceDir: "/ref", status: "done", messages: [{ slotId: "s1", round: 1, text: "본문", done: true, tools }] }));
+    expect(html).toContain("<details");
+    expect(html).toContain("도구 3건 · 파일 2 · 명령 1");
+    expect(html).toContain(">server/http.ts<");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("✗ 2");
+  });
+  it("결과 미확인 명령은 성공·실패 대신 미확인 표시", () => {
+    const html = chat(view({ status: "done", messages: [{ slotId: "s1", round: 1, text: "본문", done: true, tools: [{ callId: "u", kind: "command", target: "npm test", state: "unknown" }] }] }));
+    expect(html).toContain("결과 미확인");
+    expect(html).not.toContain("✓");
+  });
+  it("안내만 있어도 표시한다", () => {
+    const html = chat(view({ status: "running", messages: [{ slotId: "s1", round: 1, text: "", done: false, notice: "기록 못 읽음" }] }));
+    expect(html).toContain("⚠ 기록 못 읽음");
+  });
+  it("도구가 없으면 목록을 안 그린다", () => {
+    expect(chat(view({ status: "done", messages: [{ slotId: "s1", round: 1, text: "본문", done: true }] }))).not.toContain('class="tools"');
+  });
+  it("displayTarget: 경로 구분자 단위로만 줄인다", () => {
+    expect(displayTarget("/ref/a.ts", "/ref")).toBe("a.ts");
+    expect(displayTarget("/ref2/a.ts", "/ref")).toBe("/ref2/a.ts");
+    expect(displayTarget("/ref", "/ref/")).toBe(".");
+    expect(displayTarget("/ref/a.ts", undefined)).toBe("/ref/a.ts");
+  });
+  it("toolSummary: 0인 종류 생략, 파일 = 읽기+검색", () => {
+    expect(toolSummary(tools)).toBe("도구 3건 · 파일 2 · 명령 1");
+    expect(toolSummary([{ callId: "w", kind: "web", target: "q", state: "running" }, { callId: "o", kind: "other", target: "x", state: "ok" }])).toBe("도구 2건 · 웹 1");
   });
 });
