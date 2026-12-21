@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../server/store/sessionStore.ts";
@@ -327,5 +327,15 @@ describe("SessionStore 보관·삭제", () => {
       chmodSync(dir, 0o700);
     }
     expect((await store.get("b"))!.meta.deletePending).toBeUndefined();
+  });
+
+  it("reconcileResults: 삭제 시작 표시(deletePending)가 있는 세션은 결론 파일을 되살리지 않는다", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01T00:00:00Z"));
+    await store.finish("a", "done", "결론");
+    await store.setDeletePending("a");
+    rmSync(join(dir, "a.result.md"));
+    expect(await new SessionStore(dir).reconcileResults()).toBe(0);
+    expect(existsSync(join(dir, "a.result.md"))).toBe(false);
   });
 });

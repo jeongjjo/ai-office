@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -143,7 +143,7 @@ describe("OpenAICompatAgent.run", () => {
     expect(bodies[1].messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "user"]);
   });
 
-  it("threadScope resume: 범위 폴더에 없으면 옛 위치(threadsDir/<id>.json)에서 읽고 범위 폴더에 저장", async () => {
+  it("threadScope resume: 옛 위치(threadsDir/<id>.json) 기록은 범위 폴더로 옮겨서 이어간다 (옛 파일 없음)", async () => {
     const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["답"]));
     const dir = threads();
     const agent = new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir });
@@ -151,6 +151,46 @@ describe("OpenAICompatAgent.run", () => {
     await collect(agent.run(input({ threadScope: "old", prompt: "다음", resumeId: legacy.resumeId })));
     expect(bodies[1].messages).toHaveLength(4);
     expect(existsSync(join(dir, "old", `${legacy.resumeId}.json`))).toBe(true);
+    expect(existsSync(join(dir, `${legacy.resumeId}.json`))).toBe(false);
+  });
+
+  it("threadScope resume: 요청이 실패해도 옛 기록은 이미 범위 폴더로 옮겨져 있다 (폴백이 id를 바꿔도 삭제 범위 안)", async () => {
+    let n = 0;
+    const { baseUrl } = await fake((_r, _b, res) => (n++ === 0 ? sse(res, ["답"]) : (res.writeHead(500), res.end("down"))));
+    const dir = threads();
+    const agent = new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir });
+    const legacy = (await collect(agent.run(input()))).at(-1) as any;
+    const events = await collect(agent.run(input({ threadScope: "old", prompt: "다음", resumeId: legacy.resumeId })));
+    expect(events.at(-1)).toMatchObject({ type: "error" });
+    expect(existsSync(join(dir, `${legacy.resumeId}.json`))).toBe(false);
+    expect(existsSync(join(dir, "old", `${legacy.resumeId}.json`))).toBe(true);
+  });
+
+  it("threadScope resume: 범위 폴더에 이미 있으면 그것을 쓰고 옛 위치 중복본은 지운다", async () => {
+    const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["답"]));
+    const dir = threads();
+    mkdirSync(join(dir, "s"), { recursive: true });
+    writeFileSync(join(dir, "s", "t1.json"), JSON.stringify({ model: "m", messages: [{ role: "system", content: "새" }] }));
+    writeFileSync(join(dir, "t1.json"), JSON.stringify({ model: "m", messages: [{ role: "system", content: "옛" }] }));
+    await collect(new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir }).run(input({ threadScope: "s", resumeId: "t1" })));
+    expect(bodies[0].messages[0].content).toBe("새");
+    expect(existsSync(join(dir, "t1.json"))).toBe(false);
+  });
+
+  it("threadScope resume: 옛 기록을 옮기지 못하면 fatal error (폴백으로 id가 바뀌어 옛 기록이 고아가 되지 않게)", async () => {
+    const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["x"]));
+    const dir = threads();
+    writeFileSync(join(dir, "t1.json"), JSON.stringify({ model: "m", messages: [] }));
+    mkdirSync(join(dir, "s"));
+    chmodSync(join(dir, "s"), 0o500);
+    try {
+      const events = await collect(new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir }).run(input({ threadScope: "s", resumeId: "t1" })));
+      expect(events.at(-1)).toMatchObject({ type: "error", fatal: true });
+    } finally {
+      chmodSync(join(dir, "s"), 0o700);
+    }
+    expect(bodies).toHaveLength(0);
+    expect(existsSync(join(dir, "t1.json"))).toBe(true);
   });
 
   it("잘못된 threadScope → 요청 없이 error", async () => {

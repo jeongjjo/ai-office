@@ -213,7 +213,8 @@ export class SessionStore {
     let fixed = 0;
     for (const m of await this.list()) {
       const rec = await this.load(m.id);
-      if (!rec) continue;
+      // 삭제 시작 표시가 있으면 결론 파일이 지워진 게 정상이다 → 되살리지 않는다 (다시 삭제할 세션)
+      if (!rec || rec.meta.deletePending) continue;
       const confirmed = rec.events.findLast((e) => e.type === "session_end" && e.result !== undefined);
       const want = confirmed?.type === "session_end" ? confirmed.result : undefined;
       const target = join(this.dir, `${m.id}.result.md`);

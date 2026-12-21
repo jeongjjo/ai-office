@@ -600,3 +600,16 @@ describe("삭제 중 SSE", () => {
     expect(res).not.toBe("hang");
   });
 });
+
+describe("삭제 실패 응답", () => {
+  it("중간에 실패하면 500 + 다시 삭제하라는 안내와 원인", async () => {
+    const m = await make();
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    vi.spyOn(m.store, "remove").mockRejectedValueOnce(new Error("EACCES: permission denied"));
+    const res = await app.inject({ method: "DELETE", url: `/api/sessions/${id}` });
+    expect(res.statusCode).toBe(500);
+    expect(res.json().error).toContain("다시 삭제");
+    expect(res.json().error).toContain("EACCES");
+  });
+});

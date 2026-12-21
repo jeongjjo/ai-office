@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
 import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
@@ -77,12 +77,19 @@ export class OpenAICompatAgent implements AgentAdapter {
         return;
       }
       threadId = input.resumeId;
+      if (input.threadScope) {
+        // 범위 도입 전 세션의 기록(옛 위치)은 읽기 전에 범위 폴더로 옮긴다. 복사만 하면 이 턴이 실패해 폴백이
+        // resumeId를 새 값으로 바꿨을 때 옛 파일을 가리키는 단서가 사라져 세션 삭제 뒤에도 남는다.
+        // 옮기지 못하면 fatal로 끝낸다(폴백 금지): 옛 파일이 남아 있는 동안 resumeId가 바뀌지 않게
+        try {
+          await this.adoptLegacy(dir, threadId);
+        } catch (e) {
+          yield { type: "error", message: `대화 기록 이전 실패: ${e instanceof Error ? e.message : String(e)}`, fatal: true };
+          return;
+        }
+      }
       try {
-        // 범위 폴더 → 옛 위치(범위 도입 전 세션의 기록) 순으로 찾는다. 이어서 쓰는 기록은 범위 폴더에 저장한다
-        const raw = await readFile(join(dir, `${threadId}.json`), "utf8").catch((e) =>
-          input.threadScope && e?.code === "ENOENT" ? readFile(join(this.opts.threadsDir, `${threadId}.json`), "utf8") : Promise.reject(e),
-        );
-        const t = JSON.parse(raw) as Thread;
+        const t = JSON.parse(await readFile(join(dir, `${threadId}.json`), "utf8")) as Thread;
         messages = [...t.messages, { role: "user", content: input.prompt }];
       } catch {
         yield { type: "error", message: "대화 기록 없음 — 처음부터 다시 시작합니다" };
@@ -154,6 +161,16 @@ export class OpenAICompatAgent implements AgentAdapter {
       return;
     }
     yield { type: "final", text, resumeId: threadId };
+  }
+
+  /** 옛 위치 기록을 범위 폴더로 옮긴다. 범위 폴더에 이미 있으면 그것이 최신이라 옛 중복본만 지운다 */
+  private async adoptLegacy(dir: string, id: string) {
+    const legacy = join(this.opts.threadsDir, `${id}.json`);
+    const scoped = join(dir, `${id}.json`);
+    const inScope = await stat(scoped).then(() => true, (e) => (e?.code === "ENOENT" ? false : Promise.reject(e)));
+    if (inScope) return rm(legacy, { force: true });
+    await mkdir(dir, { recursive: true });
+    await rename(legacy, scoped).catch((e) => (e?.code === "ENOENT" ? undefined : Promise.reject(e)));
   }
 
   private async saveThread(dir: string, id: string, t: Thread) {

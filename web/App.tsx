@@ -16,6 +16,7 @@ import { ModeTabs, type Mode } from "./components/ModeTabs.tsx";
 import { DuelForm } from "./components/DuelForm.tsx";
 import { EvidenceProvider, evidenceEnabled } from "./components/Evidence.tsx";
 import { DeleteConfirm } from "./components/DeleteConfirm.tsx";
+import { runDelete } from "./deleteFlow.ts";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -103,14 +104,16 @@ export function App() {
       </dialog>
       <DeleteConfirm dialogRef={confirmDelete} target={deleteTarget} onConfirm={async () => {
         if (!deleteTarget) return;
-        await deleteSession(deleteTarget.id);
-        // 보고 있던 세션을 지웠으면 빈 상태(새 세션 폼)로 돌린다
-        if (deleteTarget.id === selected) {
-          setSelected(null);
-          setShowForm(true);
-          history.replaceState(null, "", location.pathname);
-        }
-        await refresh();
+        await runDelete(deleteTarget.id, selected, {
+          del: deleteSession,
+          // 보고 있던 세션을 지웠으면 빈 상태(새 세션 폼)로 돌린다
+          onDeletedSelected: () => {
+            setSelected(null);
+            setShowForm(true);
+            history.replaceState(null, "", location.pathname);
+          },
+          refresh,
+        });
       }} />
       <AgentManager dialogRef={manager} agents={agents} onChanged={(list) => (list ? setAgents(list) : fetchAgents().then(setAgents).catch(() => {}))} />
       <main>

@@ -252,7 +252,8 @@ export function buildApp(deps: {
     } catch (e) {
       if (e instanceof BusyError) return reply.code(409).send({ error: "진행 중이거나 삭제 중인 세션은 지울 수 없습니다" });
       if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
-      throw e;
+      // 파일 일부를 지운 뒤 실패했을 수 있다 (deletePending이 남아 다시 삭제만 가능) → 할 일과 원인을 알려준다
+      return reply.code(500).send({ error: `삭제를 끝내지 못했습니다. 다시 삭제하세요 (${e instanceof Error ? e.message : String(e)})` });
     }
   });
 
