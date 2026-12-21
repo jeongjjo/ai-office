@@ -44,6 +44,7 @@ function validate(body: any, agents: AgentRegistry): CreateSessionInput | string
   if (topic.length > MAX_TOPIC_LENGTH) return `주제는 ${MAX_TOPIC_LENGTH}자 이내로 입력하세요 (긴 자료는 참고 폴더로)`;
   const rounds = parseRounds(body);
   if (typeof rounds === "string") return rounds;
+  if (body.independentFirst !== undefined && typeof body.independentFirst !== "boolean") return "independentFirst는 true/false여야 합니다";
   const ps = body.participants;
   if (!Array.isArray(ps) || ps.length < MIN_PARTICIPANTS || ps.length > MAX_PARTICIPANTS) {
     return `참가자는 ${MIN_PARTICIPANTS}~${MAX_PARTICIPANTS}명이어야 합니다`;
@@ -76,6 +77,7 @@ function validate(body: any, agents: AgentRegistry): CreateSessionInput | string
   return {
     topic, ...rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })),
     ...(referenceDir ? { referenceDir } : {}),
+    ...(body.independentFirst ? { independentFirst: true } : {}),
   };
 }
 

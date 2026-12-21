@@ -65,7 +65,8 @@ export type Agreement = { agreed: boolean; issue?: string };
 export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
 
 export type SessionEvent =
-  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true }
+  /** independentFirst: 1라운드는 서로 안 보고 각자 답한다 (동시 실행 상한 안에서 병렬) */
+  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true; independentFirst?: true }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "text_delta"; slotId: string; text: string; replace?: boolean } // replace: 재접속 복원용 전체 텍스트
@@ -87,6 +88,7 @@ export interface SessionMeta {
   participants: Participant[];
   rounds: number; // 합의 모드면 상한
   untilConsensus?: boolean;
+  independentFirst?: boolean; // 1라운드 독립 답변
   referenceDir?: string;
   resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
   status: SessionStatus;
@@ -104,6 +106,7 @@ export interface CreateSessionInput {
   participants: { agentId: string; role: Role }[];
   rounds: number;
   untilConsensus?: boolean;
+  independentFirst?: boolean;
   referenceDir?: string;
 }
 

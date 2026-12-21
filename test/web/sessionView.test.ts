@@ -31,6 +31,18 @@ describe("reduceView", () => {
     expect(v.messages).toEqual([{ slotId: "s2", round: 2, text: "", done: false }]);
   });
 
+  it("독립 라운드: 두 슬롯이 동시에 진행돼도 서로의 상태·메시지를 건드리지 않는다", () => {
+    let v = reduceView(started(), ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }, 2));
+    v = reduceView(v, ev({ type: "turn_start", slotId: "s2", agentId: "codex", round: 1, role: "critic" }, 3));
+    v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "A" }, 4));
+    v = reduceView(v, ev({ type: "text_delta", slotId: "s2", text: "B" }, 5));
+    expect(v.slotStates.s1.state).toBe("writing");
+    expect(v.slotStates.s2.state).toBe("writing");
+    v = reduceView(v, ev({ type: "turn_end", slotId: "s2", round: 1, text: "B끝" }, 6));
+    expect(v.slotStates.s1.state).toBe("writing");
+    expect(v.messages).toEqual([{ slotId: "s1", round: 1, text: "A", done: false }, { slotId: "s2", round: 1, text: "B끝", done: true }]);
+  });
+
   it("status tool은 detail 반영, text_delta는 writing + 누적", () => {
     let v = reduceView(started(), ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }));
     v = reduceView(v, ev({ type: "status", slotId: "s1", state: "tool", detail: "웹 검색" }));

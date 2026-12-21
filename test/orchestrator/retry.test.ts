@@ -70,6 +70,16 @@ describe("planRetry", () => {
     expect(planRetry(ev, ps)).toBe("이미 결론이 난 구간입니다. 후속 질문을 다시 보내세요");
   });
 
+  it("독립 1라운드: s2만 끝나고 s1 실패 → pending=[s1]", () => {
+    const ev: SessionEvent[] = [{ ...start(), independentFirst: true } as SessionEvent, said("s2", 1), { type: "error", slotId: "s1", message: "x" }, { type: "session_end", status: "failed" }];
+    expect(planRetry(ev, ps)).toEqual({ startRound: 1, rounds: 3, untilConsensus: false, independent: true, from: { round: 1, index: 0, agreed: 0, pending: ["s1"] } });
+  });
+
+  it("독립 1라운드가 끝났으면 2라운드는 기존 계산", () => {
+    const ev: SessionEvent[] = [{ ...start(), independentFirst: true } as SessionEvent, said("s2", 1), said("s1", 1), said("s1", 2), ...fail];
+    expect(planRetry(ev, ps)).toEqual({ startRound: 1, rounds: 3, untilConsensus: false, independent: true, from: { round: 2, index: 1, agreed: 0 } });
+  });
+
   it("구간 시작 이벤트가 없으면 불가 사유", () => {
     expect(typeof planRetry([...fail], ps)).toBe("string");
   });

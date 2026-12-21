@@ -19,6 +19,8 @@ button.primary { background: #d97757; border-color: #d97757; color: #fff; paddin
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-weight: 600; font-size: 13px; }
 .field.inline { flex-direction: row; align-items: center; gap: 10px; }
+.field.check { gap: 6px; }
+.field.check input { width: auto; margin: 0; }
 textarea, select, input { font: inherit; padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; }
 .slot-row { display: flex; gap: 6px; }
 .slot-row select:first-child { flex: 1; }

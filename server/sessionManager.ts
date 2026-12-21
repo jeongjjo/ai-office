@@ -37,7 +37,7 @@ interface Running {
   listeners: Set<Listener>;
   pipe: Promise<void>; // 이벤트 저장·전파 순서를 보장하는 체인
   lastSeq: number;
-  partial: { slotId: string; text: string } | null; // 진행 중 턴의 누적 텍스트 (재접속 복원용)
+  partial: Map<string, string>; // 진행 중 발언의 누적 텍스트, 슬롯별 (독립 라운드는 동시에 여럿, 재접속 복원용)
   done: Promise<void>; // 점유 시점부터 최종 저장(또는 준비 실패)까지 — shutdown이 이것을 기다린다
   settle: () => void;
   interrupted: boolean;
@@ -56,6 +56,7 @@ export class SessionManager {
       agents: { configs(): AgentConfig[]; adapters(): Record<string, AgentAdapter> };
       workspaceRoot: string;
       turnTimeoutMs?: number;
+      maxParallelTurns?: number; // 독립 라운드 동시 실행 상한 (기본 2)
     },
   ) {}
 
@@ -64,7 +65,7 @@ export class SessionManager {
   }
 
   partialText(id: string): string {
-    return this.running?.id === id ? this.running.partial?.text ?? "" : "";
+    return this.running?.id === id ? [...this.running.partial.values()].join("") : "";
   }
 
   private occupy(id: string): Running {
@@ -74,7 +75,7 @@ export class SessionManager {
     const done = new Promise<void>((r) => (settle = r));
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
-      lastSeq: 0, partial: null, done, settle, interrupted: false, storageFailed: false, concludeRequested: false,
+      lastSeq: 0, partial: new Map(), done, settle, interrupted: false, storageFailed: false, concludeRequested: false,
     };
     this.running = run;
     return run;
@@ -92,6 +93,7 @@ export class SessionManager {
       await this.deps.store.create({
         id, topic: input.topic, participants, rounds: input.rounds, status: "running", createdAt: new Date().toISOString(),
         ...(input.untilConsensus ? { untilConsensus: true } : {}),
+        ...(input.independentFirst ? { independentFirst: true } : {}),
         ...(input.referenceDir ? { referenceDir: input.referenceDir } : {}),
       });
     } catch (e) {
@@ -100,6 +102,7 @@ export class SessionManager {
     }
     this.launch(run, {
       topic: input.topic, participants, rounds: input.rounds, untilConsensus: input.untilConsensus, workspaceDir, referenceDir: input.referenceDir,
+      independentFirst: !!input.independentFirst,
     });
     return { id };
   }
@@ -120,7 +123,7 @@ export class SessionManager {
       await this.deps.store.reopen(id);
       this.launch(run, {
         topic: meta.topic, participants: meta.participants, rounds: input.rounds, untilConsensus: input.untilConsensus,
-        workspaceDir, referenceDir: meta.referenceDir,
+        workspaceDir, referenceDir: meta.referenceDir, independentFirst: !!meta.independentFirst,
         resume: { question: input.question, history, resumeIds: { ...meta.resumeIds } },
       });
     } catch (e) {
@@ -152,7 +155,7 @@ export class SessionManager {
       await this.deps.store.reopen(id);
       this.launch(run, {
         topic: meta.topic, participants: meta.participants, rounds: plan.rounds, untilConsensus: plan.untilConsensus,
-        workspaceDir, referenceDir: meta.referenceDir,
+        workspaceDir, referenceDir: meta.referenceDir, independentFirst: !!meta.independentFirst,
         retry: { plan, mode, history, resumeIds: { ...meta.resumeIds } },
       });
     } catch (e) {
@@ -164,7 +167,7 @@ export class SessionManager {
 
   private launch(
     run: Running,
-    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "workspaceDir" | "referenceDir" | "resume" | "retry">,
+    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "workspaceDir" | "referenceDir" | "resume" | "retry" | "independentFirst">,
   ) {
     const { id } = run;
     const emit = (e: SessionEvent) => {
@@ -194,7 +197,7 @@ export class SessionManager {
 
     void runSession({
       ...opts, adapters: this.deps.agents.adapters(), // 시작 시점 스냅숏: 실행 중 수정돼도 이 세션은 같은 어댑터
-      signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs,
+      signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs, maxParallel: this.deps.maxParallelTurns,
       shouldConclude: () => run.concludeRequested,
     })
       .then(async (r) => {
@@ -260,9 +263,10 @@ export class SessionManager {
   private broadcast(run: Running, stored: StoredEvent) {
     const e = stored;
     run.lastSeq = stored.seq;
-    if (e.type === "turn_start" || e.type === "summary_start") run.partial = { slotId: e.slotId, text: "" };
-    else if (e.type === "text_delta" && run.partial?.slotId === e.slotId) run.partial.text = e.replace ? e.text : run.partial.text + e.text;
-    else if (e.type === "turn_end" || e.type === "session_end") run.partial = null;
+    if (e.type === "turn_start" || e.type === "summary_start") run.partial.set(e.slotId, "");
+    else if (e.type === "text_delta" && run.partial.has(e.slotId)) run.partial.set(e.slotId, e.replace ? e.text : run.partial.get(e.slotId)! + e.text);
+    else if (e.type === "turn_end") run.partial.delete(e.slotId);
+    else if (e.type === "session_end") run.partial.clear();
     for (const l of run.listeners) l.onEvent(stored);
   }
 
@@ -303,11 +307,13 @@ export class SessionManager {
     const registered = run.pipe.then(async () => {
       const rec = await this.deps.store.get(id);
       rec?.events.forEach(onEvent);
-      if (run.partial?.text) {
-        // 저장되지 않는 델타를 복원: 다음 라이브 이벤트(lastSeq+1)보다 앞서도록 소수 seq를 쓴다
-        // replace: 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적이 아니라 교체해야 한다
-        onEvent({ type: "text_delta", slotId: run.partial.slotId, text: run.partial.text, replace: true, seq: run.lastSeq + 0.5, ts: new Date().toISOString() });
-      }
+      // 저장되지 않는 델타를 슬롯별로 복원: 다음 라이브 이벤트(lastSeq+1)보다 앞서도록 소수 seq를 쓴다
+      // (슬롯마다 다른 값: 클라이언트는 seq가 같거나 작은 이벤트를 버린다)
+      // replace: 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적이 아니라 교체해야 한다
+      const open = [...run.partial].filter(([, text]) => text);
+      open.forEach(([slotId, text], i) => {
+        onEvent({ type: "text_delta", slotId, text, replace: true, seq: run.lastSeq + (i + 1) / (open.length + 1), ts: new Date().toISOString() });
+      });
       if (this.running === run) run.listeners.add(listener);
       else onEnd?.();
     });

@@ -8,7 +8,9 @@ export interface RetryPlan {
   rounds: number; // 이벤트에 기록된 값 (합의 모드면 상한)
   untilConsensus: boolean;
   question?: string; // 후속 구간이면 그 질문
-  from: { round: number; index: number; agreed: number } | "summary";
+  independent?: true; // 새 세션 구간이고 1라운드 독립 답변 세션
+  /** pending: 독립 1라운드에서 아직 끝나지 않은 참가자 (그 참가자들만 다시 돈다. index는 첫 미완료) */
+  from: { round: number; index: number; agreed: number; pending?: string[] } | "summary";
 }
 
 /**
@@ -21,9 +23,9 @@ export function planRetry(events: SessionEvent[], participants: Participant[]): 
   if (startIdx < 0) return "재시도할 구간을 찾을 수 없습니다";
   const head = events[startIdx];
   const segment = events.slice(startIdx + 1);
-  const base =
+  const base: Omit<RetryPlan, "from"> | null =
     head.type === "session_start"
-      ? { startRound: 1, rounds: head.rounds, untilConsensus: !!head.untilConsensus }
+      ? { startRound: 1, rounds: head.rounds, untilConsensus: !!head.untilConsensus, ...(head.independentFirst ? { independent: true as const } : {}) }
       : head.type === "followup_start"
         ? { startRound: head.startRound, rounds: head.rounds, untilConsensus: !!head.untilConsensus, question: head.question }
         : null;
@@ -43,6 +45,11 @@ export function planRetry(events: SessionEvent[], participants: Participant[]): 
     const inRound = ended.filter((e) => e.round === round);
     const done = new Set(inRound.map((e) => e.slotId));
     const index = participants.findIndex((p) => !done.has(p.slotId));
+    if (index >= 0 && base.independent && round === 1) {
+      // 독립 라운드는 순서가 없다: 끝난 참가자를 건너뛰고 미완료만 다시 돈다 (인덱스부터 재개하면 끝난 참가자도 다시 돈다)
+      const pending = participants.filter((p) => !done.has(p.slotId)).map((p) => p.slotId);
+      return { ...base, from: { round, index, agreed: 0, pending } };
+    }
     if (index >= 0) return { ...base, from: { round, index, agreed: inRound.filter((e) => e.agreement?.agreed).length } };
   }
   return { ...base, from: "summary" };

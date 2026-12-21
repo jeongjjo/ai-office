@@ -46,6 +46,25 @@ describe("SessionManager", () => {
     expect(got.at(-1)).toMatchObject({ type: "session_end", status: "done" });
   });
 
+  it("독립 1라운드 진행 중 subscribe: 두 슬롯의 진행 중 발언을 각각 복원, 메타에 independentFirst", async () => {
+    const g1 = new GateAgent("claude", ["클로드"]);
+    const g2 = new GateAgent("codex", ["코덱스"]);
+    const { manager, store } = makeManager({ claude: g1, codex: g2 });
+    const { id } = await manager.start({ ...input(), independentFirst: true });
+    await waitFor(() => manager.partialText(id).includes("클로드") && manager.partialText(id).includes("코덱스"));
+    expect((await store.get(id))!.meta.independentFirst).toBe(true);
+    const got: StoredEvent[] = [];
+    let ended = false;
+    await manager.subscribe(id, (e) => got.push(e), () => (ended = true));
+    const synth = got.filter((e) => e.type === "text_delta" && e.replace);
+    expect(synth.map((e) => e.type === "text_delta" && e.text).sort()).toEqual(["코덱스", "클로드"]);
+    expect(new Set(synth.map((e) => e.seq)).size).toBe(2);
+    const live = got.at(-1)!.seq;
+    expect(synth.every((e) => e.seq > Math.floor(live) && e.seq < Math.floor(live) + 1)).toBe(true);
+    await waitFor(() => (g1.release(), g2.release(), ended));
+    expect(got.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+  });
+
   it("끝난 세션 subscribe는 리플레이 후 onEnd", async () => {
     const { manager } = makeManager({ claude: quick("claude"), codex: quick("codex") });
     const { id } = await manager.start(input());

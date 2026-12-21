@@ -101,6 +101,28 @@ export function buildTurnPrompt(args: {
   return parts.join("\n\n");
 }
 
+/** 독립 1라운드 지시: 상대 안이 아직 없으므로 "제시된 안"을 전제하지 않는다 */
+const INDEPENDENT_INSTRUCTIONS: Record<Role, string> = {
+  proposer: "주제에 대한 초안을 제시해.",
+  critic: "주제의 핵심 쟁점·위험·반례를 짚고, 네가 보는 대안을 제시해.",
+  free: "주제에 대한 자기 입장을 근거와 함께 제시해.",
+};
+export const INDEPENDENT_NOTICE = "다른 참가자도 지금 같은 주제에 따로 답하고 있다. 서로의 답은 다음 라운드에 공개된다.";
+
+/**
+ * 독립 1라운드 프롬프트. 다른 참가자 발언은 넣지 않는다(재시도·resume 폴백도 이 프롬프트를 쓴다).
+ * 합의 표시·수렴 지시도 넣지 않는다: 서로 못 본 상태의 합의는 의미가 없다.
+ */
+export function buildIndependentPrompt(args: { participant: Participant; totalRounds: number; topic: string; untilConsensus?: boolean }): string {
+  const head = roundHeader(false, 1, args.totalRounds, args.untilConsensus).replace(/\]$/, " · 독립 답변]");
+  return [
+    head,
+    `주제: ${args.topic}`,
+    `${INDEPENDENT_NOTICE} 다른 참가자의 의견을 추측해 반박하지 말고 네 판단을 내라.`,
+    `지시: ${INDEPENDENT_INSTRUCTIONS[args.participant.role]}`,
+  ].join("\n\n");
+}
+
 function formatTranscript(t: TranscriptMsg[], followups: Followup[] = []): string {
   const pending = [...followups].sort((a, b) => a.startRound - b.startRound);
   const out: string[] = [];

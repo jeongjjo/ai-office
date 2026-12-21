@@ -17,6 +17,7 @@ export interface SessionView {
   participants: Participant[];
   rounds: number; // 합의 모드면 상한
   untilConsensus: boolean;
+  independentFirst?: true; // 1라운드 독립 답변 세션
   currentRound: number;
   segment?: { index: number; startRound: number; rounds: number; untilConsensus?: true }; // 진행 중/마지막 후속 구간
   slotStates: Record<string, { state: SlotState; detail?: string }>;
@@ -51,12 +52,13 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
   const base = { ...v, lastSeq: e.seq };
   switch (e.type) {
     case "session_start":
-      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, untilConsensus: !!e.untilConsensus, status: "running", slotStates: allIdle(e.participants) };
+      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, untilConsensus: !!e.untilConsensus, ...(e.independentFirst ? { independentFirst: true as const } : {}), status: "running", slotStates: allIdle(e.participants) };
     case "turn_start":
       return {
         ...base,
         currentRound: e.round,
-        slotStates: { ...allIdle(v.participants), [e.slotId]: { state: "thinking" } },
+        // 다른 슬롯은 그대로: 독립 라운드는 여러 참가자가 동시에 진행한다 (순차면 앞 발언자는 turn_end로 이미 idle)
+        slotStates: { ...v.slotStates, [e.slotId]: { state: "thinking" } },
         messages: [...v.messages, { slotId: e.slotId, round: e.round, text: "", done: false }],
       };
     case "summary_start":
