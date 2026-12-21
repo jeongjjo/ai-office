@@ -55,6 +55,11 @@ describe("buildSystemPrompt 참고 폴더", () => {
     expect(s).toContain("/repo");
     expect(s).toContain("읽기 전용");
   });
+  it("근거 파일은 화면이 링크로 만드는 `상대경로:라인` 형식으로 쓰게 한다", () => {
+    const s = buildSystemPrompt(A, "주제X", [A, B], "/repo");
+    expect(s).toContain("`상대경로:라인`");
+    expect(s).toContain("`상대경로:시작-끝`");
+  });
   it("참고 폴더가 없으면 경로 안내가 없다", () => {
     expect(buildSystemPrompt(A, "주제X", [A, B])).not.toContain("참고 폴더");
   });
