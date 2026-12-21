@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildClaudeArgs, mapClaudeLine } from "../../server/agents/claudeCli.ts";
+import { buildClaudeArgs, createClaudeMapper, mapClaudeLine } from "../../server/agents/claudeCli.ts";
 import { loadFixture, replay } from "../helpers/fixtures.ts";
 
 const base = { prompt: "주제", systemPrompt: "SYS", mode: "discuss" as const };
@@ -120,5 +120,46 @@ describe("buildClaudeArgs 구현자", () => {
   it("writable + referenceDir는 거부한다 (acceptEdits가 --add-dir 폴더 편집까지 자동 승인 → 원본 쓰기)", () => {
     expect(() => buildClaudeArgs({ ...base, writable: true, referenceDir: "/r" })).toThrow(/참고 폴더/);
     expect(buildClaudeArgs({ ...base, referenceDir: "/r" })).toContain("--add-dir");
+  });
+});
+
+describe("createClaudeMapper 도구 기록", () => {
+  const use = (id: string, name: string, input: unknown) => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+  const result = (id: string, is_error?: boolean) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, ...(is_error ? { is_error } : {}) }] } });
+
+  it("assistant의 tool_use를 tool_start로, user의 tool_result를 tool_end로", () => {
+    const m = createClaudeMapper();
+    expect(m(use("t1", "Read", { file_path: "/r/a.ts" }))).toEqual([{ type: "tool_start", callId: "t1", kind: "read", target: "/r/a.ts" }]);
+    expect(m(result("t1", true))).toEqual([{ type: "tool_end", callId: "t1", ok: false }]);
+  });
+
+  it("도구별 대상", () => {
+    const m = createClaudeMapper();
+    const t = (name: string, input: unknown) => (m(use(name, name, input))[0] as any);
+    expect(t("Grep", { pattern: "foo", path: "/r/src" })).toMatchObject({ kind: "search", target: "foo in /r/src" });
+    expect(t("Glob", { pattern: "**/*.ts" })).toMatchObject({ kind: "search", target: "**/*.ts" });
+    expect(t("WebFetch", { url: "https://x.dev" })).toMatchObject({ kind: "web", target: "https://x.dev" });
+    expect(t("Bash", { command: "ls -al" })).toMatchObject({ kind: "command", target: "ls -al" });
+    expect(t("Task", { prompt: "x" })).toMatchObject({ kind: "other", target: "Task" });
+  });
+
+  it("같은 tool_use id는 한 번만, 대상은 500자로 자른다", () => {
+    const m = createClaudeMapper();
+    const line = use("t1", "Read", { file_path: "/" + "a".repeat(600) });
+    const first = m(line);
+    expect((first[0] as any).target.length).toBe(500);
+    expect(m(line)).toEqual([]);
+  });
+
+  it("claude-websearch: 웹 검색 2건 시작·성공, ToolSearch는 숨김", () => {
+    const evs = replay(loadFixture("claude-websearch"), createClaudeMapper());
+    const starts = evs.filter((e) => e.type === "tool_start");
+    expect(starts.map((e) => e.type === "tool_start" && e.target)).toEqual(["서울 날씨 2026년 12월 17일", "오늘 서울 날씨 12월 17일 기온 기상청"]);
+    expect(starts.every((e) => e.type === "tool_start" && e.kind === "web")).toBe(true);
+    expect(evs.filter((e) => e.type === "tool_end")).toEqual([
+      { type: "tool_end", callId: "toolu_01J4Dj4cLfxDa2GhLyRFDeB7", ok: true },
+      { type: "tool_end", callId: "toolu_01RWzRiehogcx8XZJZgRMdbf", ok: true },
+    ]);
+    expect(evs.at(-1)!.type).toBe("final");
   });
 });
