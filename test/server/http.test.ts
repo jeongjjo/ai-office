@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../server/http.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
@@ -344,6 +345,16 @@ describe("에이전트 API", () => {
     const fu = await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", rounds: 1 } });
     expect(fu.statusCode).toBe(200);
     await waitFor(() => m.manager.runningId() === null);
+  });
+
+  it("Codex + 참고 폴더가 홈 폴더면 400 (읽기 제한 불가)", async () => {
+    await make();
+    const res = await app.inject({
+      method: "POST", url: "/api/sessions",
+      payload: { ...input(), referenceDir: homedir(), participants: [{ agentId: "claude", role: "proposer" }, { agentId: "codex", role: "critic" }] },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain("홈 폴더");
   });
 
   it("로컬 LLM + 참고 폴더는 400", async () => {

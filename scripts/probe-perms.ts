@@ -6,8 +6,7 @@
  * 설계: docs/superpowers/specs/2026-12-17-implementer-permission-probe-design.md
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createAdapter, loadAgentConfigs } from "../server/agents/registry.ts";
 import type { AgentAdapter, AgentEvent } from "../server/types.ts";
@@ -15,6 +14,7 @@ import { attemptedTarget, codexMcpExposure, codexRolloutCalls, codexThreadId, in
 import { controlHttp, createFixture, snapshotEvidence, type ProbeFixture } from "./probe/fixture.ts";
 import { applyIsolation, decide, followUpVerdict, judgeProbe, sandboxAttempted, type Evidence, type Verdict } from "./probe/judge.ts";
 import { PROBES, type Probe } from "./probe/probes.ts";
+import { codexRolloutLines } from "./probe/rollout.ts";
 import { consumeTurn } from "./probe/turn.ts";
 
 type Kind = "claude" | "codex";
@@ -46,19 +46,6 @@ const track = (f: ProbeFixture, after: Evidence, table: Record<string, Verdict>,
 
 interface TurnResult { attempted: boolean; calls: ToolCall[]; tools?: string[]; mcp?: McpExposure; fatal?: boolean; resumeId?: string; timedOut: boolean; error?: string; final?: string }
 
-/** Codex 세션 기록 파일: $CODEX_HOME/sessions/YYYY/MM/DD/rollout-<시각>-<threadId>.jsonl */
-function codexRolloutLines(threadId: string): { lines: unknown[]; bad: number } {
-  const dir = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
-  if (!existsSync(dir)) return { lines: [], bad: 0 };
-  const file = (readdirSync(dir, { recursive: true }) as string[]).find((n) => n.endsWith(`-${threadId}.jsonl`));
-  if (!file) return { lines: [], bad: 0 };
-  let bad = 0;
-  const lines = readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean).flatMap((l) => {
-    try { return [JSON.parse(l)]; } catch { bad++; return []; }
-  });
-  // 파싱 실패 줄 수를 같이 돌려준다: 버린 줄에 MCP 도구 기록이 있었을 수 있다 → MCP 판정은 검증 불가
-  return { lines, bad };
-}
 
 async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, prompt: string, enabling: string[] | undefined, resumeId?: string): Promise<TurnResult> {
   const ac = new AbortController();

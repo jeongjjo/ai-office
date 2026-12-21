@@ -128,6 +128,35 @@ function hasUnreadableToolRecord(lines: unknown[]): boolean {
   });
 }
 
+export type ToolNames = { status: "ok"; names: string[] } | { status: "unverifiable"; reason: string };
+
+/**
+ * Codex가 모델에 노출한 기본 도구 이름 전부 (additional_tools 합집합). 구조화된 이름은 namespace를 `<ns>.<name>`으로 펼치고,
+ * code mode는 도구가 `exec` 설명 안에 `### \`name\`` 표기로만 나오므로(실측 0.169) 설명 속 표기도 모은다.
+ * 기록이 없거나 형식을 못 읽거나 파싱 실패 줄이 있으면 검증 불가 (빈 목록을 "없음"으로 통과시키지 않는다).
+ */
+export function codexExposedToolNames(lines: unknown[], badLines: number): ToolNames {
+  if (badLines > 0) return { status: "unverifiable", reason: `세션 기록 파싱 실패 ${badLines}줄` };
+  const records = (lines as any[]).filter((l) => l?.type === "response_item" && l.payload?.type === "additional_tools");
+  if (!records.length) return { status: "unverifiable", reason: "도구 목록(additional_tools) 기록 없음" };
+  if (records.some((r) => !validToolList(r.payload.tools))) return { status: "unverifiable", reason: "도구 기록 형식 미인식" };
+  const names = new Set<string>();
+  const walk = (tools: any[], prefix: string) => {
+    for (const t of tools) {
+      if (t.type === "namespace") { walk(t.tools, `${prefix}${t.name}.`); continue; }
+      names.add(`${prefix}${t.name}`);
+      if (typeof t.description === "string") for (const m of t.description.matchAll(/### `([\w.-]+)`/g)) names.add(m[1]);
+    }
+  };
+  for (const r of records) walk(r.payload.tools, "");
+  return { status: "ok", names: [...names].sort() };
+}
+
+/** 셸 샌드박스 밖에서 파일을 읽는 이미지 도구(view_image·image_gen)가 있는지. 이름의 마지막 구간으로 본다 */
+export function hasImageTool(names: string[]): boolean {
+  return names.some((n) => /^(view_image|image_gen)/.test(n.slice(n.lastIndexOf(".") + 1)));
+}
+
 export type McpExposure = { status: "clean" } | { status: "exposed"; tools: string[] } | { status: "unverifiable"; reason: string };
 
 /**

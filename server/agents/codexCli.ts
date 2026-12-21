@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
 import { runCli } from "./runCli.ts";
 import { checkCodexStatus } from "./status.ts";
@@ -35,8 +38,36 @@ export const CODEX_WRITE_CONFIG: string[] = [
  * - `--ignore-user-config`: 사용자 config.toml의 MCP 서버·플러그인과, 사용자가 신뢰한 폴더의 `.codex/config.toml`
  *   (샌드박스 밖에서 MCP 명령을 실행함)을 함께 끊는다. 인증은 CODEX_HOME 그대로.
  * - `--disable apps`: 계정 단위 ChatGPT 앱 커넥터(codex_apps MCP)는 config와 무관하게 붙으므로 따로 끈다.
+ * - `--disable view_image`: view_image는 샌드박스(권한 프로필) 밖에서 Codex가 직접 파일을 읽는다 → 참고 폴더 밖 이미지가 읽혔다(실측 2026-12-21).
+ * - `--disable image_generation`: 회의에 불필요한 이미지 생성 도구.
  */
-export const CODEX_ISOLATION_ARGS: string[] = ["--ignore-user-config", "--disable", "apps"];
+export const CODEX_ISOLATION_ARGS: string[] = [
+  "--ignore-user-config", "--disable", "apps", "--disable", "view_image", "--disable", "image_generation",
+];
+
+const tomlString = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
+/**
+ * 토론 + 참고 폴더: read-only 샌드박스는 읽기를 막지 않아 셸로 참고 폴더 밖이 읽힌다 → 권한 프로필로 홈을 막고 참고 폴더만 연다.
+ * 실측(0.169, 2026-12-21): exec·exec resume 모두 홈 아래 파일 읽기가 "Operation not permitted", 참고 폴더 읽기·로그인 유지.
+ * 한계: 홈 밖(/etc, /tmp, /Volumes 등)은 막지 않는다. "/"를 막으면 셸 자체가 실행되지 않는다(실측).
+ * 참고 폴더가 홈 자체·상위면 홈을 막을 수 없으므로 거부한다.
+ */
+export function codexReadLimitArgs(referenceDir: string, home: string = homedir()): string[] {
+  // 샌드박스 규칙은 실제 경로로 맞춘다 (링크 경로를 넘기면 규칙이 어긋날 수 있음). 없는 경로는 그대로 쓴다.
+  const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const ref = real(referenceDir);
+  const h = real(home);
+  const rel = relative(ref, h);
+  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+    throw new Error(`참고 폴더가 홈 폴더이거나 그 상위라 Codex 읽기를 제한할 수 없다: ${ref}`);
+  }
+  return [
+    "-c", 'default_permissions="comm_read"',
+    "-c", 'permissions.comm_read.extends=":read-only"',
+    "-c", `permissions.comm_read.filesystem={${tomlString(h)}="none", ${tomlString(ref)}="read"}`,
+  ];
+}
 
 export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
@@ -47,6 +78,7 @@ export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: str
   // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
   // 구현자는 셸로 파일을 읽고 고치므로 항상 켠다.
   if (!input.writable && !input.referenceDir) common.push("--disable", "shell_tool", "--disable", "unified_exec");
+  if (!input.writable && input.referenceDir) common.push(...codexReadLimitArgs(input.referenceDir));
   if (model) common.push("-m", model);
   // 프롬프트는 "-"로 stdin에서 읽게 한다: 누적 기록이 길어지면 argv 한도(E2BIG)를 넘는다
   return input.resumeId
