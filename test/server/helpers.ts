@@ -45,7 +45,7 @@ export function makeManager(agents: Record<string, AgentAdapter> | Source) {
   const store = new SessionStore(join(root, "data"));
   const source: Source =
     typeof (agents as Source).adapters === "function" ? (agents as Source) : { configs: () => cfgs, adapters: () => agents as Record<string, AgentAdapter> };
-  const manager = new SessionManager({ store, agents: source, workspaceRoot: join(root, "ws"), turnTimeoutMs: 5000 });
+  const manager = new SessionManager({ store, agents: source, workspaceRoot: join(root, "ws"), threadsDir: join(root, "threads"), turnTimeoutMs: 5000 });
   return { store, manager, root };
 }
 

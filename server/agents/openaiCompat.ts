@@ -5,7 +5,7 @@ import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../ty
 
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1";
 export const PROBE_TIMEOUT_MS = 5_000;
-const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 type Message = { role: "system" | "user" | "assistant"; content: string };
 type Thread = { model: string; messages: Message[] };

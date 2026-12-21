@@ -1,7 +1,8 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import type { AgentAdapter, AgentConfig, CreateSessionInput, FollowupInput, SessionEvent, SessionStatus, StoredEvent } from "./types.ts";
+import type { AgentAdapter, AgentConfig, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionStatus, StoredEvent } from "./types.ts";
+import { THREAD_ID } from "./agents/openaiCompat.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { assignSlots } from "./orchestrator/participants.ts";
 import { runSession, type RunSessionOptions } from "./orchestrator/runSession.ts";
@@ -48,6 +49,7 @@ interface Running {
 export class SessionManager {
   private running: Running | null = null;
   private closing = false; // shutdown 시작 후 새 실행 거부 (shutdown은 처음 잡은 실행만 기다리므로)
+  private deleting = new Set<string>(); // 삭제 중인 세션: 후속 질문·재시도·구독·보관을 막는다
 
   constructor(
     private deps: {
@@ -55,6 +57,7 @@ export class SessionManager {
       /** 에이전트 목록·어댑터 (등록·수정으로 바뀔 수 있어 실행할 때마다 조회한다) */
       agents: { configs(): AgentConfig[]; adapters(): Record<string, AgentAdapter> };
       workspaceRoot: string;
+      threadsDir?: string; // 로컬 LLM 대화 기록 폴더 (삭제 때 함께 지운다)
       turnTimeoutMs?: number;
       maxParallelTurns?: number; // 독립 라운드 동시 실행 상한 (기본 2)
     },
@@ -111,7 +114,7 @@ export class SessionManager {
   /** 끝난 세션에 후속 질문: 저장된 기록·resumeId로 같은 세션을 이어간다 */
   async continue(id: string, input: FollowupInput): Promise<{ id: string }> {
     if (this.closing) throw new ShuttingDownError();
-    if (this.running) throw new BusyError();
+    if (this.running || this.deleting.has(id)) throw new BusyError();
     const run = this.occupy(id);
     try {
       const rec = await this.deps.store.get(id);
@@ -140,7 +143,7 @@ export class SessionManager {
    */
   async retry(id: string, mode: RetryMode): Promise<{ id: string }> {
     if (this.closing) throw new ShuttingDownError();
-    if (this.running) throw new BusyError();
+    if (this.running || this.deleting.has(id)) throw new BusyError();
     const run = this.occupy(id);
     try {
       const rec = await this.deps.store.get(id);
@@ -271,6 +274,47 @@ export class SessionManager {
     for (const l of run.listeners) l.onEvent(stored);
   }
 
+  /** 진행 중(준비 중 포함)·삭제 중이면 BusyError. await 전에 호출해 경쟁을 막는다 */
+  private assertIdle(id: string) {
+    if (this.running?.id === id || this.deleting.has(id)) throw new BusyError();
+  }
+
+  async archive(id: string, archived: boolean): Promise<SessionMeta> {
+    this.assertIdle(id);
+    const rec = await this.deps.store.get(id);
+    if (!rec) throw new NotFoundError();
+    if (rec.meta.status === "running") throw new BusyError();
+    return this.deps.store.setArchived(id, archived);
+  }
+
+  /**
+   * 세션이 남긴 파일을 지운다: 작업 폴더 → 로컬 LLM 대화 기록 → 결론·세션 JSON(store.remove, JSON이 마지막).
+   * CLI 자체 기록(~/.claude·~/.codex)은 건드리지 않는다. 진행 중인 세션은 거부하므로 살아 있는 구독자는 없고,
+   * 삭제 중 들어오는 구독·후속 질문·재시도는 deleting으로 막는다.
+   */
+  async delete(id: string): Promise<void> {
+    this.assertIdle(id);
+    this.deleting.add(id);
+    try {
+      const rec = await this.deps.store.get(id);
+      if (!rec) throw new NotFoundError();
+      if (rec.meta.status === "running") throw new BusyError();
+      await rm(join(this.deps.workspaceRoot, id), { recursive: true, force: true });
+      // 대화 기록 파일명은 세션 id가 아니라 resumeId(nanoid)다. 로컬 LLM 슬롯 것만, 형식이 맞을 때만 지운다
+      const { threadsDir } = this.deps;
+      if (threadsDir) {
+        const local = new Set(this.deps.agents.configs().filter((c) => c.adapter === "openai-compat").map((c) => c.id));
+        for (const p of rec.meta.participants) {
+          const rid = rec.meta.resumeIds?.[p.slotId];
+          if (rid && local.has(p.agentId) && THREAD_ID.test(rid)) await rm(join(threadsDir, `${rid}.json`), { force: true });
+        }
+      }
+      if (!(await this.deps.store.remove(id))) throw new NotFoundError();
+    } finally {
+      this.deleting.delete(id);
+    }
+  }
+
   stop(id: string): boolean {
     if (this.running?.id !== id) return false;
     this.running.controller.abort();
@@ -295,6 +339,7 @@ export class SessionManager {
 
   /** 저장된 이벤트를 리플레이하고, 진행 중이면 누적 텍스트를 합성 델타 1개로 보낸 뒤 라이브로 이어준다. */
   async subscribe(id: string, onEvent: (e: StoredEvent) => void, onEnd?: () => void): Promise<(() => void) | null> {
+    if (this.deleting.has(id)) return null;
     const run = this.running?.id === id ? this.running : null;
     if (!run) {
       const rec = await this.deps.store.get(id);

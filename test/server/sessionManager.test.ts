@@ -1,10 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError } from "../../server/sessionManager.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
-import { GateAgent, input, makeManager, waitFor } from "./helpers.ts";
-import type { AgentEvent, StoredEvent } from "../../server/types.ts";
+import { cfgs, GateAgent, input, makeManager, waitFor } from "./helpers.ts";
+import type { AgentConfig, AgentEvent, StoredEvent } from "../../server/types.ts";
 
 const quick = (id: string) => new FakeAgent(id, () => [{ type: "text_delta", text: id }, { type: "final", text: id }]);
 
@@ -484,5 +484,99 @@ describe("SessionManager.retry", () => {
   it("없는 세션 NotFoundError", async () => {
     const m = makeManager({ claude: quick("claude"), codex: quick("codex") });
     await expect(m.manager.retry("nope", "resume")).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe("SessionManager 보관·삭제", () => {
+  const fq2 = { question: "더", rounds: 1 };
+  const local: AgentConfig = { id: "local", displayName: "Local", color: "#000", avatar: "L", adapter: "openai-compat", baseUrl: "http://127.0.0.1:1/v1", model: "m" };
+  const withLocal = (adapters: Record<string, FakeAgent | GateAgent>) => makeManager({ configs: () => [...cfgs, local], adapters: () => adapters });
+  async function done(adapters: Record<string, FakeAgent | GateAgent> = { claude: quick("claude"), codex: quick("codex") }) {
+    const m = withLocal(adapters);
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    return { ...m, id };
+  }
+
+  it("delete: 작업 폴더·세션 json·result.md 삭제, 다른 세션 폴더는 그대로", async () => {
+    const { manager, store, root, id } = await done();
+    mkdirSync(join(root, "ws", "other"));
+    expect(existsSync(join(root, "data", `${id}.result.md`))).toBe(true);
+    await manager.delete(id);
+    expect(existsSync(join(root, "ws", id))).toBe(false);
+    expect(existsSync(join(root, "data", `${id}.json`))).toBe(false);
+    expect(existsSync(join(root, "data", `${id}.result.md`))).toBe(false);
+    expect(existsSync(join(root, "ws", "other"))).toBe(true);
+    expect(await store.get(id)).toBeNull();
+  });
+
+  it("delete: openai-compat 슬롯 resumeId의 대화 기록만 삭제, 다른 슬롯·이상한 resumeId는 건드리지 않음", async () => {
+    const { manager, store, root } = withLocal({});
+    const ps = [
+      { slotId: "s1", agentId: "local", role: "proposer" as const, label: "L" },
+      { slotId: "s2", agentId: "claude", role: "critic" as const, label: "C" },
+      { slotId: "s3", agentId: "local", role: "free" as const, label: "L2" },
+    ];
+    await store.create({ id: "x1", topic: "t", participants: ps, rounds: 1, status: "done", createdAt: "2026-01-01T00:00:00Z" });
+    await store.setResumeId("x1", "s1", "t1");
+    await store.setResumeId("x1", "s2", "t2");
+    await store.setResumeId("x1", "s3", "../escape");
+    mkdirSync(join(root, "threads"));
+    for (const f of ["threads/t1.json", "threads/t2.json", "escape.json"]) writeFileSync(join(root, f), "[]");
+    await manager.delete("x1");
+    expect(existsSync(join(root, "threads", "t1.json"))).toBe(false);
+    expect(existsSync(join(root, "threads", "t2.json"))).toBe(true);
+    expect(existsSync(join(root, "escape.json"))).toBe(true);
+  });
+
+  it("delete·archive: 진행 중 세션은 BusyError, 파일 그대로", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, root } = withLocal({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await expect(manager.delete(id)).rejects.toBeInstanceOf(BusyError);
+    await expect(manager.archive(id, true)).rejects.toBeInstanceOf(BusyError);
+    expect(existsSync(join(root, "data", `${id}.json`))).toBe(true);
+    expect(existsSync(join(root, "ws", id))).toBe(true);
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("delete: 후속 질문 준비 중(자리 점유 직후)이면 BusyError", async () => {
+    const { manager, id } = await done();
+    const pending = manager.continue(id, fq2);
+    await expect(manager.delete(id)).rejects.toBeInstanceOf(BusyError);
+    await pending;
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("삭제 진행 중엔 continue·retry BusyError, subscribe null", async () => {
+    const { manager, store, id } = await done();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const orig = store.remove.bind(store);
+    vi.spyOn(store, "remove").mockImplementation(async (rid) => {
+      await gate;
+      return orig(rid);
+    });
+    const deleting = manager.delete(id);
+    await expect(manager.continue(id, fq2)).rejects.toBeInstanceOf(BusyError);
+    await expect(manager.retry(id, "resume")).rejects.toBeInstanceOf(BusyError);
+    await expect(manager.archive(id, true)).rejects.toBeInstanceOf(BusyError);
+    expect(await manager.subscribe(id, () => {})).toBeNull();
+    release();
+    await deleting;
+    expect(await store.get(id)).toBeNull();
+  });
+
+  it("archive: 끝난 세션 보관·해제", async () => {
+    const { manager, id } = await done();
+    expect((await manager.archive(id, true)).archived).toBe(true);
+    expect((await manager.archive(id, false)).archived).toBeUndefined();
+  });
+
+  it("없는 id → NotFoundError", async () => {
+    const { manager } = withLocal({});
+    await expect(manager.delete("nope")).rejects.toBeInstanceOf(NotFoundError);
+    await expect(manager.archive("nope", true)).rejects.toBeInstanceOf(NotFoundError);
   });
 });
