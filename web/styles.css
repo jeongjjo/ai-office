@@ -8,8 +8,16 @@ button { cursor: pointer; border: 1px solid #ccc; background: #fff; border-radiu
 button:disabled { opacity: .4; cursor: default; }
 button.primary { background: #d97757; border-color: #d97757; color: #fff; padding: 8px 14px; font-weight: 600; }
 .session-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
-.session-list button { width: 100%; text-align: left; border: 0; color: inherit; background: transparent; padding: 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
-.session-list button:hover, .session-list li.selected button { background: #2e3150; }
+.session-list li:not(.empty) { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.session-list li:not(.empty):hover, .session-list li.selected { background: #2e3150; }
+.session-select { flex: 1; min-width: 0; text-align: left; border: 0; color: inherit; background: transparent; padding: 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+/* 보관·삭제: 마우스를 올리거나 키보드로 들어왔을 때만 (모바일은 아래에서 항상 표시) */
+.session-actions { display: none; gap: 2px; padding-right: 4px; }
+.session-list li:hover .session-actions, .session-list li:focus-within .session-actions { display: flex; }
+.session-actions button { border: 0; background: transparent; color: #b8bbd6; font-size: 12px; padding: 4px 6px; }
+.session-actions button:hover:not(:disabled) { background: #3d4166; color: #fff; }
+.archive-toggle { align-self: flex-start; border: 0; background: transparent; color: #b8bbd6; font-size: 12px; padding: 4px 8px; }
+.archive-toggle:hover { color: #fff; }
 .session-topic { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .badge { font-size: 11px; padding: 2px 6px; border-radius: 10px; background: #555; }
 .badge-running { background: #2f8f4e; } .badge-done { background: #3b5bdb; } .badge-failed { background: #c92a2a; }
@@ -209,3 +217,16 @@ dialog.evidence { margin: 0 0 0 auto; width: min(60vw, 760px); max-width: none; 
 .evidence-code .hl { background: #fff3c4; }
 .evidence-code .ln { display: inline-block; box-sizing: content-box; min-width: 4ch; padding: 0 10px; text-align: right; color: #9aa1b2; user-select: none; }
 @media (max-width: 760px) { dialog.evidence { width: 100vw; } }
+
+/* 세션 삭제 확인 (전역 dialog 스타일은 모바일 서랍용이라 덮어쓴다) */
+dialog.delete-confirm { margin: auto; height: fit-content; width: min(92vw, 380px); border-radius: 12px; background: #fff; color: #1d2130; padding: 20px; }
+dialog.delete-confirm:modal { overscroll-behavior: contain; }
+dialog.delete-confirm::backdrop { overflow: hidden; overscroll-behavior: contain; }
+.delete-confirm h2 { margin: 0 0 8px; font-size: 17px; }
+.delete-confirm p { margin: 0 0 12px; font-size: 14px; line-height: 1.5; }
+.delete-topic { display: block; overflow-wrap: anywhere; }
+.delete-error { color: #c92a2a; }
+.delete-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.delete-actions form { margin: 0; }
+button.danger { background: #c92a2a; border-color: #c92a2a; color: #fff; font-weight: 600; }
+@media (max-width: 760px), (hover: none) { .session-actions { display: flex; } }

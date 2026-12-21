@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { concludeSession, createSession, fetchAgents, followupSession, listSessions, refreshAgents, retrySession, stopSession, type AgentInfo } from "./api.ts";
+import { archiveSession, concludeSession, createSession, deleteSession, fetchAgents, followupSession, listSessions, refreshAgents, retrySession, stopSession, type AgentInfo } from "./api.ts";
 import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
 import { AgentManager } from "./components/AgentManager.tsx";
 import { visibleAgents } from "./agentStatus.ts";
@@ -15,6 +15,7 @@ import { roundsChoiceValue } from "./components/RoundsSelect.tsx";
 import { ModeTabs, type Mode } from "./components/ModeTabs.tsx";
 import { DuelForm } from "./components/DuelForm.tsx";
 import { EvidenceProvider, evidenceEnabled } from "./components/Evidence.tsx";
+import { DeleteConfirm } from "./components/DeleteConfirm.tsx";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -23,6 +24,9 @@ export function App() {
   const [showForm, setShowForm] = useState(!selected);
   const [generation, setGeneration] = useState(0);
   const [mode, setMode] = useState<Mode>("debate");
+  const [showArchived, setShowArchived] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SessionMeta | null>(null);
+  const confirmDelete = useRef<HTMLDialogElement>(null);
   const view = useSessionStream(showForm ? null : selected, generation);
 
   const refresh = useCallback(() => listSessions().then(setSessions).catch(() => {}), []);
@@ -75,7 +79,15 @@ export function App() {
         drawer.current?.close();
         setShowForm(true);
       }}>+ 새 세션</button>
-      <SessionList sessions={sessions} selected={showForm ? null : selected} onSelect={select} />
+      <SessionList sessions={sessions} selected={showForm ? null : selected} onSelect={select}
+        showArchived={showArchived} onToggleArchived={() => setShowArchived((v) => !v)}
+        onArchive={(id, archived) => {
+          archiveSession(id, archived).then(refresh).catch((e) => alert(e instanceof Error ? e.message : String(e)));
+        }}
+        onDelete={(s) => {
+          setDeleteTarget(s);
+          confirmDelete.current?.showModal();
+        }} />
     </>
   );
   return (
@@ -88,6 +100,17 @@ export function App() {
           {navigation}
         </aside>
       </dialog>
+      <DeleteConfirm dialogRef={confirmDelete} target={deleteTarget} onConfirm={async () => {
+        if (!deleteTarget) return;
+        await deleteSession(deleteTarget.id);
+        // 보고 있던 세션을 지웠으면 빈 상태(새 세션 폼)로 돌린다
+        if (deleteTarget.id === selected) {
+          setSelected(null);
+          setShowForm(true);
+          history.replaceState(null, "", location.pathname);
+        }
+        await refresh();
+      }} />
       <AgentManager dialogRef={manager} agents={agents} onChanged={(list) => (list ? setAgents(list) : fetchAgents().then(setAgents).catch(() => {}))} />
       <main>
         <button className="drawer-open" ref={trigger} aria-haspopup="dialog"

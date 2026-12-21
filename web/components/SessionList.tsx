@@ -1,18 +1,42 @@
 import type { SessionMeta } from "../../server/types.ts";
 import { STATUS_LABELS } from "../labels.ts";
 
-export function SessionList(props: { sessions: SessionMeta[]; selected: string | null; onSelect: (id: string) => void }) {
+export function SessionList(props: {
+  sessions: SessionMeta[];
+  selected: string | null;
+  onSelect: (id: string) => void;
+  showArchived: boolean;
+  onToggleArchived: () => void;
+  onArchive: (id: string, archived: boolean) => void;
+  onDelete: (s: SessionMeta) => void;
+}) {
+  const archivedCount = props.sessions.filter((s) => s.archived).length;
+  const shown = props.sessions.filter((s) => !!s.archived === props.showArchived);
   return (
-    <ul className="session-list">
-      {props.sessions.map((s) => (
-        <li key={s.id} className={s.id === props.selected ? "selected" : ""}>
-          <button aria-current={s.id === props.selected ? "true" : undefined} onClick={() => props.onSelect(s.id)}>
-            <span className="session-topic">{s.topic}</span>
-            <span className={`badge badge-${s.status}`}>{STATUS_LABELS[s.status]}</span>
-          </button>
-        </li>
-      ))}
-      {props.sessions.length === 0 && <li className="empty">아직 세션이 없어</li>}
-    </ul>
+    <>
+      <ul className="session-list">
+        {shown.map((s) => {
+          // 진행 중(준비 중 포함)이면 서버가 409로 거부한다 → 미리 막는다
+          const busy = s.status === "running";
+          return (
+            <li key={s.id} className={s.id === props.selected ? "selected" : ""}>
+              <button className="session-select" aria-current={s.id === props.selected ? "true" : undefined} onClick={() => props.onSelect(s.id)}>
+                <span className="session-topic">{s.topic}</span>
+                <span className={`badge badge-${s.status}`}>{STATUS_LABELS[s.status]}</span>
+              </button>
+              <span className="session-actions">
+                <button type="button" disabled={busy} aria-label={`${s.archived ? "꺼내기" : "보관"}: ${s.topic}`}
+                  onClick={() => props.onArchive(s.id, !s.archived)}>{s.archived ? "꺼내기" : "보관"}</button>
+                <button type="button" disabled={busy} aria-label={`삭제: ${s.topic}`} onClick={() => props.onDelete(s)}>삭제</button>
+              </span>
+            </li>
+          );
+        })}
+        {shown.length === 0 && <li className="empty">{props.showArchived ? "보관한 세션이 없어" : "아직 세션이 없어"}</li>}
+      </ul>
+      <button type="button" className="archive-toggle" aria-pressed={props.showArchived} onClick={props.onToggleArchived}>
+        {props.showArchived ? "← 목록으로" : `보관함 보기 (${archivedCount})`}
+      </button>
+    </>
   );
 }

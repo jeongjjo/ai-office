@@ -171,3 +171,50 @@ describe("ResultCard 재시도 버튼", () => {
     expect(html.match(/<button[^>]*disabled[^>]*>끊긴 발언부터 재시도/)).toBeTruthy();
   });
 });
+
+import { SessionList } from "../../web/components/SessionList.tsx";
+import { DeleteConfirm } from "../../web/components/DeleteConfirm.tsx";
+import type { SessionMeta } from "../../server/types.ts";
+
+describe("세션 목록 보관·삭제", () => {
+  const s = (id: string, topic: string, patch: Partial<SessionMeta> = {}): SessionMeta => ({
+    id, topic, participants: [], rounds: 1, status: "done", createdAt: "2026-01-01T00:00:00Z", ...patch,
+  });
+  const sessions = [s("a", "보이는 회의"), s("b", "보관한 회의", { archived: true }), s("c", "진행 회의", { status: "running" })];
+  const list = (showArchived: boolean) =>
+    renderToStaticMarkup(createElement(SessionList, {
+      sessions, selected: null, onSelect: () => {}, showArchived, onToggleArchived: () => {}, onArchive: () => {}, onDelete: () => {},
+    }));
+
+  it("기본: 보관 안 된 세션만, '보관함 보기 (1)' 토글, 보관·삭제 버튼", () => {
+    const html = list(false);
+    expect(html).toContain("보이는 회의");
+    expect(html).not.toContain("보관한 회의");
+    expect(html).toContain("보관함 보기 (1)");
+    expect(html).toContain(">보관</button>");
+    expect(html).toContain(">삭제</button>");
+    expect(html).not.toContain(">꺼내기</button>");
+  });
+
+  it("보관함: 보관 세션만, 꺼내기·삭제 버튼", () => {
+    const html = list(true);
+    expect(html).toContain("보관한 회의");
+    expect(html).not.toContain("보이는 회의");
+    expect(html).toContain(">꺼내기</button>");
+    expect(html).toContain(">삭제</button>");
+    expect(html).toContain('aria-pressed="true"');
+  });
+
+  it("진행 중 세션은 보관·삭제 버튼 disabled", () => {
+    const html = list(false);
+    const item = html.slice(html.indexOf("진행 회의"));
+    expect(item.slice(0, item.indexOf("</li>"))).toMatch(/disabled=""[^>]*>보관<\/button>.*disabled=""[^>]*>삭제<\/button>/s);
+  });
+
+  it("DeleteConfirm: 주제와 되돌릴 수 없음 문구, 취소에 autofocus", () => {
+    const html = renderToStaticMarkup(createElement(DeleteConfirm, { dialogRef: { current: null }, target: s("a", "지울 회의"), onConfirm: async () => {} }));
+    expect(html).toContain("지울 회의");
+    expect(html).toContain("되돌릴 수 없");
+    expect(html).toMatch(/<button[^>]*autofocus=""[^>]*>취소<\/button>/);
+  });
+});
