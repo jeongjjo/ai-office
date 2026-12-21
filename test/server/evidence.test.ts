@@ -1,0 +1,117 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { EvidenceError, parseEvidenceQuery, readEvidence } from "../../server/evidence.ts";
+
+let base: string;
+let ref: string;
+let outside: string;
+const lines = (n: number) => Array.from({ length: n }, (_, i) => `L${i + 1}`).join("\n") + "\n";
+
+beforeAll(async () => {
+  base = await mkdtemp(join(tmpdir(), "comm-evidence-"));
+  ref = join(base, "ref");
+  outside = join(base, "outside");
+  await mkdir(join(ref, "sub"), { recursive: true });
+  await mkdir(outside);
+  await writeFile(join(ref, "a.ts"), lines(30));
+  await writeFile(join(ref, "long.ts"), lines(300));
+  await writeFile(join(ref, "crlf.txt"), "x\r\ny\r\n");
+  await writeFile(join(ref, "empty.txt"), "");
+  await writeFile(join(ref, "big.txt"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+  await writeFile(join(ref, "bin.dat"), Buffer.from([0x61, 0x00, 0x62]));
+  await writeFile(join(outside, "s.txt"), "secret\n");
+  await symlink(join(outside, "s.txt"), join(ref, "esc"));
+  await symlink(ref, join(base, "link"));
+});
+afterAll(async () => rm(base, { recursive: true, force: true }));
+
+async function status(p: Promise<unknown>): Promise<number> {
+  try {
+    await p;
+    return 200;
+  } catch (e) {
+    if (e instanceof EvidenceError) return e.status;
+    throw e;
+  }
+}
+
+describe("readEvidence", () => {
+  it("강조 범위 앞뒤 20줄을 돌려준다", async () => {
+    const s = await readEvidence(ref, { path: "a.ts", start: 25, end: 26 });
+    expect(s).toMatchObject({ start: 25, end: 26, from: 5, totalLines: 30, relPath: "a.ts" });
+    expect(s.lines).toHaveLength(26);
+    expect(s.lines[0]).toBe("L5");
+    expect(s.absPath).toBe(await realpath(join(ref, "a.ts")));
+  });
+
+  it("라인이 없으면 앞 200줄", async () => {
+    const s = await readEvidence(ref, { path: "long.ts" });
+    expect(s.from).toBe(1);
+    expect(s.lines).toHaveLength(200);
+    expect(s.start).toBeUndefined();
+  });
+
+  it("참고 폴더 안 절대경로도 연다", async () => {
+    const s = await readEvidence(ref, { path: join(ref, "a.ts"), start: 3 });
+    expect(s).toMatchObject({ relPath: "a.ts", start: 3, end: 3 });
+  });
+
+  it("참고 폴더가 심볼릭 링크여도 링크·실경로 어느 형태의 절대경로든 연다 (macOS /tmp)", async () => {
+    const link = join(base, "link");
+    expect((await readEvidence(link, { path: join(ref, "a.ts"), start: 1 })).relPath).toBe("a.ts");
+    expect((await readEvidence(ref, { path: join(link, "a.ts"), start: 1 })).relPath).toBe("a.ts");
+  });
+
+  it("인용 라인이 파일 끝을 넘으면 끝 줄로 잘라 보여준다", async () => {
+    expect(await readEvidence(ref, { path: "a.ts", start: 40 })).toMatchObject({ start: 30, end: 30 });
+    expect(await readEvidence(ref, { path: "a.ts", start: 1, end: 500 })).toMatchObject({ start: 1, end: 30 });
+    expect((await readEvidence(ref, { path: "long.ts", start: 1, end: 500 })).end).toBe(200);
+  });
+
+  it("CRLF 줄 끝을 떼고, 빈 파일은 0줄", async () => {
+    expect(await readEvidence(ref, { path: "crlf.txt" })).toMatchObject({ lines: ["x", "y"], totalLines: 2 });
+    const e = await readEvidence(ref, { path: "empty.txt", start: 3 });
+    expect(e).toMatchObject({ totalLines: 0, lines: [] });
+    expect(e.start).toBeUndefined();
+  });
+
+  it.each([
+    ["../ 탈출", () => "../outside/s.txt", 403],
+    ["밖 절대경로", () => join(outside, "s.txt"), 403],
+    ["밖 절대경로(없는 파일도 존재 여부 안 흘림)", () => join(outside, "nope.txt"), 403],
+    ["밖으로 가는 심볼릭 링크", () => "esc", 403],
+    ["없는 파일", () => "없음.ts", 404],
+    ["디렉터리", () => "sub", 400],
+    ["1 MiB 초과", () => "big.txt", 413],
+    ["바이너리", () => "bin.dat", 415],
+  ])("거부: %s → %i", async (_n, path, code) => {
+    expect(await status(readEvidence(ref, { path: path() }))).toBe(code);
+  });
+});
+
+describe("parseEvidenceQuery", () => {
+  it.each([
+    [{ path: "" }],
+    [{}],
+    [{ path: "a", start: "0" }],
+    [{ path: "a", start: "x" }],
+    [{ path: "a", start: "1.5" }],
+    [{ path: "a", end: "3" }],
+    [{ path: "a", start: "5", end: "3" }],
+    [{ path: "a\0b" }],
+  ])("400: %j", (q) => {
+    expect(() => parseEvidenceQuery(q)).toThrow(EvidenceError);
+    try {
+      parseEvidenceQuery(q);
+    } catch (e) {
+      expect((e as EvidenceError).status).toBe(400);
+    }
+  });
+
+  it("숫자로 바꿔 돌려준다", () => {
+    expect(parseEvidenceQuery({ path: "a", start: "2", end: "4" })).toEqual({ path: "a", start: 2, end: 4 });
+    expect(parseEvidenceQuery({ path: "a" })).toEqual({ path: "a" });
+  });
+});

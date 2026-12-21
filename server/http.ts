@@ -9,6 +9,7 @@ import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS } from "./orchestrator/consensus.ts";
+import { EvidenceError, parseEvidenceQuery, readEvidence } from "./evidence.ts";
 
 const ROLES: Role[] = ["proposer", "critic", "free"];
 const PING_MS = 15_000;
@@ -229,6 +230,19 @@ export function buildApp(deps: {
 
   app.post<{ Params: { id: string } }>("/api/sessions/:id/conclude", async (req, reply) => {
     return manager.conclude(req.params.id) ? { ok: true } : reply.code(409).send({ error: "결론을 낼 수 있는 진행 중 세션이 아닙니다" });
+  });
+
+  // 근거 링크: 기준 폴더는 요청이 아니라 세션에 저장된 참고 폴더 (server/evidence.ts가 밖 경로 거부)
+  app.get<{ Params: { id: string } }>("/api/sessions/:id/file", async (req, reply) => {
+    const rec = await store.get(req.params.id);
+    if (!rec) return reply.code(404).send({ error: "세션 없음" });
+    if (!rec.meta.referenceDir) return reply.code(404).send({ error: "참고 폴더가 없는 세션입니다" });
+    try {
+      return await readEvidence(rec.meta.referenceDir, parseEvidenceQuery(req.query));
+    } catch (e) {
+      if (e instanceof EvidenceError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
   });
 
   app.get<{ Params: { id: string } }>("/api/sessions/:id/events", async (req, reply) => {

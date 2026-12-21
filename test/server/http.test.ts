@@ -1,4 +1,7 @@
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SessionMeta } from "../../server/types.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../server/http.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
@@ -432,5 +435,46 @@ describe("POST /api/sessions/:id/retry", () => {
     const res = await retry(id, { mode: "resume" });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe("Codex: 터미널에서 codex login");
+  });
+});
+
+describe("GET /api/sessions/:id/file (근거 링크)", () => {
+  const meta = (id: string, referenceDir?: string): SessionMeta => ({
+    id, topic: "t", participants: [], rounds: 1, status: "done", createdAt: new Date().toISOString(), ...(referenceDir ? { referenceDir } : {}),
+  });
+  async function setup() {
+    const m = await make();
+    const dir = mkdtempSync(join(tmpdir(), "evref-"));
+    writeFileSync(join(dir, "a.ts"), "one\ntwo\nthree\n");
+    await m.store.create(meta("withRef", dir));
+    await m.store.create(meta("noRef"));
+    return m;
+  }
+
+  it("없는 세션 404, 참고 폴더 없는 세션 404", async () => {
+    await setup();
+    const a = await app.inject("/api/sessions/nope/file?path=a.ts");
+    expect(a.statusCode).toBe(404);
+    expect(a.json().error).toBe("세션 없음");
+    const b = await app.inject("/api/sessions/noRef/file?path=a.ts");
+    expect(b.statusCode).toBe(404);
+    expect(b.json().error).toBe("참고 폴더가 없는 세션입니다");
+  });
+
+  it("참고 폴더 안 파일은 200 + 조각", async () => {
+    await setup();
+    const res = await app.inject("/api/sessions/withRef/file?path=a.ts&start=2");
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ start: 2, end: 2, lines: ["one", "two", "three"] });
+  });
+
+  it.each([
+    ["../x", "path=..%2Fx", 403],
+    ["start 0", "path=a.ts&start=0", 400],
+  ])("거부: %s", async (_n, qs, code) => {
+    await setup();
+    const res = await app.inject(`/api/sessions/withRef/file?${qs}`);
+    expect(res.statusCode).toBe(code);
+    expect(res.json().error).toBeTruthy();
   });
 });

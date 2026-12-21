@@ -96,6 +96,17 @@ export interface SessionMeta {
   endedAt?: string;
 }
 
+/** 근거 링크 패널용 파일 조각. from = lines[0]의 줄 번호(1부터), start·end = 실제 강조 범위(잘린 뒤) */
+export interface EvidenceSnippet {
+  absPath: string;
+  relPath: string;
+  totalLines: number;
+  from: number;
+  lines: string[];
+  start?: number;
+  end?: number;
+}
+
 export interface SessionRecord {
   meta: SessionMeta;
   events: StoredEvent[];

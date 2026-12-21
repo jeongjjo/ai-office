@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentInfo, AgentStatus, CreateSessionInput, FollowupInput, SessionMeta } from "../server/types.ts";
+import type { AgentConfig, AgentInfo, AgentStatus, CreateSessionInput, EvidenceSnippet, FollowupInput, SessionMeta } from "../server/types.ts";
 import type { RoundsChoice } from "./components/RoundsSelect.tsx";
 
 export type { AgentInfo };
@@ -32,3 +32,10 @@ export const retrySession = (id: string, mode: "resume" | "conclude") =>
 export const concludeSession = (id: string) =>
   fetch(`/api/sessions/${id}/conclude`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 export const stopSession = (id: string) => fetch(`/api/sessions/${id}/stop`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
+/** 근거 링크 조각. 실패하면 서버 오류 메시지(참고 폴더 밖 경로·파일 없음 등)로 throw */
+export function fetchEvidence(sessionId: string, ref: { path: string; start?: number; end?: number }): Promise<EvidenceSnippet> {
+  const q = new URLSearchParams({ path: ref.path });
+  if (ref.start !== undefined) q.set("start", String(ref.start));
+  if (ref.end !== undefined) q.set("end", String(ref.end));
+  return fetch(`/api/sessions/${encodeURIComponent(sessionId)}/file?${q}`).then((r) => json<EvidenceSnippet>(r));
+}
