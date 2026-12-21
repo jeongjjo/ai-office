@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 2026-12-22
+
+### 기능 추가
+
+- **발언별 도구 사용 기록 (읽은 파일·실행한 명령·웹 검색)**
+  토론 중 AI가 무엇을 읽고 어떤 명령을 돌렸는지는 상단에 한 줄 상태("🔎 웹 검색")로만 보였고, 어댑터가 나머지 출력을 버렸다. 이제 발언·결론 카드 아래에 접는 목록 "도구 N건 · 파일 a · 명령 b · 웹 c"가 생기고, 펼치면 대상(참고 폴더 안 경로는 상대경로)과 ⏳/✓/✗ 종료 코드가 실시간으로 쌓인다. 새 이벤트 `tool_start`·`tool_end`·`tool_notice`는 다른 이벤트처럼 저장돼서 재접속하거나 지난 세션을 열어도 그대로 보인다. Claude는 stream-json `assistant`의 `tool_use` 인자와 `user`의 `tool_result`에서 뽑는다(`createClaudeMapper`). Codex는 명령을 code mode(JS `tools.exec_command`)로 돌려 `exec --json`에 안 나오므로, 세션 기록 `~/.codex/sessions/**/rollout-*-<threadId>.jsonl`을 1초마다 따라 읽는다(`server/agents/codexRollout.ts`의 `RolloutTail`·`createRolloutParser`, 어댑터에서 합치는 건 `withRollout`). JS에서 `{cmd:'…'}`·`for (const x of […])`의 명령 문자열을 뽑고, `Script running with cell ID N` → `wait` 호출로 오래 걸린 명령을 이어서 닫는다. 기록을 못 읽어도 턴은 계속하고 카드에 안내만 띄운다. 실측: 실제 기록 76파일에서 호출 159건 중 158건이 정상으로 닫혔다(나머지 1건은 권한 상승 대기 중 끝난 세션). 참고 폴더 지정 실 CLI 토론 + 후속 질문에서 Claude Grep·Read, Codex `nl -ba …`가 실시간으로 잡혔고, resume 턴에는 이전 턴 명령이 섞이지 않았다.
+
+### 관련 커밋
+- `[docs] 도구 사용 기록 설계·계획`
+- `[feat] 도구 사용 이벤트 타입·전달·화면 상태`
+- `[feat] Claude 도구 호출·결과를 도구 이벤트로`
+- `[feat] Codex 실행 기록 파일 추적기`
+- `[feat] Codex 어댑터에 실행 기록 추적 연결`
+- `[feat] 발언 카드에 도구 사용 목록 표시`
+
 ## 2026-12-21
 
 ### 버그 수정
