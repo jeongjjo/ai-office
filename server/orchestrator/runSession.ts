@@ -31,7 +31,7 @@ export const DEFAULT_TURN_TIMEOUT_MS = 300_000;
 
 type TurnResult =
   | { kind: "ok"; text: string; resumeId?: string }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; fatal?: true }
   | { kind: "timeout" }
   | { kind: "aborted" };
 
@@ -105,7 +105,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         if (ev.type === "status") emit({ type: "status", slotId: p.slotId, state: ev.state, ...(ev.detail ? { detail: ev.detail } : {}) });
         else if (ev.type === "text_delta") emit({ type: "text_delta", slotId: p.slotId, text: ev.text });
         else if (ev.type === "final") return { kind: "ok", text: ev.text, resumeId: ev.resumeId };
-        else if (ev.type === "error") return { kind: "error", message: ev.message };
+        else if (ev.type === "error") return { kind: "error", message: ev.message, ...(ev.fatal ? { fatal: true as const } : {}) };
       }
       if (signal.aborted) return { kind: "aborted" };
       if (timedOut) return { kind: "timeout" };
@@ -121,7 +121,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     const resumeId = resumeIds.get(p.slotId);
     // 후속 구간인데 이어갈 CLI 세션이 없으면(구버전 세션 등) 맥락이 없으므로 처음부터 전체 기록을 준다
     let r = await runOnce(p, (resume || retry) && !resumeId ? fallbackPrompt() : prompt, resumeId);
-    if (r.kind === "error" && resumeId) {
+    // fatal(격리 차단)은 재시도하면 차단 신호가 폴백 성공에 묻힌다 → 그대로 실패
+    if (r.kind === "error" && !r.fatal && resumeId) {
       resumeIds.delete(p.slotId);
       // 실패한 resume 실행의 부분 출력에 폴백 출력이 이어 붙지 않도록 열린 발언을 비운다
       emit({ type: "text_delta", slotId: p.slotId, text: "", replace: true });

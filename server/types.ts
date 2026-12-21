@@ -28,7 +28,8 @@ export type AgentEvent =
   | { type: "status"; state: "thinking" | "tool"; detail?: string }
   | { type: "text_delta"; text: string }
   | { type: "final"; text: string; resumeId?: string }
-  | { type: "error"; message: string };
+  // fatal: 재시도해도 소용없는 실패(격리 차단 등) → resume 폴백 재시도 없이 바로 실패로 끝낸다
+  | { type: "error"; message: string; fatal?: true };
 
 /** GET /api/agents 항목 (웹도 사용) */
 export type AgentInfo = AgentConfig & { available: boolean; status: AgentStatus; capabilities: AgentCapabilities };

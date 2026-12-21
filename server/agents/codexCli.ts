@@ -14,7 +14,7 @@ const ITEM_LABELS: Record<string, string> = {
  */
 function blockMcp(item: any): AgentEvent[] | undefined {
   if (item?.type !== "mcp_tool_call") return undefined;
-  return [{ type: "error", message: `MCP 도구 호출 차단: ${item.server ?? "?"}.${item.tool ?? "?"}` }];
+  return [{ type: "error", message: `MCP 도구 호출 차단: ${item.server ?? "?"}.${item.tool ?? "?"}`, fatal: true }];
 }
 
 /**
