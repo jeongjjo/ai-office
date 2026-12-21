@@ -190,3 +190,22 @@ dialog.agent-manager { margin: auto; height: fit-content; max-height: min(90dvh,
 /* 재시도 */
 .banner .retry-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .banner .retry-error { margin: 6px 0 0; font-size: 13px; }
+
+/* 근거 링크·패널 (전역 dialog 스타일은 모바일 서랍용이라 덮어쓴다, 높이 100dvh는 그대로 사용) */
+.evidence-link { all: unset; cursor: pointer; border-bottom: 1px dashed #8a6bd1; }
+.evidence-link:hover code, .evidence-link:focus-visible code { background: #ece6fb; }
+.evidence-link:focus-visible { outline: 2px solid #8a6bd1; outline-offset: 1px; }
+/* UA modal의 max-width를 풀어야 모바일 전체 폭이 된다. 스크롤은 코드 영역만(머리·버튼 고정) */
+dialog.evidence { margin: 0 0 0 auto; width: min(60vw, 760px); max-width: none; background: #fff; color: #1d2130; overflow: hidden; }
+.evidence-body { height: 100%; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.evidence-body header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.evidence-body h2 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+.evidence-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.evidence-actions a.button { border: 1px solid #ccc; border-radius: 6px; padding: 4px 10px; color: inherit; text-decoration: none; }
+.evidence-note { margin: 0; font-size: 12px; color: #5b6275; }
+.evidence-error { margin: 0; color: #b3261e; }
+.evidence-code { margin: 0; font-size: 12.5px; line-height: 1.5; background: #f7f8fb; border: 1px solid #e3e7ef; border-radius: 8px; padding: 8px 0; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.evidence-code > span { display: block; padding: 0 12px 0 0; white-space: pre; }
+.evidence-code .hl { background: #fff3c4; }
+.evidence-code .ln { display: inline-block; box-sizing: content-box; min-width: 4ch; padding: 0 10px; text-align: right; color: #9aa1b2; user-select: none; }
+@media (max-width: 760px) { dialog.evidence { width: 100vw; } }
