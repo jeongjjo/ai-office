@@ -14,7 +14,7 @@ import { FollowupForm } from "./components/FollowupForm.tsx";
 import { roundsChoiceValue } from "./components/RoundsSelect.tsx";
 import { ModeTabs, type Mode } from "./components/ModeTabs.tsx";
 import { DuelForm } from "./components/DuelForm.tsx";
-import { EvidenceProvider } from "./components/Evidence.tsx";
+import { EvidenceProvider, evidenceEnabled } from "./components/Evidence.tsx";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -125,7 +125,7 @@ export function App() {
               onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined}
               onConclude={selected ? () => concludeSession(selected) : undefined} />
             {/* 근거 링크: 참고 폴더 세션의 발언·결론 속 `경로:라인`을 클릭하면 조각 패널 */}
-            <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={!!view.referenceDir}>
+            <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={evidenceEnabled(sessions.find((s) => s.id === selected))}>
               <ChatLog key={selected} view={view} agents={agents} />
               <ResultCard key={`result-${selected}`} view={view} retryDisabled={running}
                 onRetry={selected ? async (mode) => {

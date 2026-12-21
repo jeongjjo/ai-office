@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SafeMarkdown } from "../../web/components/SafeMarkdown.tsx";
-import { EvidenceContext, EvidenceProvider, EvidenceView, vscodeUrl } from "../../web/components/Evidence.tsx";
+import { EvidenceContext, EvidenceProvider, EvidenceView, evidenceEnabled, vscodeUrl } from "../../web/components/Evidence.tsx";
+import type { SessionMeta } from "../../server/types.ts";
 
 const md = (text: string) => createElement(SafeMarkdown, null, text);
 const withOpen = (text: string) => renderToStaticMarkup(createElement(EvidenceContext.Provider, { value: () => {} }, md(text)));
@@ -46,5 +47,17 @@ describe("EvidenceView", () => {
   it("VS Code URL은 경로를 인코딩한다", () => {
     expect(vscodeUrl("/Users/x/한글 폴더/a.ts", 12)).toBe("vscode://file/Users/x/%ED%95%9C%EA%B8%80%20%ED%8F%B4%EB%8D%94/a.ts:12");
     expect(vscodeUrl("/r/a.ts")).toBe("vscode://file/r/a.ts:1");
+  });
+});
+
+describe("evidenceEnabled", () => {
+  const base: SessionMeta = { id: "s", topic: "t", participants: [], rounds: 1, status: "done", createdAt: "" };
+  it("참고 폴더와 시작 때 고정값이 모두 있어야 링크를 켠다", () => {
+    expect(evidenceEnabled({ ...base, referenceDir: "/r", referencePin: { realPath: "/r", dev: 1, ino: 2 } })).toBe(true);
+  });
+  it("고정값 없는 옛 세션·참고 폴더 없는 세션·목록에 아직 없는 세션은 끈다", () => {
+    expect(evidenceEnabled({ ...base, referenceDir: "/r" })).toBe(false);
+    expect(evidenceEnabled(base)).toBe(false);
+    expect(evidenceEnabled(undefined)).toBe(false);
   });
 });

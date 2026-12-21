@@ -2,8 +2,16 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, unlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EvidenceError, parseEvidenceQuery, readEvidence } from "../../server/evidence.ts";
+import { EvidenceError, openFlagsFor, parseEvidenceQuery, readEvidence, type EvidenceQuery } from "../../server/evidence.ts";
 import type { ReferencePin } from "../../server/types.ts";
+
+const pinOf = async (dir: string): Promise<ReferencePin> => {
+  const real = await realpath(dir);
+  const st = await stat(real);
+  return { realPath: real, dev: st.dev, ino: st.ino };
+};
+/** 세션 시작 때 고정한 것처럼 pin을 같이 넘긴다 */
+const read = async (dir: string, q: EvidenceQuery) => readEvidence(dir, q, await pinOf(dir));
 
 let base: string;
 let ref: string;
@@ -43,7 +51,7 @@ async function status(p: Promise<unknown>): Promise<number> {
 
 describe("readEvidence", () => {
   it("강조 범위 앞뒤 20줄을 돌려준다", async () => {
-    const s = await readEvidence(ref, { path: "a.ts", start: 25, end: 26 });
+    const s = await read(ref, { path: "a.ts", start: 25, end: 26 });
     expect(s).toMatchObject({ start: 25, end: 26, from: 5, totalLines: 30, relPath: "a.ts" });
     expect(s.lines).toHaveLength(26);
     expect(s.lines[0]).toBe("L5");
@@ -51,32 +59,32 @@ describe("readEvidence", () => {
   });
 
   it("라인이 없으면 앞 200줄", async () => {
-    const s = await readEvidence(ref, { path: "long.ts" });
+    const s = await read(ref, { path: "long.ts" });
     expect(s.from).toBe(1);
     expect(s.lines).toHaveLength(200);
     expect(s.start).toBeUndefined();
   });
 
   it("참고 폴더 안 절대경로도 연다", async () => {
-    const s = await readEvidence(ref, { path: join(ref, "a.ts"), start: 3 });
+    const s = await read(ref, { path: join(ref, "a.ts"), start: 3 });
     expect(s).toMatchObject({ relPath: "a.ts", start: 3, end: 3 });
   });
 
   it("참고 폴더가 심볼릭 링크여도 링크·실경로 어느 형태의 절대경로든 연다 (macOS /tmp)", async () => {
     const link = join(base, "link");
-    expect((await readEvidence(link, { path: join(ref, "a.ts"), start: 1 })).relPath).toBe("a.ts");
-    expect((await readEvidence(ref, { path: join(link, "a.ts"), start: 1 })).relPath).toBe("a.ts");
+    expect((await read(link, { path: join(ref, "a.ts"), start: 1 })).relPath).toBe("a.ts");
+    expect((await read(ref, { path: join(link, "a.ts"), start: 1 })).relPath).toBe("a.ts");
   });
 
   it("인용 라인이 파일 끝을 넘으면 끝 줄로 잘라 보여준다", async () => {
-    expect(await readEvidence(ref, { path: "a.ts", start: 40 })).toMatchObject({ start: 30, end: 30 });
-    expect(await readEvidence(ref, { path: "a.ts", start: 1, end: 500 })).toMatchObject({ start: 1, end: 30 });
-    expect((await readEvidence(ref, { path: "long.ts", start: 1, end: 500 })).end).toBe(200);
+    expect(await read(ref, { path: "a.ts", start: 40 })).toMatchObject({ start: 30, end: 30 });
+    expect(await read(ref, { path: "a.ts", start: 1, end: 500 })).toMatchObject({ start: 1, end: 30 });
+    expect((await read(ref, { path: "long.ts", start: 1, end: 500 })).end).toBe(200);
   });
 
   it("CRLF 줄 끝을 떼고, 빈 파일은 0줄", async () => {
-    expect(await readEvidence(ref, { path: "crlf.txt" })).toMatchObject({ lines: ["x", "y"], totalLines: 2 });
-    const e = await readEvidence(ref, { path: "empty.txt", start: 3 });
+    expect(await read(ref, { path: "crlf.txt" })).toMatchObject({ lines: ["x", "y"], totalLines: 2 });
+    const e = await read(ref, { path: "empty.txt", start: 3 });
     expect(e).toMatchObject({ totalLines: 0, lines: [] });
     expect(e.start).toBeUndefined();
   });
@@ -101,30 +109,24 @@ describe("readEvidence", () => {
     ["1 MiB 초과", () => "big.txt", 413],
     ["바이너리", () => "bin.dat", 415],
   ])("거부: %s", async (_n, path, code) => {
-    expect(await status(readEvidence(ref, { path: path() }))).toBe(code);
+    expect(await status(read(ref, { path: path() }))).toBe(code);
   });
 });
 
 describe("readEvidence 오류 경로", () => {
   it("참고 폴더가 지워지거나 옮겨졌으면 404", async () => {
-    const err = await readEvidence(join(base, "moved-away"), { path: "a.ts" }).catch((e) => e);
+    const err = await readEvidence(join(base, "moved-away"), { path: "a.ts" }, { realPath: join(base, "moved-away"), dev: 0, ino: 0 }).catch((e) => e);
     expect(err).toBeInstanceOf(EvidenceError);
     expect(err).toMatchObject({ status: 404, message: "참고 폴더가 없습니다" });
   });
 
   it("링크 형태 참고 폴더에서 실경로 형태로 인용한 없는 파일은 403이 아니라 404 (macOS /tmp)", async () => {
-    expect(await status(readEvidence(join(base, "link"), { path: join(ref, "gone.ts") }))).toBe(404);
-    expect(await status(readEvidence(ref, { path: join(base, "link", "gone.ts") }))).toBe(404);
+    expect(await status(read(join(base, "link"), { path: join(ref, "gone.ts") }))).toBe(404);
+    expect(await status(read(ref, { path: join(base, "link", "gone.ts") }))).toBe(404);
   });
 });
 
 describe("readEvidence 참고 폴더 고정 (세션 시작 때 실경로·dev·ino)", () => {
-  const pinOf = async (dir: string): Promise<ReferencePin> => {
-    const real = await realpath(dir);
-    const st = await stat(real);
-    return { realPath: real, dev: st.dev, ino: st.ino };
-  };
-
   it("고정한 폴더 그대로면 읽는다", async () => {
     expect((await readEvidence(ref, { path: "a.ts", start: 1 }, await pinOf(ref))).start).toBe(1);
   });
@@ -182,6 +184,32 @@ describe("readEvidence 참고 폴더 고정 (세션 시작 때 실경로·dev·i
   });
 });
 
+describe("readEvidence 지원 범위", () => {
+  it("고정값(pin)이 없는 옛 세션은 409로 거부한다 (시작 때 폴더를 확인할 수 없음)", async () => {
+    const err = await readEvidence(ref, { path: "a.ts" }).catch((e) => e);
+    expect(err).toBeInstanceOf(EvidenceError);
+    expect(err).toMatchObject({ status: 409, message: "근거 링크 이전에 만든 세션이라 참고 폴더를 확인할 수 없습니다" });
+  });
+
+  it("경로 전체 링크 금지를 원자적으로 보장하는 macOS만 지원한다", () => {
+    expect(openFlagsFor("darwin")! & 0x20000000).toBe(0x20000000);
+    expect(openFlagsFor("linux")).toBeNull();
+    expect(openFlagsFor("win32")).toBeNull();
+  });
+
+  it("지원하지 않는 OS면 501, 파일을 읽지 않는다", async () => {
+    const orig = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const pin = await pinOf(ref);
+    Object.defineProperty(process, "platform", { ...orig, value: "linux" });
+    try {
+      const err = await readEvidence(ref, { path: "a.ts" }, pin).catch((e) => e);
+      expect(err).toMatchObject({ status: 501, message: "이 OS에서는 근거 파일 보기를 지원하지 않습니다 (macOS 전용)" });
+    } finally {
+      Object.defineProperty(process, "platform", orig);
+    }
+  });
+});
+
 describe("parseEvidenceQuery", () => {
   it.each([
     [{ path: "" }],
@@ -214,10 +242,10 @@ describe("readEvidence 특수 파일", () => {
     const fifo = join(ref, "pipe");
     execFileSync("mkfifo", [fifo]);
     const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 1500));
-    const result = await Promise.race([status(readEvidence(ref, { path: "pipe" })), timeout]);
+    const result = await Promise.race([status(read(ref, { path: "pipe" })), timeout]);
     // 멈춘 open을 풀어 준다(작성자로 열었다 닫기) → 실패해도 워커 스레드가 남지 않게
     if (result === "timeout") closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
     expect(result).toBe(400);
-    expect(await status(readEvidence(ref, { path: "a.ts" }))).toBe(200);
+    expect(await status(read(ref, { path: "a.ts" }))).toBe(200);
   });
 });

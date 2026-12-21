@@ -458,7 +458,9 @@ describe("GET /api/sessions/:id/file (근거 링크)", () => {
     const m = await make();
     const dir = mkdtempSync(join(tmpdir(), "evref-"));
     writeFileSync(join(dir, "a.ts"), "one\ntwo\nthree\n");
-    await m.store.create(meta("withRef", dir));
+    const st = statSync(realpathSync(dir));
+    await m.store.create({ ...meta("withRef", dir), referencePin: { realPath: realpathSync(dir), dev: st.dev, ino: st.ino } });
+    await m.store.create(meta("oldRef", dir)); // 고정값 없는 옛 세션
     await m.store.create(meta("noRef"));
     return m;
   }
@@ -471,6 +473,13 @@ describe("GET /api/sessions/:id/file (근거 링크)", () => {
     const b = await app.inject("/api/sessions/noRef/file?path=a.ts");
     expect(b.statusCode).toBe(404);
     expect(b.json().error).toBe("참고 폴더가 없는 세션입니다");
+  });
+
+  it("고정값 없는 옛 세션은 409", async () => {
+    await setup();
+    const res = await app.inject("/api/sessions/oldRef/file?path=a.ts");
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toBe("근거 링크 이전에 만든 세션이라 참고 폴더를 확인할 수 없습니다");
   });
 
   it("세션 시작 때와 다른 폴더면 409", async () => {

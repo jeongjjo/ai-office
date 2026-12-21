@@ -1,10 +1,13 @@
 import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
-import type { EvidenceSnippet } from "../../server/types.ts";
+import type { EvidenceSnippet, SessionMeta } from "../../server/types.ts";
 import { fetchEvidence } from "../api.ts";
 import type { EvidenceRef } from "../evidenceRef.ts";
 
 /** 근거 링크 열기 함수. null이면(참고 폴더 없는 세션·provider 밖) 인라인 코드를 링크로 만들지 않는다 */
 export const EvidenceContext = createContext<((ref: EvidenceRef) => void) | null>(null);
+
+/** 근거 링크를 켤 세션: 참고 폴더 + 시작 때 고정값(referencePin). 고정값 없는 옛 세션은 서버가 409로 거부하므로 링크도 안 만든다 */
+export const evidenceEnabled = (meta: SessionMeta | undefined) => !!meta?.referenceDir && !!meta.referencePin;
 
 export const vscodeUrl = (absPath: string, line?: number) => `vscode://file${encodeURI(absPath)}:${line ?? 1}`;
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,9 +52,16 @@ function toInside() {
   renameSync(join(ref, "d-real"), join(ref, "d"));
 }
 
+// 경쟁 재현용 realpath mock을 타지 않게 원본 fs(동기)로 pin을 구한다
+async function pinRef() {
+  const realPath = realpathSync(ref);
+  const st = statSync(realPath);
+  return { realPath, dev: st.dev, ino: st.ino };
+}
+
 async function outcome(path: string): Promise<number | string> {
   try {
-    return (await readEvidence(ref, { path })).lines.join("\n");
+    return (await readEvidence(ref, { path }, await pinRef())).lines.join("\n");
   } catch (e) {
     if (e instanceof EvidenceError) return e.status;
     throw e;
