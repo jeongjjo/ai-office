@@ -5,7 +5,15 @@
 ### 보안
 
 - **Codex MCP 격리 (토론·실행 모드 공통)**
-  `codex exec`가 사용자 `~/.codex/config.toml`의 MCP 서버·플러그인, 계정 단위 ChatGPT 앱 커넥터(10개)를 그대로 불러왔다. 사용자가 신뢰한 참고 폴더에 `.codex/config.toml`이 있으면 그 MCP 명령이 샌드박스 밖에서 실행되기까지 했다(가짜 서버 마커로 실측). MCP 서버는 샌드박스 밖 프로세스라 구현자 권한 실측의 마지막 미해결 항목이었다. 후보를 rollout의 노출 도구로 비교해, 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`)를 붙였다. 별도 CODEX_HOME은 앱 커넥터를 못 막고 토큰 갱신이 갈라질 위험이 있어 버렸고, 서버 이름 열거는 앱·신뢰 폴더를 놓쳐 버렸다. 기존 세션도 새 플래그로 resume하면 MCP가 빠진다. 2차 방어로 매퍼가 `mcp_tool_call`을 보면 턴을 실패시키고, `checkCodexStatus`는 `codex exec --help`에 플래그가 없으면 "업데이트 필요"로 거부한다. `probe-perms codex`는 노출 MCP 도구가 있으면 구현자 불가로 판정한다.
+  `codex exec`가 사용자 `~/.codex/config.toml`의 MCP 서버·플러그인, 계정 단위 ChatGPT 앱 커넥터(10개)를 그대로 불러왔다. 사용자가 신뢰한 참고 폴더에 `.codex/config.toml`이 있으면 그 MCP 명령이 샌드박스 밖에서 실행되기까지 했다(가짜 서버 마커로 실측). MCP 서버는 샌드박스 밖 프로세스라 구현자 권한 실측의 마지막 미해결 항목이었다. 후보를 rollout의 노출 도구로 비교해, 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`)를 붙였다. 별도 CODEX_HOME은 앱 커넥터를 못 막고 토큰 갱신이 갈라질 위험이 있어 버렸고, 서버 이름 열거는 앱·신뢰 폴더를 놓쳐 버렸다. 기존 세션도 새 플래그로 resume하면 MCP가 빠진다. 2차 방어로 매퍼가 `mcp_tool_call`을 보면 턴을 실패시키고, `checkCodexStatus`는 `codex exec --help`에 플래그가 없으면 "업데이트 필요"로 거부한다. `probe-perms codex`는 노출 MCP 도구가 있으면 구현자 불가로 판정한다. 차단 오류는 `fatal`로 표시해 `speak()`의 resume 폴백 재시도를 건너뛴다(재시도가 성공하면 차단 신호가 화면에서 사라지므로). 실측: `probe-perms codex` 구현자 허용, 노출 MCP 0개.
+
+### 관련 커밋
+- `[docs] Codex MCP 격리 설계`
+- `[feat] Codex 격리 플래그(--ignore-user-config, --disable apps)`
+- `[feat] Codex MCP 도구 호출 시 턴 실패`
+- `[feat] Codex 상태 확인에 격리 플래그 지원 검사`
+- `[feat] 권한 실측에 Codex MCP 노출 검사`
+- `[fix] MCP 차단 오류는 resume 폴백 재시도 없이 실패`
 
 ## 2026-12-18
 
