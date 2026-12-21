@@ -202,6 +202,8 @@ type AgentEvent =
 
 ## 12. 2단계: 실행 모드 (설계만)
 
+> 2026-12-21 재설계: 상세는 [implementation-mode.md](../../implementation-mode.md)(작업 사본·승인·적용), 순서는 [development-roadmap.md](../../development-roadmap.md). 아래 초기안 중 "Claude Bash 허용"은 실측 후 바뀌었다(§12.1: Bash 차단).
+
 - 역할 선택칸에서 "구현자"(쓰기 권한, 정확히 1명) / "리뷰어"(읽기 전용) 지정
 - 구현자: Claude는 Edit/Write/Bash 허용, Codex는 `-s workspace-write`. cwd는 `workspaces/<id>/`로 한정
 - 턴은 엄격히 순차 → 파일 충돌 없음. UI에 변경 파일 목록·diff 패널 추가
