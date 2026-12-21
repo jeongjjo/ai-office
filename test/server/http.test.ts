@@ -517,3 +517,63 @@ describe("GET /api/sessions/:id/file (근거 링크)", () => {
     expect(res.json().error).toBeTruthy();
   });
 });
+
+describe("세션 보관·삭제 API", () => {
+  async function finished() {
+    const m = await make();
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    return { ...m, id };
+  }
+
+  it("PATCH archived true → 목록에 archived, false → 키 없음", async () => {
+    const { id } = await finished();
+    const res = await app.inject({ method: "PATCH", url: `/api/sessions/${id}`, payload: { archived: true } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ id, archived: true });
+    expect((await app.inject("/api/sessions")).json()[0].archived).toBe(true);
+    await app.inject({ method: "PATCH", url: `/api/sessions/${id}`, payload: { archived: false } });
+    expect("archived" in (await app.inject("/api/sessions")).json()[0]).toBe(false);
+  });
+
+  it.each([[{ archived: "y" }], [{}], [{ archived: true, topic: "x" }]])("PATCH 본문 오류 → 400: %j", async (payload) => {
+    const { id } = await finished();
+    expect((await app.inject({ method: "PATCH", url: `/api/sessions/${id}`, payload })).statusCode).toBe(400);
+  });
+
+  it("DELETE → 200, 이후 상세·이벤트 404", async () => {
+    const { id } = await finished();
+    const res = await app.inject({ method: "DELETE", url: `/api/sessions/${id}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect((await app.inject(`/api/sessions/${id}`)).statusCode).toBe(404);
+    expect((await app.inject(`/api/sessions/${id}/events`)).statusCode).toBe(404);
+    expect((await app.inject("/api/sessions")).json()).toEqual([]);
+  });
+
+  it("진행 중 세션 PATCH·DELETE → 409", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = await make({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    expect((await app.inject({ method: "DELETE", url: `/api/sessions/${id}` })).statusCode).toBe(409);
+    expect((await app.inject({ method: "PATCH", url: `/api/sessions/${id}`, payload: { archived: true } })).statusCode).toBe(409);
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("없는 id·대소문자 다른 id·경로 탈출 → 404, 원래 세션 그대로", async () => {
+    const { id } = await finished();
+    for (const bad of ["nope", id.toUpperCase() === id ? id.toLowerCase() : id.toUpperCase(), "%2E%2E%2Fx", "a.b"]) {
+      expect((await app.inject({ method: "DELETE", url: `/api/sessions/${bad}` })).statusCode).toBe(404);
+      expect((await app.inject({ method: "PATCH", url: `/api/sessions/${bad}`, payload: { archived: true } })).statusCode).toBe(404);
+    }
+    expect((await app.inject(`/api/sessions/${id}`)).statusCode).toBe(200);
+  });
+
+  it("DELETE도 로컬이 아닌 Origin이면 403", async () => {
+    const { id } = await finished();
+    const res = await app.inject({ method: "DELETE", url: `/api/sessions/${id}`, headers: { host: "127.0.0.1:4317", origin: "http://evil.example" } });
+    expect(res.statusCode).toBe(403);
+    expect((await app.inject(`/api/sessions/${id}`)).statusCode).toBe(200);
+  });
+});

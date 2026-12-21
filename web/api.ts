@@ -32,6 +32,12 @@ export const retrySession = (id: string, mode: "resume" | "conclude") =>
 export const concludeSession = (id: string) =>
   fetch(`/api/sessions/${id}/conclude`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 export const stopSession = (id: string) => fetch(`/api/sessions/${id}/stop`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
+/** 보관·꺼내기 */
+export const archiveSession = (id: string, archived: boolean) =>
+  postJson(`/api/sessions/${encodeURIComponent(id)}`, { archived }, "PATCH").then((r) => json<SessionMeta>(r));
+/** 완전 삭제. 본문 없이 보낸다 (content-type: json + 빈 본문은 Fastify가 400으로 거절) */
+export const deleteSession = (id: string) =>
+  fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 /** 근거 링크 조각. 실패하면 서버 오류 메시지(참고 폴더 밖 경로·파일 없음 등)로 throw */
 export function fetchEvidence(sessionId: string, ref: { path: string; start?: number; end?: number }): Promise<EvidenceSnippet> {
   const q = new URLSearchParams({ path: ref.path });

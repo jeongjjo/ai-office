@@ -229,6 +229,33 @@ export function buildApp(deps: {
     return rec ?? reply.code(404).send({ error: "세션 없음" });
   });
 
+  // 보관: { archived: boolean } 만 받는다 (다른 메타는 이 경로로 못 바꿈)
+  app.patch<{ Params: { id: string } }>("/api/sessions/:id", async (req, reply) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== "object" || typeof body.archived !== "boolean" || Object.keys(body).length !== 1) {
+      return reply.code(400).send({ error: "archived(true/false)만 바꿀 수 있습니다" });
+    }
+    try {
+      return await manager.archive(req.params.id, body.archived);
+    } catch (e) {
+      if (e instanceof BusyError) return reply.code(409).send({ error: "진행 중이거나 삭제 중인 세션입니다" });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      throw e;
+    }
+  });
+
+  // 완전 삭제: 세션 기록·결론·작업 폴더·로컬 LLM 대화 기록 (CLI 자체 기록은 그대로)
+  app.delete<{ Params: { id: string } }>("/api/sessions/:id", async (req, reply) => {
+    try {
+      await manager.delete(req.params.id);
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof BusyError) return reply.code(409).send({ error: "진행 중이거나 삭제 중인 세션은 지울 수 없습니다" });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      throw e;
+    }
+  });
+
   app.post<{ Params: { id: string } }>("/api/sessions/:id/stop", async (req, reply) => {
     return manager.stop(req.params.id) ? { ok: true } : reply.code(404).send({ error: "실행 중인 세션이 아닙니다" });
   });
