@@ -166,7 +166,8 @@ export async function* preferLastError(src: AsyncIterable<AgentEvent>, lastError
 }
 
 /**
- * CLI 이벤트와 실행 기록 추적(폴링) 결과를 한 흐름으로 합친다. final 직전에 한 번 더 읽어 마지막 명령이 final 뒤로 밀리지 않게 한다.
+ * CLI 이벤트와 실행 기록 추적(폴링) 결과를 한 흐름으로 합친다. final 직전에 finish()로 한 번 더 읽어 마지막 명령이 final 뒤로 밀리지 않게 하고,
+ * 끝까지 기록을 못 찾았으면 짧은 턴이어도 안내를 낸다.
  * 소비자가 멈추면 타이머를 치우고 원본 반복자를 닫는다(runCli가 CLI를 정리하도록).
  */
 export async function* withRollout(
@@ -199,8 +200,10 @@ export async function* withRollout(
       pending = undefined;
       if (r.done) return;
       if (r.value.type === "final") {
-        poll();
-        while (queue.length) yield queue.shift()!;
+        const id = opts.threadIdOf?.();
+        if (id) tail.setThreadId(id);
+        while (queue.length) yield queue.shift()!; // 앞선 yield 동안 타이머가 넣은 것
+        yield* tail.finish();
       }
       yield r.value;
     }
@@ -219,6 +222,7 @@ export class CodexCliAgent implements AgentAdapter {
     const map = createCodexMapper(input.resumeId);
     // resume면 CLI 실행 전 기록 크기부터 읽는다 (이전 턴 명령을 이번 발언에 넣지 않음)
     const dir = codexSessionsDir();
+    // 시작 위치를 못 구하면 undefined → 추적기가 이전 턴을 섞지 않고 안내만 낸다
     const tail = new RolloutTail({ dir, threadId: input.resumeId, startOffset: input.resumeId ? rolloutSize(dir, input.resumeId) : 0 });
     const events = runCli("codex", buildCodexArgs(input, this.model), { cwd: codexCwd(input), signal: input.signal, stdin: codexPrompt(input), onRawLine: input.onRawLine }, map);
     return withRollout(preferLastError(events, map.lastError), tail, { threadIdOf: map.threadId });

@@ -25,13 +25,16 @@ export function findRollout(dir: string, threadId: string): string | undefined {
   }
 }
 
-/** resume 턴 시작 전 기록 크기: 이전 턴 호출을 이번 발언에 넣지 않으려고 이 위치부터 읽는다 */
-export function rolloutSize(dir: string, threadId: string): number {
+/**
+ * resume 턴 시작 전 기록 크기: 이전 턴 호출을 이번 발언에 넣지 않으려고 이 위치부터 읽는다.
+ * 못 찾거나 못 읽으면 undefined (0으로 두면 나중에 파일을 찾았을 때 이전 턴 전체를 이번 발언에 넣는다)
+ */
+export function rolloutSize(dir: string, threadId: string): number | undefined {
   const file = findRollout(dir, threadId);
   try {
-    return file ? statSync(file).size : 0;
+    return file ? statSync(file).size : undefined;
   } catch {
-    return 0;
+    return undefined;
   }
 }
 
@@ -54,6 +57,20 @@ export function extractExecCommands(js: string): string[] {
 
 const outputText = (output: unknown): string =>
   typeof output === "string" ? output : Array.isArray(output) ? output.map((o: any) => (typeof o?.text === "string" ? o.text : "")).join("\n") : "";
+
+/** 출력 청크 중 JSON 객체인 것의 숫자 exit_code (명령 출력 본문 속 문자열은 세지 않는다) */
+function exitCodes(output: unknown): number[] {
+  if (!Array.isArray(output)) return [];
+  return output.flatMap((o: any) => {
+    if (typeof o?.text !== "string" || !o.text.trimStart().startsWith("{")) return [];
+    try {
+      const v = JSON.parse(o.text);
+      return typeof v?.exit_code === "number" ? [v.exit_code] : [];
+    } catch {
+      return [];
+    }
+  });
+}
 
 const parseArgs = (s: unknown): any => {
   try {
@@ -119,14 +136,13 @@ export function createRolloutParser(): (rec: unknown) => AgentEvent[] {
           return [];
         }
         counts.delete(owner);
-        const codes = [...text.matchAll(/"exit_code"\s*:\s*(-?\d+)/g)].map((m) => Number(m[1]));
-        const failed = text.startsWith("Script failed");
-        return Array.from({ length: n }, (_, i): AgentEvent => {
-          const code = codes[i];
-          return code !== undefined
-            ? { type: "tool_end", callId: `${owner}#${i}`, ok: code === 0, exitCode: code }
-            : { type: "tool_end", callId: `${owner}#${i}`, ok: !failed };
-        });
+        // 명령 수와 종료 코드 수가 같을 때만 순서대로 짝짓는다. 아니면 결과 미확인(ok 없음):
+        // 출력만 넘긴 호출은 명령이 실패해도 스크립트는 "Script completed"라 성공으로 오인하게 된다
+        const codes = exitCodes(p.output);
+        return Array.from({ length: n }, (_, i): AgentEvent =>
+          codes.length === n
+            ? { type: "tool_end", callId: `${owner}#${i}`, ok: codes[i] === 0, exitCode: codes[i] }
+            : { type: "tool_end", callId: `${owner}#${i}` });
       }
       default:
         return [];
@@ -141,14 +157,15 @@ export function createRolloutParser(): (rec: unknown) => AgentEvent[] {
 export class RolloutTail {
   failed = false;
   private file?: string;
-  private offset: number;
+  private offset: number | undefined;
   private rest: Buffer = Buffer.alloc(0);
   private since?: number;
   private threadId?: string;
   private readonly parse = createRolloutParser();
   private readonly now: () => number;
 
-  constructor(private opts: { dir: string; threadId?: string; startOffset: number; now?: () => number }) {
+  /** startOffset undefined = resume 시작 위치를 모름 → 이전 턴을 섞지 않도록 읽지 않고 안내만 한다 */
+  constructor(private opts: { dir: string; threadId?: string; startOffset: number | undefined; now?: () => number }) {
     this.now = opts.now ?? Date.now;
     this.offset = opts.startOffset;
     if (opts.threadId) this.setThreadId(opts.threadId);
@@ -161,11 +178,22 @@ export class RolloutTail {
   }
 
   poll(): AgentEvent[] {
-    if (this.failed || !this.threadId) return [];
+    return this.read(false);
+  }
+
+  /** 턴 끝(final 직전) 마지막 읽기: 이때까지 기록 파일을 못 찾았으면 30초 전이라도 안내한다 */
+  finish(): AgentEvent[] {
+    return this.read(true);
+  }
+
+  private read(final: boolean): AgentEvent[] {
+    if (this.failed) return [];
+    if (this.offset === undefined) return this.fail();
+    if (!this.threadId) return final ? this.fail() : [];
     try {
       if (!this.file) {
         this.file = findRollout(this.opts.dir, this.threadId);
-        if (!this.file) return this.now() - this.since! > ROLLOUT_FIND_TIMEOUT_MS ? this.fail() : [];
+        if (!this.file) return final || this.now() - this.since! > ROLLOUT_FIND_TIMEOUT_MS ? this.fail() : [];
       }
       const fd = openSync(this.file, "r");
       let chunk: Buffer;

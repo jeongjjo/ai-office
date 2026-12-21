@@ -245,6 +245,11 @@ describe("발언 도구 사용 목록", () => {
     expect(html).not.toContain("<script>");
     expect(html).toContain("✗ 2");
   });
+  it("결과 미확인 명령은 성공·실패 대신 미확인 표시", () => {
+    const html = chat(view({ status: "done", messages: [{ slotId: "s1", round: 1, text: "본문", done: true, tools: [{ callId: "u", kind: "command", target: "npm test", state: "unknown" }] }] }));
+    expect(html).toContain("결과 미확인");
+    expect(html).not.toContain("✓");
+  });
   it("안내만 있어도 표시한다", () => {
     const html = chat(view({ status: "running", messages: [{ slotId: "s1", round: 1, text: "", done: false, notice: "기록 못 읽음" }] }));
     expect(html).toContain("⚠ 기록 못 읽음");

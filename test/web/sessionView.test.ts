@@ -250,6 +250,11 @@ describe("reduceView 도구 사용", () => {
     ]);
     expect(v.messages[0].tools).toBeUndefined();
   });
+  it("ok가 없는 tool_end는 결과 미확인", () => {
+    let v = reduceView(open(), ev({ type: "tool_start", slotId: "s2", callId: "c1", kind: "command", target: "npm test" }, 4));
+    v = reduceView(v, ev({ type: "tool_end", slotId: "s2", callId: "c1" }, 5));
+    expect(v.messages[1].tools).toEqual([{ callId: "c1", kind: "command", target: "npm test", state: "unknown" }]);
+  });
   it("열린 메시지가 없으면 버린다", () => {
     const before = started();
     const v = reduceView(before, ev({ type: "tool_start", slotId: "s1", callId: "c1", kind: "read", target: "a.ts" }, 2));

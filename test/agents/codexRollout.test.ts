@@ -43,9 +43,30 @@ describe("createRolloutParser", () => {
     ]);
   });
 
-  it("exit_code가 없으면 스크립트 결과로 닫는다 (Script failed → 실패)", () => {
-    const evs = parse(exec("c1", `text((await tools.exec_command({cmd:'ls'})).output)`) + out("c1", ["Script failed\nError: boom"]));
-    expect(evs.at(-1)).toEqual({ type: "tool_end", callId: "c1#0", ok: false });
+  it("종료 코드를 확인 못 하면 결과 미확인으로 닫는다 (출력만 넘긴 호출·Script failed 모두)", () => {
+    const ok = parse(exec("c1", `text((await tools.exec_command({cmd:'npm test'})).output)`) + out("c1", ["Script completed\nOutput:\n", "FAIL 3 tests"]));
+    expect(ok.at(-1)).toEqual({ type: "tool_end", callId: "c1#0" });
+    const failed = parse(exec("c2", `text((await tools.exec_command({cmd:'ls'})).output)`) + out("c2", ["Script failed\nError: boom"]));
+    expect(failed.at(-1)).toEqual({ type: "tool_end", callId: "c2#0" });
+  });
+
+  it("명령 수와 종료 코드 수가 다르면 짝짓지 않고 전부 결과 미확인", () => {
+    const evs = parse(
+      exec("c1", `for (const cmd of ['ls','rg x']) text(await tools.exec_command({cmd}))`) +
+      out("c1", ["Script completed\n", '{"chunk_id":"b","exit_code":1,"output":""}']),
+    );
+    expect(evs.filter((e) => e.type === "tool_end")).toEqual([
+      { type: "tool_end", callId: "c1#0" },
+      { type: "tool_end", callId: "c1#1" },
+    ]);
+  });
+
+  it("명령 출력 속 exit_code 문자열은 세지 않는다 (청크 JSON의 exit_code만)", () => {
+    const evs = parse(
+      exec("c1", `text(await tools.exec_command({cmd:'cat r.json'}))`) +
+      out("c1", ["Script completed\n", JSON.stringify({ chunk_id: "a", exit_code: 0, output: '{"exit_code":7}' })]),
+    );
+    expect(evs.at(-1)).toEqual({ type: "tool_end", callId: "c1#0", ok: true, exitCode: 0 });
   });
 
   it("명령을 못 뽑은 exec는 JS 원문 한 건 (exec_command 없으면 other)", () => {
@@ -133,6 +154,33 @@ describe("RolloutTail", () => {
     expect(tail.poll()).toEqual([{ type: "tool_notice", message: ROLLOUT_NOTICE }]);
     expect(tail.failed).toBe(true);
     expect(tail.poll()).toEqual([]);
+  });
+
+  it("resume 시작 위치를 모르면(기록 조회 실패) 이전 턴을 읽지 않고 안내만 한다", () => {
+    const file = setup();
+    expect(rolloutSize(dir, "nope")).toBeUndefined();
+    writeFileSync(file, exec("old", `text(await tools.exec_command({cmd:'old'}))`));
+    const tail = new RolloutTail({ dir, threadId: "th1", startOffset: undefined });
+    expect(tail.poll()).toEqual([{ type: "tool_notice", message: ROLLOUT_NOTICE }]);
+    expect(tail.poll()).toEqual([]);
+  });
+
+  it("finish: 30초 전이라도 끝날 때 기록 파일이 없으면 안내한다", () => {
+    setup();
+    const tail = new RolloutTail({ dir, threadId: "th1", startOffset: 0, now: () => 0 });
+    expect(tail.poll()).toEqual([]);
+    expect(tail.finish()).toEqual([{ type: "tool_notice", message: ROLLOUT_NOTICE }]);
+  });
+
+  it("finish: threadId를 끝까지 모르면 안내한다", () => {
+    setup();
+    expect(new RolloutTail({ dir, startOffset: 0 }).finish()).toEqual([{ type: "tool_notice", message: ROLLOUT_NOTICE }]);
+  });
+
+  it("finish: 파일이 있으면 남은 줄을 읽고 안내는 없다", () => {
+    const file = setup();
+    writeFileSync(file, exec("c1", `text(await tools.exec_command({cmd:'last'}))`));
+    expect(starts(new RolloutTail({ dir, threadId: "th1", startOffset: 0 }).finish())).toEqual(["last"]);
   });
 
   it("깨진 줄은 건너뛴다", () => {

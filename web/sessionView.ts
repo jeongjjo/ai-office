@@ -5,7 +5,7 @@ export interface ViewTool {
   callId: string;
   kind: ToolKind;
   target: string;
-  state: "running" | "ok" | "fail";
+  state: "running" | "ok" | "fail" | "unknown"; // unknown: 끝났지만 종료 결과를 확인 못 함
   exitCode?: number;
 }
 
@@ -93,7 +93,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         ...base,
         messages: patchOpen(v, e.slotId, (m) => ({
           ...m,
-          tools: m.tools?.map((t) => (t.callId === e.callId ? { ...t, state: e.ok ? "ok" : "fail", ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}) } : t)),
+          tools: m.tools?.map((t) => (t.callId === e.callId ? { ...t, state: e.ok === undefined ? "unknown" : e.ok ? "ok" : "fail", ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}) } : t)),
         })),
       };
     case "tool_notice":

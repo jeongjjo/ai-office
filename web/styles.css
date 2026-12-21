@@ -101,6 +101,7 @@ pre { overflow: auto; }
 .tool-state { flex: none; }
 .tool-ok .tool-state { color: #1a7f37; }
 .tool-fail .tool-state { color: #cf222e; }
+.tool-unknown .tool-state { color: #8e8e93; font-size: 11px; }
 .tool-notice { margin: 4px 0 0; color: #9a6700; }
 .copy-status { color: #314ba5; font-size: 13px; }
 .actions { margin-left: auto; }

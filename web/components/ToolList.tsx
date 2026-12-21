@@ -27,7 +27,8 @@ function shown(t: ViewTool, referenceDir?: string): string {
   return t.target;
 }
 
-const stateText = (t: ViewTool) => (t.state === "running" ? "⏳" : t.state === "ok" ? "✓" : `✗${t.exitCode !== undefined ? ` ${t.exitCode}` : ""}`);
+const stateText = (t: ViewTool) =>
+  t.state === "running" ? "⏳" : t.state === "ok" ? "✓" : t.state === "unknown" ? "결과 미확인" : `✗${t.exitCode !== undefined ? ` ${t.exitCode}` : ""}`;
 
 /** 발언 중 AI가 읽은 파일·실행한 명령·웹 검색 (기본 접힘). 대상은 텍스트로만 렌더링한다 */
 export function ToolList({ tools = [], notice, referenceDir }: { tools?: ViewTool[]; notice?: string; referenceDir?: string }) {

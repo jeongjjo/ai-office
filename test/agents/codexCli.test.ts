@@ -300,6 +300,14 @@ describe("Codex 도구 기록", () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
+    it("짧은 턴: 끝날 때까지 기록 파일을 못 찾으면 final 전에 안내", async () => {
+      setup();
+      async function* src(): AsyncIterable<AgentEvent> { yield { type: "final", text: "a" }; }
+      const evs = await collect(withRollout(src(), new RolloutTail({ dir, threadId: "missing", startOffset: 0 }), { pollMs: 10_000 }));
+      expect(evs.map((e) => e.type)).toEqual(["tool_notice", "final"]);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
     it("소비자가 중간에 멈추면 원본 반복자도 정리한다", async () => {
       setup();
       let cleaned = false;
