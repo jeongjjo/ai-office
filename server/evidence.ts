@@ -1,5 +1,5 @@
 import { readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { EvidenceSnippet } from "./types.ts";
 
 /** 근거 파일 조각 요청 실패. status는 HTTP 응답 코드로 그대로 쓴다 */
@@ -44,22 +44,37 @@ function inside(base: string, p: string): boolean {
   return r !== "" && !r.startsWith("..") && !isAbsolute(r);
 }
 
+/** 없는 경로의 가장 가까운 실제 상위 폴더(실경로). 오류 종류(ENOENT·ENOTDIR·EACCES…)와 상관없이 올라간다 */
+async function nearestRealAncestor(p: string): Promise<string> {
+  for (let cur = dirname(p); ; cur = dirname(cur)) {
+    try {
+      return await realpath(cur);
+    } catch {
+      if (dirname(cur) === cur) return cur;
+    }
+  }
+}
+
 /**
- * 참고 폴더 안 파일의 줄 조각을 읽는다. 접근 판정은 realpath(파일)이 realpath(참고 폴더) 안인지로만 한다
- * (`../`·밖 절대경로·밖으로 가는 심볼릭 링크 모두 여기서 걸림). 없는 파일은 경로 문자열이 참고 폴더 안일 때만 404,
- * 밖이면 403 → 밖 파일의 존재 여부가 응답으로 갈리지 않는다.
+ * 참고 폴더 안 파일의 줄 조각을 읽는다. 접근 판정은 실경로로만 한다: 파일이 있으면 realpath(파일),
+ * 없으면(어떤 오류든) 가장 가까운 실제 상위 폴더가 realpath(참고 폴더) 안(또는 그 자신)이어야 404, 아니면 403.
+ * `../`·밖 절대경로·밖으로 가는 심볼릭 링크 모두 403이고, 밖 파일은 있든 없든 403이라 존재 여부가 응답으로 갈리지 않는다.
  */
 export async function readEvidence(referenceDir: string, q: EvidenceQuery): Promise<EvidenceSnippet> {
-  const root = await realpath(referenceDir);
+  let root: string;
+  try {
+    root = await realpath(referenceDir);
+  } catch {
+    throw new EvidenceError(404, "참고 폴더가 없습니다");
+  }
   const cand = resolve(referenceDir, q.path);
   const outsideError = () => new EvidenceError(403, "참고 폴더 밖 경로입니다");
   let target: string;
   try {
     target = await realpath(cand);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    // 참고 폴더 경로가 심볼릭 링크일 수 있다(macOS /tmp → /private/tmp): 원래 형태·실경로 둘 다 기준으로 본다
-    if (inside(resolve(referenceDir), cand) || inside(root, cand)) throw new EvidenceError(404, "파일 없음");
+  } catch {
+    const anc = await nearestRealAncestor(cand);
+    if (anc === root || inside(root, anc)) throw new EvidenceError(404, "파일 없음");
     throw outsideError();
   }
   if (!inside(root, target)) throw outsideError();

@@ -24,6 +24,7 @@ beforeAll(async () => {
   await writeFile(join(outside, "s.txt"), "secret\n");
   await symlink(join(outside, "s.txt"), join(ref, "esc"));
   await symlink(ref, join(base, "link"));
+  await symlink(outside, join(ref, "outlink"));
 });
 afterAll(async () => rm(base, { recursive: true, force: true }));
 
@@ -82,12 +83,30 @@ describe("readEvidence", () => {
     ["밖 절대경로", () => join(outside, "s.txt"), 403],
     ["밖 절대경로(없는 파일도 존재 여부 안 흘림)", () => join(outside, "nope.txt"), 403],
     ["밖으로 가는 심볼릭 링크", () => "esc", 403],
+    // 밖 폴더 링크를 거친 경로: 있는 파일·없는 파일·파일 아래 경로(ENOTDIR) 모두 403 → 밖 존재 여부가 응답으로 안 갈림
+    ["밖 폴더 링크 아래 있는 파일", () => "outlink/s.txt", 403],
+    ["밖 폴더 링크 아래 없는 파일", () => "outlink/nope.txt", 403],
+    ["밖 파일 아래 경로 (ENOTDIR)", () => "outlink/s.txt/x", 403],
+    ["밖 절대경로 파일 아래 경로 (ENOTDIR)", () => join(outside, "s.txt", "x"), 403],
     ["없는 파일", () => "없음.ts", 404],
     ["디렉터리", () => "sub", 400],
     ["1 MiB 초과", () => "big.txt", 413],
     ["바이너리", () => "bin.dat", 415],
-  ])("거부: %s → %i", async (_n, path, code) => {
+  ])("거부: %s", async (_n, path, code) => {
     expect(await status(readEvidence(ref, { path: path() }))).toBe(code);
+  });
+});
+
+describe("readEvidence 오류 경로", () => {
+  it("참고 폴더가 지워지거나 옮겨졌으면 404", async () => {
+    const err = await readEvidence(join(base, "moved-away"), { path: "a.ts" }).catch((e) => e);
+    expect(err).toBeInstanceOf(EvidenceError);
+    expect(err).toMatchObject({ status: 404, message: "참고 폴더가 없습니다" });
+  });
+
+  it("링크 형태 참고 폴더에서 실경로 형태로 인용한 없는 파일은 403이 아니라 404 (macOS /tmp)", async () => {
+    expect(await status(readEvidence(join(base, "link"), { path: join(ref, "gone.ts") }))).toBe(404);
+    expect(await status(readEvidence(ref, { path: join(base, "link", "gone.ts") }))).toBe(404);
   });
 });
 
