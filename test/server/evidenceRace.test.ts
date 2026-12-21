@@ -3,19 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// 검증(realpath) 직후 경로를 바꿔치기해 검사와 읽기 사이 경쟁을 재현한다
-const hook = vi.hoisted(() => ({ match: "", swap: null as null | (() => void) }));
+// realpath 호출 앞뒤에 경로 바꿔치기를 끼워 검사와 읽기 사이 경쟁을 재현한다 (match에 맞는 호출마다 steps를 하나씩 소비)
+type Step = { before?: () => void; after?: () => void };
+const hook = vi.hoisted(() => ({ match: "", steps: [] as { before?: () => void; after?: () => void }[] }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const orig = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...orig,
     realpath: (async (p: string, ...rest: unknown[]) => {
+      const step = hook.match && String(p).endsWith(hook.match) ? hook.steps.shift() : undefined;
+      step?.before?.();
       const out = await (orig.realpath as (...a: unknown[]) => Promise<string>)(p, ...rest);
-      if (hook.swap && hook.match && String(p).endsWith(hook.match)) {
-        const s = hook.swap;
-        hook.swap = null;
-        s();
-      }
+      step?.after?.();
       return out;
     }) as typeof orig.realpath,
   };
@@ -38,9 +37,20 @@ beforeEach(() => {
   writeFileSync(join(outside, "f2.txt"), "SECRET\n");
 });
 afterEach(() => {
-  hook.swap = null;
+  hook.steps = [];
   rmSync(base, { recursive: true, force: true });
 });
+
+/** ref/d(실제 폴더)를 d-real로 옮기고 그 자리에 밖 폴더 링크를 둔다 */
+function toOutside() {
+  renameSync(join(ref, "d"), join(ref, "d-real"));
+  symlinkSync(outside, join(ref, "d"));
+}
+/** 링크를 지우고 실제 폴더를 d로 되돌린다 → realpath가 다시 ref/d/f.txt(링크 없는 경로)를 돌려준다 */
+function toInside() {
+  unlinkSync(join(ref, "d"));
+  renameSync(join(ref, "d-real"), join(ref, "d"));
+}
 
 async function outcome(path: string): Promise<number | string> {
   try {
@@ -54,10 +64,7 @@ async function outcome(path: string): Promise<number | string> {
 describe("readEvidence 검사-읽기 경쟁", () => {
   it("검증 뒤 상위 폴더가 밖을 가리키는 링크로 바뀌면 밖 내용을 돌려주지 않는다", async () => {
     hook.match = "d/f.txt";
-    hook.swap = () => {
-      renameSync(join(ref, "d"), join(ref, "d-old"));
-      symlinkSync(outside, join(ref, "d"));
-    };
+    hook.steps = [{ after: () => toOutside() }];
     const r = await outcome("d/f.txt");
     expect(r).not.toContain("SECRET");
     expect(r).toBe(403);
@@ -65,11 +72,22 @@ describe("readEvidence 검사-읽기 경쟁", () => {
 
   it("검증 뒤 파일 자체가 밖을 가리키는 링크로 바뀌면 밖 내용을 돌려주지 않는다", async () => {
     hook.match = "f2.txt";
-    hook.swap = () => {
-      unlinkSync(join(ref, "f2.txt"));
-      symlinkSync(join(outside, "f2.txt"), join(ref, "f2.txt"));
-    };
+    hook.steps = [{
+      after: () => {
+        unlinkSync(join(ref, "f2.txt"));
+        symlinkSync(join(outside, "f2.txt"), join(ref, "f2.txt"));
+      },
+    }];
     const r = await outcome("f2.txt");
+    expect(r).not.toContain("SECRET");
+    expect(r).toBe(403);
+  });
+
+  it("밖 링크로 연 뒤 재검증 전에 되돌리고 그 직후 다시 바꿔도 밖 내용을 돌려주지 않는다", async () => {
+    hook.match = "d/f.txt";
+    // 1차 검증 뒤 밖으로 → (열기) → 2차 realpath 직전 원상복구 → 2차 realpath 직후 다시 밖으로
+    hook.steps = [{ after: () => toOutside() }, { before: () => toInside(), after: () => toOutside() }];
+    const r = await outcome("d/f.txt");
     expect(r).not.toContain("SECRET");
     expect(r).toBe(403);
   });

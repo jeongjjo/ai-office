@@ -141,3 +141,18 @@ describe("parseEvidenceQuery", () => {
     expect(parseEvidenceQuery({ path: "a" })).toEqual({ path: "a" });
   });
 });
+
+describe("readEvidence 특수 파일", () => {
+  it("작성자 없는 FIFO는 열다가 멈추지 않고 400으로 거부한다", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { openSync, closeSync, constants } = await import("node:fs");
+    const fifo = join(ref, "pipe");
+    execFileSync("mkfifo", [fifo]);
+    const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 1500));
+    const result = await Promise.race([status(readEvidence(ref, { path: "pipe" })), timeout]);
+    // 멈춘 open을 풀어 준다(작성자로 열었다 닫기) → 실패해도 워커 스레드가 남지 않게
+    if (result === "timeout") closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+    expect(result).toBe(400);
+    expect(await status(readEvidence(ref, { path: "a.ts" }))).toBe(200);
+  });
+});

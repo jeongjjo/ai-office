@@ -24,6 +24,17 @@ const MAX_HIGHLIGHT = 200;
 
 const RANGE_ERROR = "잘못된 라인 범위";
 
+/**
+ * macOS O_NOFOLLOW_ANY: 경로의 어느 구성요소든 심볼릭 링크면 ELOOP (Node 상수에 없어 값으로 넘긴다, macOS 11+).
+ * 열 대상은 realpath 결과(링크 없는 경로)라, 검증 뒤 상위 폴더를 링크로 바꾸는 경쟁이 open에서 원자적으로 막힌다.
+ * O_NOFOLLOW(마지막 구성요소만)와 재검증만으로는 "밖으로 바꿔 열기 → 재검증 직전 원복 → 직후 다시 밖으로"를 못 막는다.
+ * 다른 OS는 이 보장이 없다(재검증만 남음).
+ */
+// O_NOFOLLOW와 같이 주면 EINVAL이라(실측) macOS는 O_NOFOLLOW_ANY만, 다른 OS는 O_NOFOLLOW(마지막 구성요소만)
+const NO_SYMLINK = process.platform === "darwin" ? 0x20000000 : constants.O_NOFOLLOW;
+// O_NONBLOCK: 작성자 없는 FIFO를 열다 멈추면 libuv 공유 스레드가 묶여 서버 파일 I/O 전체가 멈춘다. 일반 파일엔 영향 없음
+const OPEN_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | NO_SYMLINK;
+
 function positiveInt(v: unknown): number | undefined {
   if (v === undefined) return undefined;
   if (typeof v !== "string" || !/^[1-9]\d*$/.test(v)) throw new EvidenceError(400, RANGE_ERROR);
@@ -82,7 +93,7 @@ async function readBounded(fh: FileHandle, max: number): Promise<Buffer | null> 
  * 참고 폴더 안 파일의 줄 조각을 읽는다. 접근 판정은 실경로로만 한다: 파일이 있으면 realpath(파일),
  * 없으면 가장 깊은 있는 구성요소의 실경로가 realpath(참고 폴더) 안(또는 그 자신)이어야 404, 아니면 403(끊어진 링크도 403).
  * 밖 파일은 있든 없든 403이라 존재 여부가 응답으로 갈리지 않는다.
- * 검사와 읽기 사이 경쟁: 실경로를 O_NOFOLLOW로 연 뒤, 경로를 다시 해석해 여전히 안이고 연 파일과 같은 파일(dev·ino)인지
+ * 검사와 읽기 사이 경쟁: 실경로를 OPEN_FLAGS(macOS는 경로 전체 링크 금지)로 연 뒤, 경로를 다시 해석해 여전히 안이고 연 파일과 같은 파일(dev·ino)인지
  * 확인하고, 크기·종류 검사와 읽기는 그 핸들로만 한다 → 검증 뒤 파일·상위 폴더를 밖 링크로 바꿔도 밖 내용을 못 읽는다.
  */
 export async function readEvidence(referenceDir: string, q: EvidenceQuery): Promise<EvidenceSnippet> {
@@ -106,7 +117,7 @@ export async function readEvidence(referenceDir: string, q: EvidenceQuery): Prom
 
   let fh: FileHandle;
   try {
-    fh = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fh = await open(target, OPEN_FLAGS);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new EvidenceError(404, "파일 없음");
     throw outsideError(); // ELOOP(검증 뒤 링크로 바뀜)·권한 오류
