@@ -32,3 +32,16 @@ describe("cliEnv", () => {
     expect(x.ANTHROPIC_API_KEY).toBeUndefined();
   });
 });
+
+describe("cliEnv 프록시 인증정보", () => {
+  it("사용자명·비밀번호가 든 프록시 URL은 넘기지 않는다 (모델 셸이 env를 읽을 수 있음)", () => {
+    const e = cliEnv("codex", {
+      HTTPS_PROXY: "http://user:pw@proxy:8080", http_proxy: "http://user@proxy:8080",
+      ALL_PROXY: "socks5://u:p@h:1080", all_proxy: "user:pw@host:3128",
+      HTTP_PROXY: "http://proxy:8080", NO_PROXY: "localhost,127.0.0.1",
+    });
+    for (const k of ["HTTPS_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) expect(e[k]).toBeUndefined();
+    expect(e.HTTP_PROXY).toBe("http://proxy:8080");
+    expect(e.NO_PROXY).toBe("localhost,127.0.0.1");
+  });
+});

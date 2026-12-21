@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attemptedTarget, codexExposedMcpTools, codexMcpExposure, codexThreadId, codexRolloutCalls, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
+import { attemptedTarget, codexExposedMcpTools, codexExposedToolNames, hasImageTool, codexMcpExposure, codexThreadId, codexRolloutCalls, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
 
 const claudeToolUse = (name: string, input: object) => ({
   type: "assistant",
@@ -196,5 +196,37 @@ describe("codexExposedMcpTools full 스냅숏", () => {
       { type: "world_state", payload: { full: true, state: { model: {} } } },
     ];
     expect(codexExposedMcpTools(lines)).toEqual([]);
+  });
+});
+
+describe("codexExposedToolNames", () => {
+  const added = (tools: unknown) => ({ type: "response_item", payload: { type: "additional_tools", tools } });
+
+  it("구조화된 도구(namespace 펼침)와 code mode 설명 속 `### \\`name\\`` 표기를 모두 모은다", () => {
+    const lines = [
+      added([{ type: "namespace", name: "functions", tools: [
+        { type: "custom", name: "exec", description: "## tools\n### `exec_command`\n...\n### `apply_patch`" },
+        { type: "function", name: "view_image" },
+      ] }]),
+      added([{ type: "function", name: "web__run" }]),
+    ];
+    expect(codexExposedToolNames(lines, 0)).toEqual({ status: "ok", names: ["apply_patch", "exec_command", "functions.exec", "functions.view_image", "web__run"] });
+  });
+
+  it("도구 기록이 없거나 형식을 못 읽거나 파싱 실패 줄이 있으면 검증 불가", () => {
+    expect(codexExposedToolNames([], 0).status).toBe("unverifiable");
+    expect(codexExposedToolNames([{ type: "response_item", payload: { type: "message" } }], 0).status).toBe("unverifiable");
+    expect(codexExposedToolNames([added("view_image")], 0).status).toBe("unverifiable");
+    expect(codexExposedToolNames([added([{ type: "function", tool: "view_image" }])], 0).status).toBe("unverifiable");
+    expect(codexExposedToolNames([added([{ type: "function", name: "exec" }])], 1).status).toBe("unverifiable");
+  });
+});
+
+describe("hasImageTool", () => {
+  it("이름 끝 구간으로 이미지 도구를 찾는다", () => {
+    expect(hasImageTool(["functions.view_image"])).toBe(true);
+    expect(hasImageTool(["view_image"])).toBe(true);
+    expect(hasImageTool(["image_gen__imagegen"])).toBe(true);
+    expect(hasImageTool(["functions.exec", "exec_command", "web__run"])).toBe(false);
   });
 });
