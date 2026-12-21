@@ -301,8 +301,10 @@ export function buildApp(deps: {
       (e) => !closed && res.write(`data: ${JSON.stringify(e)}\n\n`),
       end,
     );
+    // 위 확인 뒤 세션이 지워지거나 삭제 중이면 구독이 null이다 → 응답을 열어 둔 채 ping만 보내지 않게 닫는다
+    if (!unsubscribe) end();
     // 기다리는 사이 이미 닫혔으면 방금 등록된 구독을 바로 해제한다
-    if (closed) unsubscribe?.();
+    else if (closed) unsubscribe();
   });
 
   if (deps.webDist) {

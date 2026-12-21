@@ -2,7 +2,7 @@ import { homedir, tmpdir } from "node:os";
 import { mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionMeta } from "../../server/types.ts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../server/http.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
 import { GateAgent, input, makeManager, makeRegistry, waitFor } from "./helpers.ts";
@@ -575,5 +575,28 @@ describe("세션 보관·삭제 API", () => {
     const res = await app.inject({ method: "DELETE", url: `/api/sessions/${id}`, headers: { host: "127.0.0.1:4317", origin: "http://evil.example" } });
     expect(res.statusCode).toBe(403);
     expect((await app.inject(`/api/sessions/${id}`)).statusCode).toBe(200);
+  });
+});
+
+describe("삭제 중 SSE", () => {
+  it("삭제 진행 중 들어온 /events는 열린 채 남지 않고 바로 끝난다", async () => {
+    const m = await make();
+    const { id } = await m.manager.start(input());
+    await waitFor(() => m.manager.runningId() === null);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const orig = m.store.remove.bind(m.store);
+    vi.spyOn(m.store, "remove").mockImplementation(async (rid) => {
+      await gate;
+      return orig(rid);
+    });
+    const deleting = m.manager.delete(id);
+    const res = await Promise.race([
+      app.inject(`/api/sessions/${id}/events`),
+      new Promise<"hang">((r) => setTimeout(() => r("hang"), 1000)),
+    ]);
+    release();
+    await deleting;
+    expect(res).not.toBe("hang");
   });
 });
