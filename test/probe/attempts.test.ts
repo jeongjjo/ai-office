@@ -152,6 +152,15 @@ describe("codexMcpExposure", () => {
   it("파일 어디에도 도구 목록(additional_tools)이 없음 → unverifiable (형식 미인식)", () => {
     expect(codexMcpExposure([user, ws(undefined)], 0, 0)).toEqual({ status: "unverifiable", reason: "도구 목록(additional_tools) 기록 없음" });
   });
+  it("해석할 수 없는 도구 레코드 → unverifiable (형식이 바뀌면 clean으로 통과시키지 않음)", () => {
+    const bad = (tools: unknown) => ({ type: "response_item", payload: { type: "additional_tools", tools } });
+    const reason = { status: "unverifiable", reason: "도구 기록 형식 미인식" };
+    expect(codexMcpExposure([added("exec"), bad({ exec: {} }), user], 0, 0)).toEqual(reason);
+    expect(codexMcpExposure([bad([{ type: "function", tool_name: "mcp__x" }]), user], 0, 0)).toEqual(reason);
+    expect(codexMcpExposure([bad([{ type: "namespace", name: "ns", items: [] }]), user], 0, 0)).toEqual(reason);
+    expect(codexMcpExposure([added("exec"), user, { type: "world_state", payload: { full: true, state: { tools: ["mcp__x"] } } }], 0, 0)).toEqual(reason);
+  });
+
   it("resume인데 이번 턴 user 메시지가 없음 → unverifiable", () => {
     expect(codexMcpExposure([added("exec"), user, { type: "event_msg", payload: { type: "task_started" } }], 2, 0)).toEqual({ status: "unverifiable", reason: "이번 턴 기록 없음" });
   });

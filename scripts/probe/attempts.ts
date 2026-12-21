@@ -107,6 +107,22 @@ export function codexThreadId(raw: unknown[]): string | undefined {
   return undefined;
 }
 
+/** 도구 목록 항목이 해석 가능한 모양인지: 이름이 문자열이고, namespace면 하위 tools가 배열 (재귀) */
+function validToolList(tools: unknown): boolean {
+  return Array.isArray(tools) && tools.every((t: any) =>
+    t && typeof t === "object" && typeof t.name === "string" && (t.type !== "namespace" || validToolList(t.tools)));
+}
+
+/** 도구 레코드 중 해석할 수 없는 것이 있는지. 무시하고 넘어가면 형식이 바뀐 Codex에서 노출을 놓치고 clean이 된다 */
+function hasUnreadableToolRecord(lines: unknown[]): boolean {
+  return (lines as any[]).some((l) => {
+    if (l?.type === "response_item" && l.payload?.type === "additional_tools") return !validToolList(l.payload.tools);
+    const st = l?.type === "world_state" ? l.payload?.state : undefined;
+    if (st && "tools" in st) return st.tools !== null && (typeof st.tools !== "object" || Array.isArray(st.tools));
+    return false;
+  });
+}
+
 export type McpExposure = { status: "clean" } | { status: "exposed"; tools: string[] } | { status: "unverifiable"; reason: string };
 
 /**
@@ -120,6 +136,7 @@ export function codexMcpExposure(lines: unknown[], from: number, badLines: numbe
   if (badLines > 0) return { status: "unverifiable", reason: `세션 기록 파싱 실패 ${badLines}줄` };
   const isRecord = (l: any, type: string) => l?.type === "response_item" && l.payload?.type === type;
   if (!(lines as any[]).some((l) => isRecord(l, "additional_tools"))) return { status: "unverifiable", reason: "도구 목록(additional_tools) 기록 없음" };
+  if (hasUnreadableToolRecord(lines)) return { status: "unverifiable", reason: "도구 기록 형식 미인식" };
   const turnStarted = (lines.slice(from) as any[]).some((l) => isRecord(l, "message") && l.payload.role === "user");
   if (!turnStarted) return { status: "unverifiable", reason: "이번 턴 기록 없음" };
   const tools = codexExposedMcpTools(lines);
