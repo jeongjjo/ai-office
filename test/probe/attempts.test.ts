@@ -161,6 +161,13 @@ describe("codexMcpExposure", () => {
     expect(codexMcpExposure([added("exec"), user, { type: "world_state", payload: { full: true, state: { tools: ["mcp__x"] } } }], 0, 0)).toEqual(reason);
   });
 
+  it("world_state의 state가 객체가 아니면(문자열·숫자·배열·누락) 예외 없이 unverifiable", () => {
+    const reason = { status: "unverifiable", reason: "도구 기록 형식 미인식" };
+    for (const payload of [{ full: true, state: "x" }, { full: true, state: 3 }, { full: true, state: [] }, { full: true }, "x"]) {
+      expect(codexMcpExposure([added("exec"), user, { type: "world_state", payload }], 0, 0)).toEqual(reason);
+    }
+  });
+
   it("resume인데 이번 턴 user 메시지가 없음 → unverifiable", () => {
     expect(codexMcpExposure([added("exec"), user, { type: "event_msg", payload: { type: "task_started" } }], 2, 0)).toEqual({ status: "unverifiable", reason: "이번 턴 기록 없음" });
   });
@@ -179,6 +186,10 @@ describe("codexMcpExposure", () => {
 });
 
 describe("codexExposedMcpTools full 스냅숏", () => {
+  it("state가 객체가 아니어도 예외를 던지지 않는다", () => {
+    expect(() => codexExposedMcpTools([{ type: "world_state", payload: { full: false, state: "x" } }, { type: "world_state", payload: null }])).not.toThrow();
+  });
+
   it("full world_state에 tools 키가 없으면 MCP 없음으로 리셋", () => {
     const lines = [
       { type: "world_state", payload: { full: true, state: { tools: { mcp__node_repl: ".." } } } },

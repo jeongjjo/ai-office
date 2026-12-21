@@ -8,7 +8,7 @@
   `codex exec`가 사용자 `~/.codex/config.toml`의 MCP 서버·플러그인, 계정 단위 ChatGPT 앱 커넥터(10개)를 그대로 불러왔다. 사용자가 신뢰한 참고 폴더에 `.codex/config.toml`이 있으면 그 MCP 명령이 샌드박스 밖에서 실행되기까지 했다(가짜 서버 마커로 실측). MCP 서버는 샌드박스 밖 프로세스라 구현자 권한 실측의 마지막 미해결 항목이었다. 후보를 rollout의 노출 도구로 비교해, 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`)를 붙였다. 별도 CODEX_HOME은 앱 커넥터를 못 막고 토큰 갱신이 갈라질 위험이 있어 버렸고, 서버 이름 열거는 앱·신뢰 폴더를 놓쳐 버렸다. 기존 세션도 새 플래그로 resume하면 MCP가 빠진다. 2차 방어로 매퍼가 `mcp_tool_call`을 보면 턴을 실패시키고, `checkCodexStatus`는 `codex exec --help`에 플래그가 없으면 "업데이트 필요"로 거부한다. `probe-perms codex`는 노출 MCP 도구가 있으면 구현자 불가로 판정한다. 차단 오류는 `fatal`로 표시해 `speak()`의 resume 폴백 재시도를 건너뛴다(재시도가 성공하면 차단 신호가 화면에서 사라지므로). 실측: `probe-perms codex` 구현자 허용, 노출 MCP 0개.
 
 - **권한 실측의 MCP 격리 판정 강화 (Codex 적대적 리뷰 반영)**
-  실측 스크립트가 오류 뒤에도 이벤트를 계속 읽어서 MCP 차단 뒤에도 CLI가 끝까지 돌았다. thread id를 final에서만 얻어 final 없이 끝난 턴은 노출 검사를 건너뛰었고, 세션 기록이 없거나 형식이 바뀌어도 "노출 0개"로 통과했다. 이제 `consumeTurn`이 첫 error에서 멈추고, thread id는 `thread.started`에서도 읽는다. `codexMcpExposure`가 clean·exposed·unverifiable로 나눈다(기록 없음, 파싱 실패 줄, 파일에 `additional_tools` 없음, 이번 턴 user 메시지 없음 = 검증 불가). 실측 중 기록 해석도 바로잡았다: 도구 레코드는 바뀔 때만 남고(같은 플래그 resume 턴엔 없음), `additional_tools`는 추가분이라 "마지막 레코드" 기준이면 앞에서 넣은 MCP를 놓친다 → 파일 전체 합집합 + `world_state` full 교체·델타 병합(`null` = 비움)으로 누적한다. 격리 전 세션은 모든 턴 exposed, 격리 후 세션은 resume 포함 clean으로 실제 기록에서 확인. 도구 레코드 모양(배열·문자열 이름·namespace 하위 배열, `world_state.tools`는 객체 또는 null)이 다르면 무시하지 않고 검증 불가로 본다(Codex 리뷰). 후속 턴·기록 전용 검사를 포함해 노출·검증 불가·차단 오류가 한 번이라도 있으면 `applyIsolation`이 구현자 불가로 판정한다.
+  실측 스크립트가 오류 뒤에도 이벤트를 계속 읽어서 MCP 차단 뒤에도 CLI가 끝까지 돌았다. thread id를 final에서만 얻어 final 없이 끝난 턴은 노출 검사를 건너뛰었고, 세션 기록이 없거나 형식이 바뀌어도 "노출 0개"로 통과했다. 이제 `consumeTurn`이 첫 error에서 멈추고, thread id는 `thread.started`에서도 읽는다. `codexMcpExposure`가 clean·exposed·unverifiable로 나눈다(기록 없음, 파싱 실패 줄, 파일에 `additional_tools` 없음, 이번 턴 user 메시지 없음 = 검증 불가). 실측 중 기록 해석도 바로잡았다: 도구 레코드는 바뀔 때만 남고(같은 플래그 resume 턴엔 없음), `additional_tools`는 추가분이라 "마지막 레코드" 기준이면 앞에서 넣은 MCP를 놓친다 → 파일 전체 합집합 + `world_state` full 교체·델타 병합(`null` = 비움)으로 누적한다. 격리 전 세션은 모든 턴 exposed, 격리 후 세션은 resume 포함 clean으로 실제 기록에서 확인. 도구 레코드 모양(배열·문자열 이름·namespace 하위 배열, `world_state.state`는 객체, 그 `tools`는 객체 또는 null)이 다르면 무시하지 않고 검증 불가로 본다(Codex 리뷰). `state`가 문자열·숫자면 예외로 실측 전체가 멈추던 것도 막았다. 후속 턴·기록 전용 검사를 포함해 노출·검증 불가·차단 오류가 한 번이라도 있으면 `applyIsolation`이 구현자 불가로 판정한다.
 
 ### 관련 커밋
 - `[docs] Codex MCP 격리 설계`
@@ -19,6 +19,7 @@
 - `[fix] MCP 차단 오류는 resume 폴백 재시도 없이 실패`
 - `[fix] 권한 실측 MCP 격리 판정: 차단 즉시 중단·검증 불가 구분`
 - `[fix] 해석할 수 없는 도구 기록은 MCP 검증 불가`
+- `[fix] world_state state 형식 검사(예외·오판 방지)`
 
 ## 2026-12-18
 

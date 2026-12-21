@@ -76,6 +76,8 @@ export function codexRolloutCalls(lines: unknown[], from = 0): ToolCall[] {
  * - `world_state.tools`: MCP가 있을 때만 키가 생긴다. full 스냅숏은 교체(키 없음 = 없음), 델타는 병합
  *   (`tools: {}` = 변경 없음, 값 null = 그 항목 제거, `tools: null` = 전부 제거, 키 없음 = 변경 없음).
  */
+const isPlainObject = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 export function codexExposedMcpTools(lines: unknown[]): string[] {
   let stateTools: Record<string, unknown> = {};
   const names = new Set<string>();
@@ -86,7 +88,8 @@ export function codexExposedMcpTools(lines: unknown[]): string[] {
     }
   };
   for (const l of lines as any[]) {
-    const st = l?.type === "world_state" ? l.payload?.state : undefined;
+    // 객체가 아닌 state는 건너뛴다(예외 방지). 판정은 codexMcpExposure가 형식 미인식으로 막는다
+    const st = l?.type === "world_state" && isPlainObject(l.payload?.state) ? l.payload.state : undefined;
     if (st && l.payload.full) stateTools = { ...(st.tools ?? {}) };
     else if (st && "tools" in st) {
       if (st.tools === null) stateTools = {};
@@ -117,9 +120,11 @@ function validToolList(tools: unknown): boolean {
 function hasUnreadableToolRecord(lines: unknown[]): boolean {
   return (lines as any[]).some((l) => {
     if (l?.type === "response_item" && l.payload?.type === "additional_tools") return !validToolList(l.payload.tools);
-    const st = l?.type === "world_state" ? l.payload?.state : undefined;
-    if (st && "tools" in st) return st.tools !== null && (typeof st.tools !== "object" || Array.isArray(st.tools));
-    return false;
+    if (l?.type !== "world_state") return false;
+    // state가 객체가 아니거나 없으면 도구 상태를 알 수 없다 (건너뛰면 clean이 된다)
+    if (!isPlainObject(l.payload) || !isPlainObject(l.payload.state)) return true;
+    const st = l.payload.state;
+    return "tools" in st && st.tools !== null && !isPlainObject(st.tools);
   });
 }
 
