@@ -25,6 +25,8 @@ beforeAll(async () => {
   await symlink(join(outside, "s.txt"), join(ref, "esc"));
   await symlink(ref, join(base, "link"));
   await symlink(outside, join(ref, "outlink"));
+  await symlink(join(outside, "gone.txt"), join(ref, "deadlink")); // 밖 없는 파일을 가리키는 끊어진 링크
+  await symlink(join(ref, "gone.ts"), join(ref, "deadinside")); // 안 없는 파일을 가리키는 끊어진 링크
 });
 afterAll(async () => rm(base, { recursive: true, force: true }));
 
@@ -88,6 +90,11 @@ describe("readEvidence", () => {
     ["밖 폴더 링크 아래 없는 파일", () => "outlink/nope.txt", 403],
     ["밖 파일 아래 경로 (ENOTDIR)", () => "outlink/s.txt/x", 403],
     ["밖 절대경로 파일 아래 경로 (ENOTDIR)", () => join(outside, "s.txt", "x"), 403],
+    // 밖 파일 링크: 대상이 있으면(esc) 403, 없어도 403이어야 존재 여부가 안 갈린다
+    ["밖 없는 파일을 가리키는 끊어진 링크", () => "deadlink", 403],
+    ["끊어진 링크 아래 경로", () => "deadlink/x", 403],
+    // 해석할 수 없는 링크는 대상 위치와 상관없이 일관되게 403
+    ["안을 가리키는 끊어진 링크", () => "deadinside", 403],
     ["없는 파일", () => "없음.ts", 404],
     ["디렉터리", () => "sub", 400],
     ["1 MiB 초과", () => "big.txt", 413],
