@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2026-12-21
+
+### 보안
+
+- **Codex MCP 격리 (토론·실행 모드 공통)**
+  `codex exec`가 사용자 `~/.codex/config.toml`의 MCP 서버·플러그인, 계정 단위 ChatGPT 앱 커넥터(10개)를 그대로 불러왔다. 사용자가 신뢰한 참고 폴더에 `.codex/config.toml`이 있으면 그 MCP 명령이 샌드박스 밖에서 실행되기까지 했다(가짜 서버 마커로 실측). MCP 서버는 샌드박스 밖 프로세스라 구현자 권한 실측의 마지막 미해결 항목이었다. 후보를 rollout의 노출 도구로 비교해, 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`)를 붙였다. 별도 CODEX_HOME은 앱 커넥터를 못 막고 토큰 갱신이 갈라질 위험이 있어 버렸고, 서버 이름 열거는 앱·신뢰 폴더를 놓쳐 버렸다. 기존 세션도 새 플래그로 resume하면 MCP가 빠진다. 2차 방어로 매퍼가 `mcp_tool_call`을 보면 턴을 실패시키고, `checkCodexStatus`는 `codex exec --help`에 플래그가 없으면 "업데이트 필요"로 거부한다. `probe-perms codex`는 노출 MCP 도구가 있으면 구현자 불가로 판정한다.
+
 ## 2026-12-18
 
 ### 기능 추가

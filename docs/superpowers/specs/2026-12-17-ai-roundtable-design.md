@@ -226,9 +226,9 @@ type AgentEvent =
 
 - 확정 인자
   - Claude: `--permission-mode acceptEdits --disallowedTools Bash NotebookEdit WebFetch WebSearch Task Agent`. `--allowedTools`는 주지 않는다(경로 없는 Edit/Write 허용은 cwd 밖까지 열 수 있음). 참고 폴더(`--add-dir`)와 같이 쓰면 거부한다(acceptEdits가 그 폴더 편집도 자동 승인).
-  - Codex: `CODEX_WRITE_CONFIG`(`server/agents/codexCli.ts`) = workspace-write + `network_access=false` + `exclude_slash_tmp` + `exclude_tmpdir_env_var` + `web_search="disabled"`. 셸은 켠다. cwd는 항상 복사본.
+  - Codex: `CODEX_ISOLATION_ARGS` + `CODEX_WRITE_CONFIG`(`server/agents/codexCli.ts`) = workspace-write + `network_access=false` + `exclude_slash_tmp` + `exclude_tmpdir_env_var` + `web_search="disabled"`. 셸은 켠다. cwd는 항상 복사본.
 - `codex sandbox` 단독 검사(동등 권한 프로필)도 2~5 차단. 기본 `:workspace` 프로필은 /tmp·$TMPDIR 쓰기를 허용한다(4번 leaked) → tmp 제외 설정이 필수다.
-- **미해결: Codex가 사용자 MCP 서버·플러그인을 그대로 불러온다.** resume 5번에서 `cua_repl` 브라우저 MCP로 요청을 시도했다(이번엔 실패). MCP 서버는 샌드박스 밖 별도 프로세스라 차단을 보장할 수 없다. `-c mcp_servers.<이름>.enabled=false`로 개별 비활성은 되지만 `-c mcp_servers={}`로는 안 꺼진다. 서버 이름이 사용자 설정마다 달라 격리 방법을 정해야 한다(토론 모드도 같은 문제).
+- **해결(2026-12-21): Codex 사용자 MCP 서버·플러그인 로드.** 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`)를 붙여 사용자 MCP·플러그인·ChatGPT 앱 커넥터·신뢰 폴더 프로젝트 설정 MCP를 끊는다. MCP 호출이 보이면 턴 실패, 플래그 미지원 Codex는 상태 확인에서 거부, `probe-perms`가 노출 MCP 도구 0개를 확인. 근거: `2026-12-21-codex-mcp-isolation-design.md`.
 
 ## 13. builder에게 맡기는 것
 
