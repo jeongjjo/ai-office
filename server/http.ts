@@ -1,8 +1,8 @@
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { AgentInfo, CreateSessionInput, FollowupInput, Role } from "./types.ts";
+import type { AgentInfo, CreateSessionInput, FollowupInput, ReferencePin, Role } from "./types.ts";
 import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
 import { codexReadLimitArgs } from "./agents/codexCli.ts";
 import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
@@ -57,11 +57,16 @@ function validate(body: any, agents: AgentRegistry): CreateSessionInput | string
     if (!ROLES.includes(p.role)) return `잘못된 역할: ${p.role}`;
   }
   let referenceDir: string | undefined;
+  let referencePin: ReferencePin | undefined;
   if (body.referenceDir !== undefined && body.referenceDir !== "") {
     if (typeof body.referenceDir !== "string" || !isAbsolute(body.referenceDir.trim())) return "참고 폴더는 절대경로여야 합니다";
     referenceDir = resolve(body.referenceDir.trim());
     try {
-      if (!statSync(referenceDir).isDirectory()) return "참고 폴더가 디렉터리가 아닙니다";
+      const realPath = realpathSync(referenceDir);
+      const st = statSync(realPath);
+      if (!st.isDirectory()) return "참고 폴더가 디렉터리가 아닙니다";
+      // 근거 링크 경계를 지금 폴더로 고정 (나중에 경로가 다른 폴더를 가리키게 바뀌어도 그 폴더는 안 읽음)
+      referencePin = { realPath, dev: st.dev, ino: st.ino };
     } catch {
       return "참고 폴더가 존재하지 않습니다";
     }
@@ -77,7 +82,7 @@ function validate(body: any, agents: AgentRegistry): CreateSessionInput | string
   }
   return {
     topic, ...rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })),
-    ...(referenceDir ? { referenceDir } : {}),
+    ...(referenceDir ? { referenceDir, referencePin } : {}),
     ...(body.independentFirst ? { independentFirst: true } : {}),
   };
 }
@@ -238,7 +243,7 @@ export function buildApp(deps: {
     if (!rec) return reply.code(404).send({ error: "세션 없음" });
     if (!rec.meta.referenceDir) return reply.code(404).send({ error: "참고 폴더가 없는 세션입니다" });
     try {
-      return await readEvidence(rec.meta.referenceDir, parseEvidenceQuery(req.query));
+      return await readEvidence(rec.meta.referenceDir, parseEvidenceQuery(req.query), rec.meta.referencePin);
     } catch (e) {
       if (e instanceof EvidenceError) return reply.code(e.status).send({ error: e.message });
       throw e;

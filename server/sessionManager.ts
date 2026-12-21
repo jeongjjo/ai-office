@@ -95,6 +95,7 @@ export class SessionManager {
         ...(input.untilConsensus ? { untilConsensus: true } : {}),
         ...(input.independentFirst ? { independentFirst: true } : {}),
         ...(input.referenceDir ? { referenceDir: input.referenceDir } : {}),
+        ...(input.referencePin ? { referencePin: input.referencePin } : {}),
       });
     } catch (e) {
       this.release(run);

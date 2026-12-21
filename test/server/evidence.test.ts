@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EvidenceError, parseEvidenceQuery, readEvidence } from "../../server/evidence.ts";
+import type { ReferencePin } from "../../server/types.ts";
 
 let base: string;
 let ref: string;
@@ -114,6 +115,70 @@ describe("readEvidence 오류 경로", () => {
   it("링크 형태 참고 폴더에서 실경로 형태로 인용한 없는 파일은 403이 아니라 404 (macOS /tmp)", async () => {
     expect(await status(readEvidence(join(base, "link"), { path: join(ref, "gone.ts") }))).toBe(404);
     expect(await status(readEvidence(ref, { path: join(base, "link", "gone.ts") }))).toBe(404);
+  });
+});
+
+describe("readEvidence 참고 폴더 고정 (세션 시작 때 실경로·dev·ino)", () => {
+  const pinOf = async (dir: string): Promise<ReferencePin> => {
+    const real = await realpath(dir);
+    const st = await stat(real);
+    return { realPath: real, dev: st.dev, ino: st.ino };
+  };
+
+  it("고정한 폴더 그대로면 읽는다", async () => {
+    expect((await readEvidence(ref, { path: "a.ts", start: 1 }, await pinOf(ref))).start).toBe(1);
+  });
+
+  it("참고 폴더 경로(링크)가 다른 폴더로 바뀌면 409, 새 대상 내용을 돌려주지 않는다", async () => {
+    const work = await mkdtemp(join(tmpdir(), "comm-evpin-"));
+    try {
+      await writeFile(join(outside, "a.ts"), "SECRET\n");
+      const refLink = join(work, "cur");
+      await symlink(ref, refLink);
+      const pin = await pinOf(refLink);
+      await unlink(refLink);
+      await symlink(outside, refLink);
+      const err = await readEvidence(refLink, { path: "a.ts" }, pin).catch((e) => e);
+      expect(err).toBeInstanceOf(EvidenceError);
+      expect(err.status).toBe(409);
+    } finally {
+      await rm(join(outside, "a.ts"), { force: true });
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("상위 경로(링크)가 바뀌어도 409", async () => {
+    const work = await mkdtemp(join(tmpdir(), "comm-evpin-"));
+    try {
+      await mkdir(join(work, "v1", "proj"), { recursive: true });
+      await mkdir(join(work, "v2", "proj"), { recursive: true });
+      await writeFile(join(work, "v1", "proj", "a.ts"), "ok\n");
+      await writeFile(join(work, "v2", "proj", "a.ts"), "SECRET\n");
+      await symlink(join(work, "v1"), join(work, "cur"));
+      const dir = join(work, "cur", "proj");
+      const pin = await pinOf(dir);
+      await unlink(join(work, "cur"));
+      await symlink(join(work, "v2"), join(work, "cur"));
+      expect(await status(readEvidence(dir, { path: "a.ts" }, pin))).toBe(409);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("같은 경로에 폴더를 지우고 다시 만들면(식별자 바뀜) 409", async () => {
+    const work = await mkdtemp(join(tmpdir(), "comm-evpin-"));
+    try {
+      const dir = join(work, "proj");
+      await mkdir(dir);
+      await writeFile(join(dir, "a.ts"), "x\n");
+      const pin = await pinOf(dir);
+      await rm(dir, { recursive: true });
+      await mkdir(dir);
+      await writeFile(join(dir, "a.ts"), "y\n");
+      expect(await status(readEvidence(dir, { path: "a.ts" }, pin))).toBe(409);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });
 

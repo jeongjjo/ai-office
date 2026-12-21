@@ -1,11 +1,11 @@
 import { constants } from "node:fs";
 import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import type { EvidenceSnippet } from "./types.ts";
+import type { EvidenceSnippet, ReferencePin } from "./types.ts";
 
 /** 근거 파일 조각 요청 실패. status는 HTTP 응답 코드로 그대로 쓴다 */
 export class EvidenceError extends Error {
-  constructor(readonly status: 400 | 403 | 404 | 413 | 415, message: string) {
+  constructor(readonly status: 400 | 403 | 404 | 409 | 413 | 415, message: string) {
     super(message);
   }
 }
@@ -76,6 +76,19 @@ async function deepestExistingReal(p: string): Promise<string | null> {
   }
 }
 
+/**
+ * 참고 폴더가 세션 시작 때 고정한 폴더(실경로·dev·ino)와 같은지. 경로나 상위 링크가 다른 폴더를 가리키게 바뀌었거나
+ * 같은 경로에 다시 만들었으면 409. pin이 없는 옛 세션은 요청 때의 실경로를 그대로 믿는다(시작 때 폴더를 알 수 없음).
+ * 남는 틈: 검사와 open 사이에 참고 폴더의 상위 폴더 안에서 실제 폴더를 rename으로 바꾸는 경우(참고 폴더 밖 쓰기 권한 필요).
+ */
+async function checkPin(root: string, pin: ReferencePin | undefined): Promise<void> {
+  if (!pin) return;
+  const st = await stat(root).catch(() => null);
+  if (root !== pin.realPath || !st || st.dev !== pin.dev || st.ino !== pin.ino) {
+    throw new EvidenceError(409, "참고 폴더가 세션 시작 때와 다릅니다 (옮겨졌거나 바뀜)");
+  }
+}
+
 /** 최대 max+1바이트까지 읽는다(그 사이 파일이 커져도 상한을 지킴). max를 넘으면 null */
 async function readBounded(fh: FileHandle, max: number): Promise<Buffer | null> {
   const buf = Buffer.alloc(max + 1);
@@ -96,13 +109,14 @@ async function readBounded(fh: FileHandle, max: number): Promise<Buffer | null> 
  * 검사와 읽기 사이 경쟁: 실경로를 OPEN_FLAGS(macOS는 경로 전체 링크 금지)로 연 뒤, 경로를 다시 해석해 여전히 안이고 연 파일과 같은 파일(dev·ino)인지
  * 확인하고, 크기·종류 검사와 읽기는 그 핸들로만 한다 → 검증 뒤 파일·상위 폴더를 밖 링크로 바꿔도 밖 내용을 못 읽는다.
  */
-export async function readEvidence(referenceDir: string, q: EvidenceQuery): Promise<EvidenceSnippet> {
+export async function readEvidence(referenceDir: string, q: EvidenceQuery, pin?: ReferencePin): Promise<EvidenceSnippet> {
   let root: string;
   try {
     root = await realpath(referenceDir);
   } catch {
     throw new EvidenceError(404, "참고 폴더가 없습니다");
   }
+  await checkPin(root, pin);
   const cand = resolve(referenceDir, q.path);
   const outsideError = () => new EvidenceError(403, "참고 폴더 밖 경로입니다");
   let target: string;
@@ -137,6 +151,7 @@ export async function readEvidence(referenceDir: string, q: EvidenceQuery): Prom
     if (!inside(root, again)) throw outsideError();
     const now = await stat(again).catch(() => null);
     if (!now || now.dev !== st.dev || now.ino !== st.ino) throw outsideError();
+    await checkPin(root, pin); // 연 뒤 한 번 더: 그 사이 참고 폴더가 바뀌었으면 거부
     buf = await readBounded(fh, MAX_BYTES);
   } finally {
     await fh.close();

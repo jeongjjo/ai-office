@@ -1,5 +1,5 @@
 import { homedir, tmpdir } from "node:os";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionMeta } from "../../server/types.ts";
 import { afterEach, describe, expect, it } from "vitest";
@@ -139,6 +139,18 @@ describe("HTTP API 참고 폴더", () => {
     await waitFor(() => manager.runningId() === null);
     const rec = (await app.inject(`/api/sessions/${id}`)).json();
     expect(rec.meta.referenceDir).toBe(dir);
+    // 근거 링크 경계 고정: 시작 때 실경로·식별자를 서버가 직접 구해 저장 (요청 본문 값은 무시)
+    const st = statSync(dir);
+    expect(rec.meta.referencePin).toEqual({ realPath: realpathSync(dir), dev: st.dev, ino: st.ino });
+  });
+
+  it("요청 본문의 referencePin은 무시한다", async () => {
+    const { manager } = await make();
+    const dir = process.cwd();
+    const fake = { realPath: "/", dev: 1, ino: 2 };
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), referenceDir: dir, referencePin: fake } })).json();
+    await waitFor(() => manager.runningId() === null);
+    expect((await app.inject(`/api/sessions/${id}`)).json().meta.referencePin.realPath).toBe(realpathSync(dir));
   });
 });
 });
@@ -459,6 +471,16 @@ describe("GET /api/sessions/:id/file (근거 링크)", () => {
     const b = await app.inject("/api/sessions/noRef/file?path=a.ts");
     expect(b.statusCode).toBe(404);
     expect(b.json().error).toBe("참고 폴더가 없는 세션입니다");
+  });
+
+  it("세션 시작 때와 다른 폴더면 409", async () => {
+    const m = await setup();
+    const dir = mkdtempSync(join(tmpdir(), "evref-"));
+    writeFileSync(join(dir, "a.ts"), "x\n");
+    await m.store.create({ ...meta("pinned", dir), referencePin: { realPath: realpathSync(dir), dev: 0, ino: 0 } });
+    const res = await app.inject("/api/sessions/pinned/file?path=a.ts");
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toBe("참고 폴더가 세션 시작 때와 다릅니다 (옮겨졌거나 바뀜)");
   });
 
   it("참고 폴더 안 파일은 200 + 조각", async () => {
