@@ -23,6 +23,20 @@ function setup(adapters: Record<string, FakeAgent>, participants: Participant[],
 }
 
 describe("runSession", () => {
+  it("도구 이벤트에 slotId를 붙여 전달한다", async () => {
+    const a = new FakeAgent("a", (_i, n) => [
+      { type: "tool_start", callId: "t1", kind: "read", target: "/r/a.ts" },
+      { type: "tool_end", callId: "t1", ok: true },
+      { type: "tool_notice", message: "안내" },
+      ...speak(`a${n}`),
+    ]);
+    const { events, promise } = setup({ a }, [P("s1", "a", "proposer")], { rounds: 1 });
+    await promise;
+    expect(events).toContainEqual({ type: "tool_start", slotId: "s1", callId: "t1", kind: "read", target: "/r/a.ts" });
+    expect(events).toContainEqual({ type: "tool_end", slotId: "s1", callId: "t1", ok: true });
+    expect(events).toContainEqual({ type: "tool_notice", slotId: "s1", message: "안내" });
+  });
+
   it("2슬롯×3라운드: A,B,A,B,A,B 후 summary_start, session_end done", async () => {
     const a = new FakeAgent("a", (_i, n) => speak(`a${n}`));
     const b = new FakeAgent("b", (_i, n) => speak(`b${n}`));

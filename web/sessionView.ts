@@ -1,4 +1,13 @@
-import type { Agreement, Participant, SessionStatus, StoredEvent } from "../server/types.ts";
+import type { Agreement, Participant, SessionStatus, StoredEvent, ToolKind } from "../server/types.ts";
+
+/** 발언 중 도구 사용 한 건 (읽은 파일·실행한 명령·웹 검색) */
+export interface ViewTool {
+  callId: string;
+  kind: ToolKind;
+  target: string;
+  state: "running" | "ok" | "fail";
+  exitCode?: number;
+}
 
 export type SlotState = "idle" | "thinking" | "tool" | "writing" | "error";
 export interface ViewMessage {
@@ -12,6 +21,8 @@ export interface ViewMessage {
   agreement?: Agreement; // 합의 모드 발언의 합의 표시
   // 첫 구간 1라운드의 독립 답변 (발언 시작 시점에 정한다: 첫 구간이 발언 없이 멈추면 후속 구간이 1라운드부터 순차로 돈다)
   independent?: true;
+  tools?: ViewTool[];
+  notice?: string; // 도구 기록을 다 못 읽었다는 안내 (Codex 실행 기록 파일)
 }
 export interface SessionView {
   topic: string;
@@ -74,6 +85,19 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       };
     case "status":
       return { ...base, slotStates: { ...v.slotStates, [e.slotId]: e.detail ? { state: e.state, detail: e.detail } : { state: e.state } } };
+    // 도구 기록은 슬롯의 열린 발언에 붙인다 (열린 발언이 없으면 버림). 슬롯 상태는 status 이벤트가 맡는다
+    case "tool_start":
+      return { ...base, messages: patchOpen(v, e.slotId, (m) => ({ ...m, tools: [...(m.tools ?? []), { callId: e.callId, kind: e.kind, target: e.target, state: "running" }] })) };
+    case "tool_end":
+      return {
+        ...base,
+        messages: patchOpen(v, e.slotId, (m) => ({
+          ...m,
+          tools: m.tools?.map((t) => (t.callId === e.callId ? { ...t, state: e.ok ? "ok" : "fail", ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}) } : t)),
+        })),
+      };
+    case "tool_notice":
+      return { ...base, messages: patchOpen(v, e.slotId, (m) => ({ ...m, notice: e.message })) };
     case "text_delta":
       return {
         ...base,

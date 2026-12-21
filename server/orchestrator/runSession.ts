@@ -125,6 +125,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         if (signal.aborted) return { kind: "aborted" };
         if (timedOut) return { kind: "timeout" };
         if (ev.type === "status") emit({ type: "status", slotId: p.slotId, state: ev.state, ...(ev.detail ? { detail: ev.detail } : {}) });
+        else if (ev.type === "tool_start" || ev.type === "tool_end" || ev.type === "tool_notice") emit({ ...ev, slotId: p.slotId });
         else if (ev.type === "text_delta") emit({ type: "text_delta", slotId: p.slotId, text: ev.text });
         else if (ev.type === "final") return { kind: "ok", text: ev.text, resumeId: ev.resumeId };
         else if (ev.type === "error") return { kind: "error", message: ev.message, ...(ev.fatal ? { fatal: true as const } : {}) };
