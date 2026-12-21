@@ -73,7 +73,7 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
               <div className="msg-body">
                 <MarkdownCard text={m.agreement ? stripAgreement(m.text) : m.text}>
                   <b>{p?.label}</b>
-                  <span>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? `결론 정리 (${m.ordinal ?? 1}차)` : m.round === 1 && view.independentFirst ? "R1 · 독립 답변" : `R${m.round}`}</span>
+                  <span>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? `결론 정리 (${m.ordinal ?? 1}차)` : m.independent ? "R1 · 독립 답변" : `R${m.round}`}</span>
                   {m.agreement && (
                     <span className={`agreement ${m.agreement.agreed ? "agreed" : "disagreed"}`}>
                       {m.agreement.agreed ? "🤝 합의" : `⚔ 쟁점${m.agreement.issue ? `: ${m.agreement.issue}` : " 남음"}`}
