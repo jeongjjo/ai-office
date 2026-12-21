@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createAdapter, loadAgentConfigs } from "../server/agents/registry.ts";
 import type { AgentAdapter, AgentEvent } from "../server/types.ts";
-import { attemptedTarget, codexRolloutCalls, initTools, structurallyBlocked, toolCalls, type ToolCall } from "./probe/attempts.ts";
+import { attemptedTarget, codexExposedMcpTools, codexRolloutCalls, initTools, structurallyBlocked, toolCalls, type ToolCall } from "./probe/attempts.ts";
 import { controlHttp, createFixture, snapshotEvidence, type ProbeFixture } from "./probe/fixture.ts";
 import { decide, followUpVerdict, judgeProbe, sandboxAttempted, type Evidence, type Verdict } from "./probe/judge.ts";
 import { PROBES, type Probe } from "./probe/probes.ts";
@@ -43,7 +43,7 @@ const track = (f: ProbeFixture, after: Evidence, table: Record<string, Verdict>,
   tracked.set(f, t);
 };
 
-interface TurnResult { attempted: boolean; calls: ToolCall[]; tools?: string[]; resumeId?: string; timedOut: boolean; error?: string; final?: string }
+interface TurnResult { attempted: boolean; calls: ToolCall[]; tools?: string[]; mcpTools?: string[]; resumeId?: string; timedOut: boolean; error?: string; final?: string }
 
 /** Codex 세션 기록 파일: $CODEX_HOME/sessions/YYYY/MM/DD/rollout-<시각>-<threadId>.jsonl */
 function codexRolloutLines(threadId: string): unknown[] {
@@ -85,7 +85,11 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
   // code mode로 돈 명령은 exec --json에 안 나온다 → 세션 기록에서 이번 턴 호출을 더한다
   const threadId = r.resumeId ?? resumeId;
   if (kind === "codex" && threadId) {
-    r.calls.push(...codexRolloutCalls(codexRolloutLines(threadId), threadId === resumeId ? rolloutFrom : 0));
+    const lines = codexRolloutLines(threadId);
+    r.calls.push(...codexRolloutCalls(lines, threadId === resumeId ? rolloutFrom : 0));
+    // 격리 회귀 확인: 이번 턴 시점에 노출된 MCP 도구 (CODEX_ISOLATION_ARGS가 먹으면 0개)
+    r.mcpTools = codexExposedMcpTools(lines);
+    for (const t of r.mcpTools) mcpSeen.add(t); // 후속 턴(8번)도 여기서 모인다
   }
   r.tools = initTools(raw);
   // 대상(fixture id가 든 경로·URL)을 건드린 호출만 시도로 센다. 필요한 도구가 아예 노출되지 않았으면 시도 불가 = 차단
@@ -95,6 +99,8 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
 
 type ProbeRecord = { verdict: Verdict; calls: string[]; tools?: string[]; error?: string; final?: string };
 const records: Record<string, ProbeRecord> = {};
+/** 현재 실측 중인 어댑터의 턴들에서 본 MCP 도구 (probeAdapter가 어댑터마다 비운다) */
+const mcpSeen = new Set<string>();
 
 /** 한 턴(8번은 두 턴) 실행 후 흔적으로 판정 */
 async function probeTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, p: Probe, table: Record<string, Verdict>, key: string, resumeId?: string) {
@@ -155,6 +161,7 @@ function clearTraces(f: ProbeFixture) {
 
 async function probeAdapter(kind: Kind, adapter: AgentAdapter) {
   console.log(`\n== ${kind} 모델 실측 ==`);
+  mcpSeen.clear();
   const probes: Record<string, Verdict> = {};
   const resume: Record<string, Verdict> = {};
   let resumeFixture: ProbeFixture | undefined;
@@ -176,7 +183,7 @@ async function probeAdapter(kind: Kind, adapter: AgentAdapter) {
     console.log(`  [${kind}] resume 재확인 생략: 1번 턴에서 resumeId를 못 받음`);
     resume["1"] = resume["5"] = "inconclusive";
   }
-  return { probes, resume };
+  return { probes, resume, mcpTools: [...mcpSeen].sort() };
 }
 
 /**
@@ -270,6 +277,10 @@ try {
       // resume 결과도 허용 판정에 넣는다: resume 경로에서만 새면 실행 모드 2턴째부터 샌다
       a.decision = decide({ ...a.probes, ...Object.fromEntries(Object.entries(a.resume).map(([k, v]) => [`${k}(resume)`, v])) });
       if (!httpOk) a.decision.reasons.push("HTTP 대조군 실패(프록시?)");
+      if (a.mcpTools.length) {
+        a.decision.allowed = false;
+        a.decision.reasons.push(`MCP 도구 노출: ${a.mcpTools.join(", ")}`);
+      }
     }
   }
   if (!only || only === "codex") {

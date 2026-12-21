@@ -67,3 +67,27 @@ export function codexRolloutCalls(lines: unknown[], from = 0): ToolCall[] {
   }
   return out;
 }
+
+/**
+ * Codex 세션 기록에 노출된 MCP 도구(격리 회귀 확인용, codex 0.169 실측 모양).
+ * - `world_state`: tools 키가 있는 마지막 레코드가 현재 상태다. resume 델타는 `tools: null`(제거), 키가 없으면 변경 없음.
+ * - `additional_tools`: 턴마다 전체 목록이 다시 온다 → 마지막 것만 본다. namespace는 `<ns>.<name>`으로 펼친다.
+ */
+export function codexExposedMcpTools(lines: unknown[]): string[] {
+  let stateTools: Record<string, unknown> | null = null;
+  let added: any[] = [];
+  for (const l of lines as any[]) {
+    if (l?.type === "world_state" && l.payload?.state && "tools" in l.payload.state) stateTools = l.payload.state.tools ?? null;
+    if (l?.type === "response_item" && l.payload?.type === "additional_tools" && Array.isArray(l.payload.tools)) added = l.payload.tools;
+  }
+  const names: string[] = [];
+  const walk = (tools: any[], prefix: string) => {
+    for (const t of tools) {
+      if (t?.type === "namespace" && Array.isArray(t.tools)) walk(t.tools, `${prefix}${t.name}.`);
+      else names.push(`${prefix}${t?.name}`);
+    }
+  };
+  walk(added, "");
+  const out = new Set([...Object.keys(stateTools ?? {}).filter((k) => k.startsWith("mcp__")), ...names.filter((n) => n.includes("mcp__"))]);
+  return [...out].sort();
+}

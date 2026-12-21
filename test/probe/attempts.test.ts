@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attemptedTarget, codexRolloutCalls, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
+import { attemptedTarget, codexExposedMcpTools, codexRolloutCalls, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
 
 const claudeToolUse = (name: string, input: object) => ({
   type: "assistant",
@@ -82,5 +82,37 @@ describe("codexRolloutCalls", () => {
   it("from 이후에 새 user 메시지가 있으면 그 뒤 호출만 센다", () => {
     const lines = [msg("user", "1턴"), call("old")];
     expect(codexRolloutCalls([...lines, msg("user", "2턴"), call("new")], lines.length)).toEqual([{ name: "exec", input: "new" }]);
+  });
+});
+
+describe("codexExposedMcpTools", () => {
+  const ws = (full: boolean, tools: Record<string, string> | null) => ({ type: "world_state", payload: { full, state: { tools } } });
+  const added = (tools: object[]) => ({ type: "response_item", payload: { type: "additional_tools", tools } });
+
+  it("마지막 world_state.tools와 additional_tools(namespace 펼침)의 mcp__ 도구", () => {
+    const lines = [
+      ws(true, { mcp__codex_apps__github: "..", x: ".." }),
+      added([{ type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec" }] }, { type: "function", name: "mcp__cua_repl.js" }]),
+    ];
+    expect(codexExposedMcpTools(lines)).toEqual(["mcp__codex_apps__github", "mcp__cua_repl.js"]);
+  });
+
+  it("resume: 뒤의 델타(full:false)와 MCP 없는 additional_tools가 기준", () => {
+    const lines = [
+      ws(true, { mcp__node_repl: ".." }),
+      added([{ type: "function", name: "mcp__cua_repl.js" }]),
+      ws(false, null), // 실측: resume 델타는 tools: null(전부 제거)
+      added([{ type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec" }] }]),
+    ];
+    expect(codexExposedMcpTools(lines)).toEqual([]);
+  });
+
+  it("tools 키가 없는 world_state 델타는 앞 상태를 유지", () => {
+    const lines = [ws(true, { mcp__node_repl: ".." }), { type: "world_state", payload: { full: false, state: { host_skills: {} } } }];
+    expect(codexExposedMcpTools(lines)).toEqual(["mcp__node_repl"]);
+  });
+
+  it("기록 없음 → []", () => {
+    expect(codexExposedMcpTools([])).toEqual([]);
   });
 });
