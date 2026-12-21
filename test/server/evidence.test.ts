@@ -5,6 +5,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EvidenceError, openFlagsFor, parseEvidenceQuery, readEvidence, type EvidenceQuery } from "../../server/evidence.ts";
 import type { ReferencePin } from "../../server/types.ts";
 
+// 실제 파일 열기(O_NOFOLLOW_ANY)에 기대는 검사는 macOS에서만. 다른 OS는 기능이 꺼져(501) 아래 "지원 범위"만 돈다
+const onMac = process.platform === "darwin";
+const describeMac = describe.runIf(onMac);
+
 const pinOf = async (dir: string): Promise<ReferencePin> => {
   const real = await realpath(dir);
   const st = await stat(real);
@@ -49,7 +53,7 @@ async function status(p: Promise<unknown>): Promise<number> {
   }
 }
 
-describe("readEvidence", () => {
+describeMac("readEvidence", () => {
   it("강조 범위 앞뒤 20줄을 돌려준다", async () => {
     const s = await read(ref, { path: "a.ts", start: 25, end: 26 });
     expect(s).toMatchObject({ start: 25, end: 26, from: 5, totalLines: 30, relPath: "a.ts" });
@@ -113,7 +117,7 @@ describe("readEvidence", () => {
   });
 });
 
-describe("readEvidence 오류 경로", () => {
+describeMac("readEvidence 오류 경로", () => {
   it("참고 폴더가 지워지거나 옮겨졌으면 404", async () => {
     const err = await readEvidence(join(base, "moved-away"), { path: "a.ts" }, { realPath: join(base, "moved-away"), dev: 0, ino: 0 }).catch((e) => e);
     expect(err).toBeInstanceOf(EvidenceError);
@@ -126,7 +130,7 @@ describe("readEvidence 오류 경로", () => {
   });
 });
 
-describe("readEvidence 참고 폴더 고정 (세션 시작 때 실경로·dev·ino)", () => {
+describeMac("readEvidence 참고 폴더 고정 (세션 시작 때 실경로·dev·ino)", () => {
   it("고정한 폴더 그대로면 읽는다", async () => {
     expect((await readEvidence(ref, { path: "a.ts", start: 1 }, await pinOf(ref))).start).toBe(1);
   });
@@ -185,7 +189,7 @@ describe("readEvidence 참고 폴더 고정 (세션 시작 때 실경로·dev·i
 });
 
 describe("readEvidence 지원 범위", () => {
-  it("고정값(pin)이 없는 옛 세션은 409로 거부한다 (시작 때 폴더를 확인할 수 없음)", async () => {
+  it.runIf(onMac)("고정값(pin)이 없는 옛 세션은 409로 거부한다 (시작 때 폴더를 확인할 수 없음)", async () => {
     const err = await readEvidence(ref, { path: "a.ts" }).catch((e) => e);
     expect(err).toBeInstanceOf(EvidenceError);
     expect(err).toMatchObject({ status: 409, message: "근거 링크 이전에 만든 세션이라 참고 폴더를 확인할 수 없습니다" });
@@ -235,7 +239,7 @@ describe("parseEvidenceQuery", () => {
   });
 });
 
-describe("readEvidence 특수 파일", () => {
+describeMac("readEvidence 특수 파일", () => {
   it("작성자 없는 FIFO는 열다가 멈추지 않고 400으로 거부한다", async () => {
     const { execFileSync } = await import("node:child_process");
     const { openSync, closeSync, constants } = await import("node:fs");

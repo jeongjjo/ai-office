@@ -475,14 +475,22 @@ describe("GET /api/sessions/:id/file (근거 링크)", () => {
     expect(b.json().error).toBe("참고 폴더가 없는 세션입니다");
   });
 
-  it("고정값 없는 옛 세션은 409", async () => {
+  const onMac = process.platform === "darwin";
+
+  it.skipIf(onMac)("macOS 외 OS는 501 (경로 전체 링크 금지를 보장할 수 없어 기능을 끔)", async () => {
+    await setup();
+    const res = await app.inject("/api/sessions/withRef/file?path=a.ts");
+    expect(res.statusCode).toBe(501);
+  });
+
+  it.runIf(onMac)("고정값 없는 옛 세션은 409", async () => {
     await setup();
     const res = await app.inject("/api/sessions/oldRef/file?path=a.ts");
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toBe("근거 링크 이전에 만든 세션이라 참고 폴더를 확인할 수 없습니다");
   });
 
-  it("세션 시작 때와 다른 폴더면 409", async () => {
+  it.runIf(onMac)("세션 시작 때와 다른 폴더면 409", async () => {
     const m = await setup();
     const dir = mkdtempSync(join(tmpdir(), "evref-"));
     writeFileSync(join(dir, "a.ts"), "x\n");
@@ -492,14 +500,14 @@ describe("GET /api/sessions/:id/file (근거 링크)", () => {
     expect(res.json().error).toBe("참고 폴더가 세션 시작 때와 다릅니다 (옮겨졌거나 바뀜)");
   });
 
-  it("참고 폴더 안 파일은 200 + 조각", async () => {
+  it.runIf(onMac)("참고 폴더 안 파일은 200 + 조각", async () => {
     await setup();
     const res = await app.inject("/api/sessions/withRef/file?path=a.ts&start=2");
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ start: 2, end: 2, lines: ["one", "two", "three"] });
   });
 
-  it.each([
+  it.runIf(onMac).each([
     ["../x", "path=..%2Fx", 403],
     ["start 0", "path=a.ts&start=0", 400],
   ])("거부: %s", async (_n, qs, code) => {

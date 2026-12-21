@@ -1,5 +1,7 @@
 import { constants } from "node:fs";
-import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { lstat, realpath, stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { EvidenceSnippet, ReferencePin } from "./types.ts";
 
@@ -23,6 +25,7 @@ const HEAD_LINES = 200;
 const MAX_HIGHLIGHT = 200;
 
 const RANGE_ERROR = "잘못된 라인 범위";
+const execFileAsync = promisify(execFile);
 
 /**
  * 근거 파일을 열 플래그. 지원하지 않는 OS는 null(→ 501): 경로 전체 링크 금지를 원자적으로 보장할 수단이 없으면
@@ -80,34 +83,62 @@ async function deepestExistingReal(p: string): Promise<string | null> {
 /**
  * 참고 폴더가 세션 시작 때 고정한 폴더(실경로·dev·ino)와 같은지. 경로나 상위 링크가 다른 폴더를 가리키게 바뀌었거나
  * 같은 경로에 다시 만들었으면 409.
- * 남는 틈: 검사와 open 사이에 참고 폴더의 상위 폴더 안에서 실제 폴더를 rename으로 바꾸는 경우(참고 폴더 밖 쓰기 권한 필요).
+ * 빠른 실패용이다. 경쟁(검사 뒤 폴더 교체)은 readPinned의 자식 프로세스가 cwd 핸들로 다시 확인해 막는다.
  */
+const PIN_MISMATCH = () => new EvidenceError(409, "참고 폴더가 세션 시작 때와 다릅니다 (옮겨졌거나 바뀜)");
+
 async function checkPin(root: string, pin: ReferencePin): Promise<void> {
   const st = await stat(root).catch(() => null);
-  if (root !== pin.realPath || !st || st.dev !== pin.dev || st.ino !== pin.ino) {
-    throw new EvidenceError(409, "참고 폴더가 세션 시작 때와 다릅니다 (옮겨졌거나 바뀜)");
-  }
+  if (root !== pin.realPath || !st || st.dev !== pin.dev || st.ino !== pin.ino) throw PIN_MISMATCH();
 }
 
-/** 최대 max+1바이트까지 읽는다(그 사이 파일이 커져도 상한을 지킴). max를 넘으면 null */
-async function readBounded(fh: FileHandle, max: number): Promise<Buffer | null> {
-  const buf = Buffer.alloc(max + 1);
-  let off = 0;
-  for (;;) {
-    const { bytesRead } = await fh.read(buf, off, buf.length - off, off);
-    if (bytesRead === 0) break;
-    off += bytesRead;
-    if (off > max) return null;
+/**
+ * 파일 읽기는 자식 프로세스가 한다: cwd를 고정한 참고 폴더로 두고 띄우면 cwd는 그 시점 폴더(inode)를 가리키는
+ * 디렉터리 핸들이 된다(뒤에 경로를 다른 폴더로 바꿔도 안 따라감, 실측). 자식은 ① cwd의 dev·ino가 pin과 같은지 확인하고
+ * ② 그 핸들 기준 상대경로를 경로 전체 링크 금지로 연다 → openat(dirfd, rel, O_NOFOLLOW_ANY)과 같은 보장.
+ * Node엔 openat이 없고, macOS는 /dev/fd/N/rel로 디렉터리 fd를 따라갈 수 없다(실측). 같은 프로세스 chdir은 전역이라 못 쓴다.
+ * 종료 코드: 0 = stdout이 파일 내용, 10 pin 불일치, 11 없음, 12 링크·권한(밖), 14 일반 파일 아님, 15 너무 큼.
+ */
+const READER = `
+const fs = require("fs");
+const [rel, dev, ino, flags, max] = process.argv.slice(1);
+const cwd = fs.statSync(".");
+if (String(cwd.dev) !== dev || String(cwd.ino) !== ino) process.exit(10);
+let fd;
+try { fd = fs.openSync(rel, Number(flags)); } catch (e) { process.exit(e.code === "ENOENT" ? 11 : 12); }
+const st = fs.fstatSync(fd);
+if (!st.isFile()) process.exit(14);
+const cap = Number(max);
+if (st.size > cap) process.exit(15);
+const buf = Buffer.alloc(cap + 1);
+let off = 0;
+for (;;) { const n = fs.readSync(fd, buf, off, buf.length - off, off); if (n === 0) break; off += n; if (off > cap) process.exit(15); }
+process.stdout.write(buf.subarray(0, off));
+`;
+const READ_TIMEOUT_MS = 5000;
+
+async function readPinned(pin: ReferencePin, rel: string, flags: number): Promise<Buffer> {
+  try {
+    const { stdout } = await execFileAsync(process.execPath, ["-e", READER, rel, String(pin.dev), String(pin.ino), String(flags), String(MAX_BYTES)], {
+      cwd: pin.realPath, env: {}, encoding: "buffer", maxBuffer: MAX_BYTES + 1, timeout: READ_TIMEOUT_MS,
+    });
+    return stdout;
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    if (code === 10 || code === "ENOENT") throw PIN_MISMATCH(); // ENOENT = cwd(참고 폴더)가 사라짐
+    if (code === 11) throw new EvidenceError(404, "파일 없음");
+    if (code === 12) throw new EvidenceError(403, "참고 폴더 밖 경로입니다");
+    if (code === 14) throw new EvidenceError(400, "일반 파일이 아닙니다");
+    if (code === 15) throw new EvidenceError(413, "파일이 너무 큽니다 (1 MiB 초과)");
+    throw e;
   }
-  return buf.subarray(0, off);
 }
 
 /**
  * 참고 폴더 안 파일의 줄 조각을 읽는다. 접근 판정은 실경로로만 한다: 파일이 있으면 realpath(파일),
  * 없으면 가장 깊은 있는 구성요소의 실경로가 realpath(참고 폴더) 안(또는 그 자신)이어야 404, 아니면 403(끊어진 링크도 403).
  * 밖 파일은 있든 없든 403이라 존재 여부가 응답으로 갈리지 않는다.
- * 검사와 읽기 사이 경쟁: 실경로를 openFlagsFor(경로 전체 링크 금지)로 연 뒤, 경로를 다시 해석해 여전히 안이고 연 파일과 같은 파일(dev·ino)인지
- * 확인하고, 크기·종류 검사와 읽기는 그 핸들로만 한다 → 검증 뒤 파일·상위 폴더를 밖 링크로 바꿔도 밖 내용을 못 읽는다.
+ * 검사와 읽기 사이 경쟁: 읽기는 readPinned(고정 폴더 핸들 기준 + 경로 전체 링크 금지)로만 한다.
  */
 export async function readEvidence(referenceDir: string, q: EvidenceQuery, pin?: ReferencePin): Promise<EvidenceSnippet> {
   const flags = openFlagsFor(process.platform);
@@ -133,34 +164,8 @@ export async function readEvidence(referenceDir: string, q: EvidenceQuery, pin?:
   }
   if (!inside(root, target)) throw outsideError();
 
-  let fh: FileHandle;
-  try {
-    fh = await open(target, flags);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new EvidenceError(404, "파일 없음");
-    throw outsideError(); // ELOOP(검증 뒤 링크로 바뀜)·권한 오류
-  }
-  let buf: Buffer | null;
-  try {
-    const st = await fh.stat();
-    if (!st.isFile()) throw new EvidenceError(400, "일반 파일이 아닙니다");
-    if (st.size > MAX_BYTES) throw new EvidenceError(413, "파일이 너무 큽니다 (1 MiB 초과)");
-    // 연 뒤 다시 확인: 경로가 여전히 안이고, 그 경로의 파일이 연 파일과 같아야 한다
-    let again: string;
-    try {
-      again = await realpath(cand);
-    } catch {
-      throw outsideError();
-    }
-    if (!inside(root, again)) throw outsideError();
-    const now = await stat(again).catch(() => null);
-    if (!now || now.dev !== st.dev || now.ino !== st.ino) throw outsideError();
-    await checkPin(root, pin); // 연 뒤 한 번 더: 그 사이 참고 폴더가 바뀌었으면 거부
-    buf = await readBounded(fh, MAX_BYTES);
-  } finally {
-    await fh.close();
-  }
-  if (!buf) throw new EvidenceError(413, "파일이 너무 큽니다 (1 MiB 초과)");
+  // 경로 판정은 위에서 끝났고, 실제 읽기는 고정한 폴더 핸들 기준으로 (검증 뒤 폴더·상위·파일을 바꿔도 밖을 못 읽음)
+  const buf = await readPinned(pin, relative(root, target), flags);
   if (buf.subarray(0, BINARY_SNIFF).includes(0)) throw new EvidenceError(415, "바이너리 파일은 볼 수 없습니다");
 
   const all = buf.toString("utf8").split(/\r?\n/);
