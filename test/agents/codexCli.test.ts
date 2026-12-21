@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CODEX_ISOLATION_ARGS, CODEX_WRITE_CONFIG, buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
+import { CODEX_ISOLATION_ARGS, CODEX_WRITE_CONFIG, buildCodexArgs, codexReadLimitArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
 import { CODEX_REQUIRED_FLAG } from "../../server/agents/status.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
@@ -67,6 +67,11 @@ describe("buildCodexArgs 격리", () => {
       expect(args.at(-1)).toBe("-");
       if (c.resumeId) expect(args.slice(-2)).toEqual(["tid", "-"]);
     }
+  });
+
+  it("격리 플래그는 이미지 도구(view_image·image_generation)를 끈다 (view_image는 샌드박스 밖에서 파일을 읽음, 실측)", () => {
+    expect(CODEX_ISOLATION_ARGS.join(" ")).toContain("--disable view_image");
+    expect(CODEX_ISOLATION_ARGS.join(" ")).toContain("--disable image_generation");
   });
 
   it("상태 확인이 보는 플래그는 격리 플래그에 들어 있다", () => {
@@ -190,5 +195,46 @@ describe("createCodexMapper MCP 감시", () => {
   });
   it("다른 항목은 그대로", () => {
     expect(createCodexMapper()({ type: "item.started", item: { type: "command_execution" } })).toEqual([{ type: "status", state: "tool", detail: "명령 실행" }]);
+  });
+});
+
+describe("참고 폴더 읽기 제한 (권한 프로필, 실측 0.169)", () => {
+  const HOME = "/Users/u";
+  it("홈은 막고 참고 폴더만 읽기 허용", () => {
+    const args = codexReadLimitArgs("/Users/u/proj", HOME);
+    expect(args).toEqual([
+      "-c", 'default_permissions="comm_read"',
+      "-c", 'permissions.comm_read.extends=":read-only"',
+      "-c", 'permissions.comm_read.filesystem={"/Users/u"="none", "/Users/u/proj"="read"}',
+    ]);
+  });
+
+  it("경로의 따옴표·역슬래시는 TOML 문자열로 이스케이프", () => {
+    const args = codexReadLimitArgs('/Users/u/a"b\\c', HOME);
+    expect(args.at(-1)).toBe('permissions.comm_read.filesystem={"/Users/u"="none", "/Users/u/a\\"b\\\\c"="read"}');
+  });
+
+  it("참고 폴더가 홈 밖이면 홈만 막는다", () => {
+    expect(codexReadLimitArgs("/Volumes/x/proj", HOME).at(-1)).toBe('permissions.comm_read.filesystem={"/Users/u"="none", "/Volumes/x/proj"="read"}');
+  });
+
+  it("참고 폴더가 홈 자체이거나 홈의 상위면 막을 수 없다 → 예외", () => {
+    expect(() => codexReadLimitArgs("/Users/u", HOME)).toThrow();
+    expect(() => codexReadLimitArgs("/Users/u/", HOME)).toThrow();
+    expect(() => codexReadLimitArgs("/Users", HOME)).toThrow();
+    expect(() => codexReadLimitArgs("/", HOME)).toThrow();
+  });
+
+  it("토론 + 참고 폴더면 새 턴·resume 모두 제한을 붙인다", () => {
+    for (const c of [{ ...base, referenceDir: "/repo" }, { ...base, referenceDir: "/repo", resumeId: "tid" }]) {
+      const args = buildCodexArgs(c);
+      expect(args.join(" ")).toContain('default_permissions="comm_read"');
+      expect(args.at(-1)).toBe("-");
+    }
+  });
+
+  it("참고 폴더가 없거나 구현자면 붙이지 않는다", () => {
+    expect(buildCodexArgs(base).join(" ")).not.toContain("default_permissions");
+    expect(buildCodexArgs({ ...base, writable: true }).join(" ")).not.toContain("default_permissions");
   });
 });

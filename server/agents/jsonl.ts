@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { cliEnv } from "./env.ts";
 
 export interface JsonlRunResult {
   exitCode: number | null;
@@ -16,11 +17,13 @@ const KILL_GRACE_MS = 3000;
 export function spawnJsonl(
   cmd: string,
   args: string[],
-  opts: { cwd: string; signal: AbortSignal; stdin?: string },
+  opts: { cwd: string; signal: AbortSignal; stdin?: string; env?: NodeJS.ProcessEnv },
 ): { lines: AsyncIterable<unknown>; done: Promise<JsonlRunResult>; terminate: () => void } {
   const child = spawn(cmd, args, {
     cwd: opts.cwd,
     shell: false,
+    // 환경변수는 허용 목록만 넘긴다 (서버의 토큰·키가 CLI 셸에 보이지 않게)
+    env: opts.env ?? cliEnv(cmd),
     // 자식을 새 프로세스 그룹으로 띄워, 종료 시 손자 프로세스(셸 명령 등)까지 그룹째 죽인다
     detached: true,
     stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],

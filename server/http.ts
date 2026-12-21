@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import type { AgentInfo, CreateSessionInput, FollowupInput, Role } from "./types.ts";
 import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
+import { codexReadLimitArgs } from "./agents/codexCli.ts";
 import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
@@ -65,6 +66,13 @@ function validate(body: any, agents: AgentRegistry): CreateSessionInput | string
   }
   const noFiles = referenceDir && ps.map((p: any) => agents.get(p.agentId)!).find((c: { id: string }) => !agents.capabilities(c.id).readFiles);
   if (noFiles) return `로컬 LLM은 참고 폴더를 읽을 수 없습니다: ${noFiles.displayName}`;
+  if (referenceDir && ps.some((p: any) => agents.get(p.agentId)!.adapter === "codex-cli")) {
+    try {
+      codexReadLimitArgs(referenceDir);
+    } catch {
+      return "Codex가 참여하면 참고 폴더로 홈 폴더(또는 그 상위)를 쓸 수 없습니다 (읽기 범위를 제한할 수 없음)";
+    }
+  }
   return {
     topic, ...rounds, participants: ps.map((p: any) => ({ agentId: p.agentId, role: p.role })),
     ...(referenceDir ? { referenceDir } : {}),

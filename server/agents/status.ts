@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { AgentStatus } from "../types.ts";
+import { cliEnv } from "./env.ts";
 
 export type ExecResult = { code: number | null; stdout: string; failure?: "spawn" | "timeout" };
 export type Exec = (cmd: string, args: string[], timeoutMs: number) => Promise<ExecResult>;
@@ -18,7 +19,7 @@ export const execCommand: Exec = (cmd, args, timeoutMs) =>
       clearTimeout(timer);
       resolve(r);
     };
-    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"], env: cliEnv(cmd) });
     const timer = setTimeout(() => {
       p.kill("SIGKILL");
       done({ code: null, stdout, failure: "timeout" });

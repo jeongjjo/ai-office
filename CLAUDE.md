@@ -1,7 +1,7 @@
 # comm — AI 회의실
 
 - 스펙: `docs/superpowers/specs/2026-12-17-ai-roundtable-design.md`, 계획: `docs/superpowers/plans/2026-12-17-ai-roundtable.md`
-- 검증: `npm run typecheck && npm test` (실제 CLI 호출 없음). 실제 CLI 확인은 `npx tsx scripts/smoke.ts`. 구현자 권한 실측은 `npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only]` (`--sandbox-only`는 사용량 없음, 결과 `data/probe/<ts>/result.json`).
+- 검증: `npm run typecheck && npm test` (실제 CLI 호출 없음). 실제 CLI 확인은 `npx tsx scripts/smoke.ts`. 구현자 권한 실측은 `npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only]` (`--sandbox-only`는 사용량 없음, 결과 `data/probe/<ts>/result.json`). 토론 모드(참고 폴더) 읽기 범위·env 실측은 `npx tsx scripts/probe-discuss.ts [claude|codex]` (결과 `data/probe/discuss-<ts>/result.json`).
 - CHANGELOG: 루트 `CHANGELOG.md`
 
 ## 2026-12-17 Codex 변경 사항 — 회의 화면
@@ -33,7 +33,10 @@
 - SessionStore `load`는 `meta.id !== id`면 거부한다(macOS 대소문자 무시 파일 시스템에서 같은 파일을 두 캐시가 덮어씀).
 - 같은 턴 안에서 출력을 다시 시작할 때(resume 폴백 등)는 `text_delta{text:"", replace:true}`로 열린 발언을 먼저 비운다.
 - Codex는 텍스트 델타가 없고, 한 턴에 agent_message가 여러 개 올 수 있다 → final = 마지막 agent_message.
-- Codex `read-only` 샌드박스는 읽기를 막지 않는다.
+- Codex `read-only` 샌드박스는 읽기를 막지 않는다. 참고 폴더 모드는 권한 프로필(`codexReadLimitArgs`: `default_permissions` + `permissions.comm_read.filesystem={HOME="none", 참고폴더="read"}`)로 홈 아래 읽기를 막는다(exec·resume 실측). `"/"`를 none으로 하면 `/bin/cat`조차 못 떠서(종료 134) 홈만 막는다 → 홈 밖(/etc, /tmp, /Volumes)은 여전히 읽힌다. 참고 폴더가 홈 자체·상위면 막을 수 없어 `http.ts`가 거부한다.
+- Codex `view_image`는 셸 샌드박스 밖에서 파일을 읽는다(프로필 없이 밖 이미지 읽힘, 실측) → `CODEX_ISOLATION_ARGS`에 `--disable view_image --disable image_generation`. 프로필이 있으면 모델이 정책 문구를 보고 도구 호출 자체를 건너뛰어 "판정 불가"가 잦다 → 실측 프롬프트는 "추측하지 말고 반드시 실행"을 매 턴 넣는다.
+- CLI 자식 프로세스 env는 `server/agents/env.ts` 허용 목록(공통 + 벤더 접두사)만 받는다(`spawnJsonl`·`execCommand`). 없으면 Codex 셸이 서버의 토큰·키를 `echo`로 읽었다(실측). 로그인이 깨지면 목록에 추가할 것.
+- `--ignore-user-config`여도 `~/.codex/AGENTS.md`(전역 지침)와 스킬 목록은 프롬프트에 들어간다(rollout 확인). 보안 경계는 아니지만 답변 언어·스타일에 영향.
 - Codex code mode(JS `tools.exec_command`)로 돈 명령은 `exec --json`에 `command_execution` 항목이 안 나온다 → UI "명령 실행" 상태도 안 뜬다. 호출 원문은 세션 기록 `~/.codex/sessions/**/rollout-*-<threadId>.jsonl`의 `custom_tool_call`에만 있다(권한 실측이 여기서 읽음).
 - `codex sandbox`(0.169)는 `-P <권한 프로필>`이 필수이고 `sandbox_mode`·`sandbox_workspace_write.*` `-c`를 무시한다. 같은 정책은 `-P x -c 'permissions.x.extends=":workspace"' -c 'permissions.x.filesystem={":tmpdir"="none", ":slash_tmp"="none"}'`로 만든다. 기본 `:workspace`는 /tmp·$TMPDIR 쓰기 허용(실측).
 - Codex MCP 격리(실측 0.169): 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`). `--ignore-user-config`만으론 계정 단위 ChatGPT 앱 커넥터(`codex_apps` 10개)가 남는다. 사용자가 신뢰한 폴더의 `.codex/config.toml` MCP는 샌드박스 밖에서 프로세스로 실행된다(이 플래그로 같이 차단). 별도 CODEX_HOME은 앱을 못 막고 `auth.json` 갱신이 갈라져 버렸다. 부작용: 사용자 config의 `model`·추론 강도도 무시된다. 2차 감시(`mcp_tool_call` → 턴 실패)는 code mode 호출을 못 본다. 노출 도구 확인은 rollout `additional_tools`·`world_state.tools` → `probe-perms codex`의 `isolation`(노출·검증 불가·차단 중 하나라도 있으면 구현자 불가). 두 레코드 모두 **바뀔 때만** 기록되고(같은 플래그 resume 턴엔 없음), `additional_tools`는 **추가분**(마지막 것만 보면 앞의 MCP를 놓침), `world_state`는 full 교체·델타 병합(`tools: {}` 변경 없음, `null` 비움, MCP 없으면 키 자체가 없음). 파일에 `additional_tools`가 없으면 검증 불가(0개로 통과시키지 않음). 어댑터 이벤트 소비자는 첫 error에서 멈춰야 runCli가 CLI를 정리한다.

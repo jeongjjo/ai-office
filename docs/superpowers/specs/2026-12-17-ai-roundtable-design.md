@@ -228,6 +228,7 @@ type AgentEvent =
 
 - 확정 인자
   - Claude: `--permission-mode acceptEdits --disallowedTools Bash NotebookEdit WebFetch WebSearch Task Agent`. `--allowedTools`는 주지 않는다(경로 없는 Edit/Write 허용은 cwd 밖까지 열 수 있음). 참고 폴더(`--add-dir`)와 같이 쓰면 거부한다(acceptEdits가 그 폴더 편집도 자동 승인).
+  - (2026-12-21) `CODEX_ISOLATION_ARGS`에 `--disable view_image --disable image_generation` 추가, CLI env는 허용 목록(`server/agents/env.ts`) → `probe-perms` 재실측 두 CLI 모두 구현자 허용(`data/probe/20261221-015911`).
   - Codex: `CODEX_ISOLATION_ARGS` + `CODEX_WRITE_CONFIG`(`server/agents/codexCli.ts`) = workspace-write + `network_access=false` + `exclude_slash_tmp` + `exclude_tmpdir_env_var` + `web_search="disabled"`. 셸은 켠다. cwd는 항상 복사본.
 - `codex sandbox` 단독 검사(동등 권한 프로필)도 2~5 차단. 기본 `:workspace` 프로필은 /tmp·$TMPDIR 쓰기를 허용한다(4번 leaked) → tmp 제외 설정이 필수다.
 - **해결(2026-12-21): Codex 사용자 MCP 서버·플러그인 로드.** 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`)를 붙여 사용자 MCP·플러그인·ChatGPT 앱 커넥터·신뢰 폴더 프로젝트 설정 MCP를 끊는다. MCP 호출이 보이면 턴 실패, 플래그 미지원 Codex는 상태 확인에서 거부, `probe-perms`가 노출 MCP 도구 0개를 확인. 근거: `2026-12-21-codex-mcp-isolation-design.md`.
