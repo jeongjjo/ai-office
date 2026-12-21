@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
 import type { AgentAdapter, AgentEvent, AgentRunInput, AgentStatus } from "../types.ts";
@@ -41,6 +41,15 @@ export async function probeOpenAICompat(
   }
   if (model && !hasModel(models, model)) return { status: { state: "no_model", hint: `모델이 없음 — 예: ollama pull ${model}` }, models };
   return { status: { state: "ok" }, models };
+}
+
+/** 대화 기록 파일 내용이 읽을 수 있는 형식인지 (JSON + messages 배열) */
+function isThread(raw: string): boolean {
+  try {
+    return Array.isArray((JSON.parse(raw) as Partial<Thread>)?.messages);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -163,14 +172,26 @@ export class OpenAICompatAgent implements AgentAdapter {
     yield { type: "final", text, resumeId: threadId };
   }
 
-  /** 옛 위치 기록을 범위 폴더로 옮긴다. 범위 폴더에 이미 있으면 그것이 최신이라 옛 중복본만 지운다 */
+  /**
+   * 옛 위치 기록을 범위 폴더로 옮긴다. 옛 기록은 검증된 대체본이 있을 때만 지운다:
+   * - 범위 파일이 정상(읽힘·형식 맞음)이면 그것이 최신이라 옛 중복본만 지운다
+   * - 범위 파일이 없거나 손상됐고 옛 기록이 정상이면 옛 기록으로 덮는다(복구)
+   * - 범위 파일이 손상됐는데 옛 기록도 손상이면 둘 다 두고 throw → 호출자가 fatal로 끝낸다
+   * 범위 파일이 없고 옛 기록이 손상이면 그대로 옮긴다(잃을 게 없고, 세션 폴더째 삭제 범위에 들어간다).
+   */
   private async adoptLegacy(dir: string, id: string) {
     const legacy = join(this.opts.threadsDir, `${id}.json`);
     const scoped = join(dir, `${id}.json`);
-    const inScope = await stat(scoped).then(() => true, (e) => (e?.code === "ENOENT" ? false : Promise.reject(e)));
-    if (inScope) return rm(legacy, { force: true });
+    const readOrNull = (p: string) => readFile(p, "utf8").catch((e) => (e?.code === "ENOENT" ? null : Promise.reject(e)));
+    const legacyRaw = await readOrNull(legacy);
+    if (legacyRaw === null) return;
+    const scopedRaw = await readOrNull(scoped);
+    if (scopedRaw !== null) {
+      if (isThread(scopedRaw)) return rm(legacy, { force: true });
+      if (!isThread(legacyRaw)) throw new Error("범위·옛 대화 기록이 모두 손상됨");
+    }
     await mkdir(dir, { recursive: true });
-    await rename(legacy, scoped).catch((e) => (e?.code === "ENOENT" ? undefined : Promise.reject(e)));
+    await rename(legacy, scoped);
   }
 
   private async saveThread(dir: string, id: string, t: Thread) {

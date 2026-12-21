@@ -177,6 +177,32 @@ describe("OpenAICompatAgent.run", () => {
     expect(existsSync(join(dir, "t1.json"))).toBe(false);
   });
 
+  it("threadScope resume: 범위 파일이 손상되고 옛 기록이 정상이면 옛 기록으로 복구해 이어간다", async () => {
+    const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["답"]));
+    const dir = threads();
+    mkdirSync(join(dir, "s"), { recursive: true });
+    writeFileSync(join(dir, "s", "t1.json"), "{깨짐");
+    writeFileSync(join(dir, "t1.json"), JSON.stringify({ model: "m", messages: [{ role: "system", content: "옛" }] }));
+    const events = await collect(new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir }).run(input({ threadScope: "s", resumeId: "t1" })));
+    expect(events.at(-1)).toMatchObject({ type: "final", resumeId: "t1" });
+    expect(bodies[0].messages[0].content).toBe("옛");
+    expect(existsSync(join(dir, "t1.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, "s", "t1.json"), "utf8")).messages[0].content).toBe("옛");
+  });
+
+  it("threadScope resume: 범위 파일 손상 + 옛 기록도 손상이면 둘 다 보존하고 fatal", async () => {
+    const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["x"]));
+    const dir = threads();
+    mkdirSync(join(dir, "s"), { recursive: true });
+    writeFileSync(join(dir, "s", "t1.json"), "{깨짐");
+    writeFileSync(join(dir, "t1.json"), JSON.stringify({ model: "m" }));
+    const events = await collect(new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir }).run(input({ threadScope: "s", resumeId: "t1" })));
+    expect(events.at(-1)).toMatchObject({ type: "error", fatal: true });
+    expect(bodies).toHaveLength(0);
+    expect(readFileSync(join(dir, "s", "t1.json"), "utf8")).toBe("{깨짐");
+    expect(existsSync(join(dir, "t1.json"))).toBe(true);
+  });
+
   it("threadScope resume: 옛 기록을 옮기지 못하면 fatal error (폴백으로 id가 바뀌어 옛 기록이 고아가 되지 않게)", async () => {
     const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["x"]));
     const dir = threads();
