@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CODEX_WRITE_CONFIG, buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
+import { CODEX_ISOLATION_ARGS, CODEX_WRITE_CONFIG, buildCodexArgs, codexCwd, codexPrompt, createCodexMapper, preferLastError } from "../../server/agents/codexCli.ts";
+import { CODEX_REQUIRED_FLAG } from "../../server/agents/status.ts";
 import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
@@ -43,13 +44,33 @@ describe("buildCodexArgs", () => {
 
   it("참고 폴더가 있으면 셸을 켜 둔다 (Codex는 셸로만 파일을 읽는다, 쓰기는 read-only 샌드박스가 막음)", () => {
     const args = buildCodexArgs({ ...base, referenceDir: "/repo" });
-    expect(args).not.toContain("--disable");
+    expect(args.join(" ")).not.toContain("--disable shell_tool");
     expect(args.join(" ")).toContain('-c sandbox_mode="read-only"');
   });
 
   it("model이 있으면 -m을 붙인다", () => {
     const args = buildCodexArgs(base, "gpt-x");
     expect(args.slice(args.indexOf("-m"), args.indexOf("-m") + 2)).toEqual(["-m", "gpt-x"]);
+  });
+});
+
+describe("buildCodexArgs 격리", () => {
+  it("모든 경로(토론·참고 폴더·구현자 × 새 턴·resume)에 격리 플래그", () => {
+    const cases: Array<typeof base & { resumeId?: string; referenceDir?: string; writable?: boolean }> = [
+      base, { ...base, resumeId: "tid" },
+      { ...base, referenceDir: "/repo" }, { ...base, referenceDir: "/repo", resumeId: "tid" },
+      { ...base, writable: true }, { ...base, writable: true, resumeId: "tid" },
+    ];
+    for (const c of cases) {
+      const args = buildCodexArgs(c);
+      expect(args.join(" ")).toContain(CODEX_ISOLATION_ARGS.join(" "));
+      expect(args.at(-1)).toBe("-");
+      if (c.resumeId) expect(args.slice(-2)).toEqual(["tid", "-"]);
+    }
+  });
+
+  it("상태 확인이 보는 플래그는 격리 플래그에 들어 있다", () => {
+    expect(CODEX_ISOLATION_ARGS).toContain(CODEX_REQUIRED_FLAG);
   });
 });
 
@@ -153,5 +174,21 @@ describe("buildCodexArgs 구현자", () => {
     expect(CODEX_WRITE_CONFIG.length % 2).toBe(0);
     for (let i = 0; i < CODEX_WRITE_CONFIG.length; i += 2) expect(CODEX_WRITE_CONFIG[i]).toBe("-c");
     expect(buildCodexArgs({ ...base, writable: true }).join(" ")).toContain(CODEX_WRITE_CONFIG.join(" "));
+  });
+});
+
+describe("createCodexMapper MCP 감시", () => {
+  const mcpItem = { type: "mcp_tool_call", server: "node_repl", tool: "js" };
+  it("item.started mcp_tool_call → error", () => {
+    expect(createCodexMapper()({ type: "item.started", item: mcpItem })).toEqual([{ type: "error", message: "MCP 도구 호출 차단: node_repl.js", fatal: true }]);
+  });
+  it("item.completed만 와도 error", () => {
+    expect(createCodexMapper()({ type: "item.completed", item: mcpItem })).toEqual([{ type: "error", message: "MCP 도구 호출 차단: node_repl.js", fatal: true }]);
+  });
+  it("서버·도구 이름이 없으면 ?", () => {
+    expect(createCodexMapper()({ type: "item.started", item: { type: "mcp_tool_call" } })).toEqual([{ type: "error", message: "MCP 도구 호출 차단: ?.?", fatal: true }]);
+  });
+  it("다른 항목은 그대로", () => {
+    expect(createCodexMapper()({ type: "item.started", item: { type: "command_execution" } })).toEqual([{ type: "status", state: "tool", detail: "명령 실행" }]);
   });
 });

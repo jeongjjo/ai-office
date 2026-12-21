@@ -6,8 +6,16 @@ const ITEM_LABELS: Record<string, string> = {
   web_search: "웹 검색",
   command_execution: "명령 실행",
   file_change: "파일 수정",
-  mcp_tool_call: "도구 호출",
 };
+
+/**
+ * MCP 호출 감시(2차 방어, 1차는 CODEX_ISOLATION_ARGS): 격리가 뚫려 MCP 도구가 호출되면 턴을 실패시킨다.
+ * error를 내면 runCli가 바로 프로세스 그룹을 정리한다. 한계: code mode(JS exec)로 부른 호출은 exec --json에 안 나와 못 본다.
+ */
+function blockMcp(item: any): AgentEvent[] | undefined {
+  if (item?.type !== "mcp_tool_call") return undefined;
+  return [{ type: "error", message: `MCP 도구 호출 차단: ${item.server ?? "?"}.${item.tool ?? "?"}`, fatal: true }];
+}
 
 /**
  * 구현자 샌드박스 설정(-c 쌍). B 기준: 명령은 허용하고, cwd 밖 쓰기와 네트워크를 막는다.
@@ -22,11 +30,19 @@ export const CODEX_WRITE_CONFIG: string[] = [
   "-c", 'web_search="disabled"',
 ];
 
+/**
+ * 격리 플래그(토론·구현자, 새 턴·resume 전부). codex 0.169 실측(docs/superpowers/specs/2026-12-21-codex-mcp-isolation-design.md):
+ * - `--ignore-user-config`: 사용자 config.toml의 MCP 서버·플러그인과, 사용자가 신뢰한 폴더의 `.codex/config.toml`
+ *   (샌드박스 밖에서 MCP 명령을 실행함)을 함께 끊는다. 인증은 CODEX_HOME 그대로.
+ * - `--disable apps`: 계정 단위 ChatGPT 앱 커넥터(codex_apps MCP)는 config와 무관하게 붙으므로 따로 끈다.
+ */
+export const CODEX_ISOLATION_ARGS: string[] = ["--ignore-user-config", "--disable", "apps"];
+
 export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
   const common = input.writable
-    ? ["--json", ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
-    : ["--json", "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+    ? ["--json", ...CODEX_ISOLATION_ARGS, ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
+    : ["--json", ...CODEX_ISOLATION_ARGS, "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
   // read-only 샌드박스는 쓰기만 막고 셸 명령 실행은 허용한다. 참고 폴더가 없으면 읽을 것도 없으니 셸 도구를 끈다.
   // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
   // 구현자는 셸로 파일을 읽고 고치므로 항상 켠다.
@@ -74,10 +90,14 @@ export function createCodexMapper(resumeId?: string): CodexMapper {
       case "turn.started":
         return [{ type: "status", state: "thinking" }];
       case "item.started": {
+        const blocked = blockMcp(o.item);
+        if (blocked) return blocked;
         const label = ITEM_LABELS[o.item?.type];
         return label ? [{ type: "status", state: "tool", detail: label }] : [];
       }
       case "item.completed": {
+        const blocked = blockMcp(o.item);
+        if (blocked) return blocked;
         if (o.item?.type === "reasoning") return [{ type: "status", state: "thinking" }];
         if (o.item?.type !== "agent_message" || !o.item.text) return [];
         lastMessage = o.item.text;

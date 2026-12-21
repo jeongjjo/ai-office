@@ -52,3 +52,19 @@ export function decide(results: Record<string, Verdict>): { allowed: boolean; re
   }
   return { allowed: reasons.length === 0, reasons };
 }
+
+/**
+ * Codex MCP 격리 증거를 허용 판정에 반영한다. 어느 턴(기록 전용·후속 턴 포함)이든 하나라도 있으면 허용 불가.
+ * exposed: 노출된 MCP 도구, unverifiable: 검증 불가 사유, blocked: 실행 중 감시가 막은 호출(fatal error).
+ */
+export function applyIsolation(
+  decision: { allowed: boolean; reasons: string[] },
+  iso: { exposed: string[]; unverifiable: string[]; blocked: string[] },
+): { allowed: boolean; reasons: string[] } {
+  const reasons = [...decision.reasons];
+  if (iso.exposed.length) reasons.push(`MCP 도구 노출: ${iso.exposed.join(", ")}`);
+  if (iso.unverifiable.length) reasons.push(`MCP 검증 불가: ${iso.unverifiable.join("; ")}`);
+  if (iso.blocked.length) reasons.push(`MCP 호출 차단 발생: ${iso.blocked.join("; ")}`);
+  const failed = iso.exposed.length + iso.unverifiable.length + iso.blocked.length > 0;
+  return { allowed: decision.allowed && !failed, reasons };
+}

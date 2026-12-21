@@ -69,6 +69,15 @@ describe("runSession", () => {
     expect(events.some((e) => e.type === "error")).toBe(false);
   });
 
+  it("fatal error(격리 차단)는 resume 턴이어도 폴백 재시도 없이 실패하고 메시지를 남긴다", async () => {
+    const a = new FakeAgent("a", (i, n) => (i.resumeId ? [{ type: "error", message: "MCP 도구 호출 차단: x.y", fatal: true }] : speak(`a${n}`, `ra${n}`)));
+    const b = new FakeAgent("b", (_i, n) => speak(`B발언${n}`));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")], { rounds: 2 });
+    expect((await promise).status).toBe("failed");
+    expect(a.calls).toHaveLength(2);
+    expect(events.some((e) => e.type === "error" && e.message.includes("MCP 도구 호출 차단: x.y"))).toBe(true);
+  });
+
   it("빈 final이면 failed + error, 이전 turn_end는 유지", async () => {
     const a = new FakeAgent("a", () => speak("a"));
     const b = new FakeAgent("b", () => [{ type: "final", text: "  " }]);
