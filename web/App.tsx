@@ -14,6 +14,7 @@ import { FollowupForm } from "./components/FollowupForm.tsx";
 import { roundsChoiceValue } from "./components/RoundsSelect.tsx";
 import { ModeTabs, type Mode } from "./components/ModeTabs.tsx";
 import { DuelForm } from "./components/DuelForm.tsx";
+import { EvidenceProvider, evidenceEnabled } from "./components/Evidence.tsx";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -123,18 +124,21 @@ export function App() {
             <StatusBar key={`status-${selected}`} view={view} agents={agents}
               onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined}
               onConclude={selected ? () => concludeSession(selected) : undefined} />
-            <ChatLog key={selected} view={view} agents={agents} />
-            <ResultCard key={`result-${selected}`} view={view} retryDisabled={running}
-              onRetry={selected ? async (mode) => {
-                try {
-                  await retrySession(selected, mode);
-                } finally {
-                  // 재확인 결과(끊긴 에이전트)를 상태 줄에도 반영
-                  fetchAgents().then(setAgents).catch(() => {});
-                }
-                await refresh();
-                setGeneration((g) => g + 1);
-              } : undefined} />
+            {/* 근거 링크: 참고 폴더 세션의 발언·결론 속 `경로:라인`을 클릭하면 조각 패널 */}
+            <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={evidenceEnabled(sessions.find((s) => s.id === selected))}>
+              <ChatLog key={selected} view={view} agents={agents} />
+              <ResultCard key={`result-${selected}`} view={view} retryDisabled={running}
+                onRetry={selected ? async (mode) => {
+                  try {
+                    await retrySession(selected, mode);
+                  } finally {
+                    // 재확인 결과(끊긴 에이전트)를 상태 줄에도 반영
+                    fetchAgents().then(setAgents).catch(() => {});
+                  }
+                  await refresh();
+                  setGeneration((g) => g + 1);
+                } : undefined} />
+            </EvidenceProvider>
             {selected && view.status !== "running" && view.status !== "idle" && (
               <FollowupForm
                 key={`followup-${selected}`}

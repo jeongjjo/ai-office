@@ -82,6 +82,13 @@ export type SessionEvent =
 
 export type StoredEvent = SessionEvent & { seq: number; ts: string };
 
+/** 세션 시작 때 고정한 참고 폴더 실경로·식별자. 근거 링크가 이것과 다른 폴더를 읽지 않게 한다 (옛 세션엔 없음) */
+export interface ReferencePin {
+  realPath: string;
+  dev: number;
+  ino: number;
+}
+
 export interface SessionMeta {
   id: string;
   topic: string;
@@ -90,10 +97,22 @@ export interface SessionMeta {
   untilConsensus?: boolean;
   independentFirst?: boolean; // 1라운드 독립 답변
   referenceDir?: string;
+  referencePin?: ReferencePin;
   resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
   status: SessionStatus;
   createdAt: string;
   endedAt?: string;
+}
+
+/** 근거 링크 패널용 파일 조각. from = lines[0]의 줄 번호(1부터), start·end = 실제 강조 범위(잘린 뒤) */
+export interface EvidenceSnippet {
+  absPath: string;
+  relPath: string;
+  totalLines: number;
+  from: number;
+  lines: string[];
+  start?: number;
+  end?: number;
 }
 
 export interface SessionRecord {
@@ -108,6 +127,7 @@ export interface CreateSessionInput {
   untilConsensus?: boolean;
   independentFirst?: boolean;
   referenceDir?: string;
+  referencePin?: ReferencePin; // 서버가 referenceDir에서 구한다 (요청 본문 값 무시)
 }
 
 export interface FollowupInput {
