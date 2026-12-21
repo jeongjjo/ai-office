@@ -55,9 +55,15 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   const { referenceDir, resume, retry } = opts;
   const prior = resume?.history ?? retry?.history; // 이어가는 기존 기록 (후속·재시도)
   const resumeIds = new Map<string, string>(Object.entries(resume?.resumeIds ?? retry?.resumeIds ?? {}));
-  const independentFirst = !!opts.independentFirst;
+  const startRound = retry ? retry.plan.startRound : (resume?.history.nextRound ?? 1);
+  // 세션 첫 구간이 끝난 발언 없이 멈췄으면 후속 구간이 1라운드부터 시작한다 → 그 1라운드는 후속(순차) 발언이다
+  const round1IsFollowup = (prior?.followups ?? []).some((f) => f.startRound === 1) || (!!resume && startRound === 1);
+  /** 기록의 1라운드가 독립 답변인지 (복원할 때 정렬·본 위치 계산용) */
+  const independentFirst = !!opts.independentFirst && !round1IsFollowup;
+  /** 이번 실행에서 독립 라운드를 돌릴 수 있는 구간인지: 새 세션, 또는 새 세션 구간의 재시도만 (후속 구간은 질문을 받아야 한다) */
+  const independentSegment = independentFirst && !resume && (!retry || !!retry.plan.independent);
   const maxParallel = Math.max(1, opts.maxParallel ?? DEFAULT_MAX_PARALLEL);
-  /** 독립 라운드 = 새 세션 구간의 1라운드 (후속 구간은 startRound ≥ 2라 해당 없음) */
+  /** 독립 라운드 = 새 세션 구간의 1라운드 */
   const isIndependent = (round: number) => independentFirst && round === 1;
   const order = new Map(participants.map((p, i) => [p.slotId, i]));
   const byOrder = (a: Said, b: Said) => (order.get(a.slotId) ?? 0) - (order.get(b.slotId) ?? 0);
@@ -67,7 +73,6 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   const lastSpokeAt = new Map<string, number>(); // slotId → 자기 발언 직후 transcript 길이 (그 뒤 발언을 다음 프롬프트로 받는다)
   // 독립 라운드는 서로 못 봤으므로 "본 위치"를 라운드 시작점(0)으로 둔다 → 2라운드에 상대 1라운드 발언이 모두 간다
   transcript.forEach((m, i) => lastSpokeAt.set(m.slotId, isIndependent(m.round) ? 0 : i + 1));
-  const startRound = retry ? retry.plan.startRound : (resume?.history.nextRound ?? 1);
   const previousResult = prior?.previousResult;
   // 재시도: 끊긴 구간의 질문은 이미 history.followups에 들어 있다
   const followups: Followup[] = resume ? [...resume.history.followups, { question: resume.question, startRound }] : [...(retry?.history.followups ?? [])];
@@ -200,7 +205,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     rounds: for (let local = firstLocal; local <= rounds; local++) {
       const round = startRound + local - 1; // 세션 전체 라운드 번호, 프롬프트는 구간 기준(local)
       const resumingRound = retry && from !== "summary" && local === firstLocal;
-      if (isIndependent(round)) {
+      if (independentSegment && isIndependent(round)) {
         const pending = resumingRound ? from.pending : undefined;
         await runIndependent(pending ? participants.filter((p) => pending.includes(p.slotId)) : resumingRound ? participants.slice(from.index) : participants, round);
         continue;

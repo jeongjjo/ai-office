@@ -152,6 +152,52 @@ describe("독립 1라운드", () => {
     expect(events.find((e) => e.type === "rounds_end")).toEqual({ type: "rounds_end", reason: "consensus", round: 2 });
   });
 
+  it("발언 없이 끝난 독립 세션의 후속 질문(1라운드부터)은 순차로 돌고 전원이 질문을 받는다. 그 구간 재시도도 같다", async () => {
+    const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
+    const t = { active: 0, max: 0 };
+    const stopped: SessionEvent[] = [
+      { type: "session_start", topic: "주제", participants: ps, rounds: 2, independentFirst: true },
+      { type: "turn_start", slotId: "s1", agentId: "a", round: 1, role: "proposer" },
+      { type: "turn_start", slotId: "s2", agentId: "b", round: 1, role: "critic" },
+      { type: "session_end", status: "stopped" },
+    ];
+    const history = restoreHistory(stopped, ps);
+    expect(history.nextRound).toBe(1);
+
+    const a = new Tracked("a", t, text("A"));
+    const b = new Tracked("b", t, text("B"));
+    const fu = setup({ a, b }, ps, { rounds: 1, resume: { question: "후속Q", history, resumeIds: {} } });
+    expect((await fu.promise).status).toBe("done");
+    expect(a.calls[0].prompt).toContain("후속Q");
+    expect(b.calls[0].prompt).toContain("후속Q");
+    expect(b.calls[0].prompt).toContain("A발언0"); // 순차: 뒤 발언자는 앞 발언을 본다
+    expect(a.calls[0].prompt).not.toContain(INDEPENDENT_NOTICE);
+
+    // 같은 후속 구간이 B에서 실패 → 재시도: B가 질문과 A 발언을 받는다
+    const failed: SessionEvent[] = [
+      ...stopped,
+      { type: "followup_start", question: "후속Q", rounds: 2, startRound: 1 },
+      { type: "turn_start", slotId: "s1", agentId: "a", round: 1, role: "proposer" },
+      { type: "turn_end", slotId: "s1", round: 1, text: "A후속발언" },
+      { type: "error", slotId: "s2", message: "끊김" },
+      { type: "session_end", status: "failed" },
+    ];
+    const plan = planRetry(failed, ps);
+    if (typeof plan === "string") throw new Error(plan);
+    expect(plan.independent).toBeUndefined();
+    expect(plan.from).toEqual({ round: 1, index: 1, agreed: 0 });
+    const a2 = new Tracked("a", t, text("A"));
+    const b2 = new Tracked("b", t, text("B"));
+    const retry = setup({ a: a2, b: b2 }, ps, { rounds: plan.rounds, retry: { plan, mode: "resume", history: restoreHistory(failed, ps), resumeIds: { s1: "a-r" } } });
+    expect((await retry.promise).status).toBe("done");
+    expect(b2.calls[0].prompt).toContain("후속Q");
+    expect(b2.calls[0].prompt).toContain("A후속발언");
+    expect(b2.calls[0].prompt).not.toContain(INDEPENDENT_NOTICE);
+    // 2라운드 A(resume)는 B의 1라운드만 받는다 (독립 라운드로 오인해 본 위치를 0으로 두면 자기 발언까지 다시 받음)
+    expect(a2.calls[0].prompt).toContain("B발언0");
+    expect(a2.calls[0].prompt).not.toContain("A후속발언");
+  });
+
   it("중지하면 돌고 있는 둘 다 끊고 stopped", async () => {
     const t = { active: 0, max: 0 };
     const a = new Tracked("a", t, text("A"), 500);

@@ -44,7 +44,7 @@
 - Claude 구현자(acceptEdits)는 복사본 안이어도 `.git/hooks`·`.claude/settings.json` 쓰기가 거부됐다(실측). Codex workspace-write도 `.git/hooks` 쓰기 거부.
 - 참고 폴더: Claude는 `--add-dir <dir>`만으로 그 폴더가 읽히고 밖은 계속 거부된다(Read 허용 불필요, 실측). Codex는 cwd를 참고 폴더로 둔다(resume도 같은 cwd).
 - 재접속 합성 델타는 소수 seq(`lastSeq + (i+1)/(n+1)`, 진행 중 슬롯마다 다름) + `replace: true`. 자동 재접속한 클라이언트는 이미 일부 델타를 갖고 있으므로 누적하면 텍스트가 중복된다. 클라이언트는 seq가 같거나 작으면 버리므로 슬롯끼리 seq가 겹치면 안 된다.
-- 독립 1라운드(`independentFirst`)는 `turn_end`가 완료 순서로 저장된다. `restoreHistory` 결과를 그대로 쓰지 말고 `runSession`처럼 1라운드를 참가자 순서로 정렬하고 lastSpokeAt=0으로 둬야 한다. 그러지 않으면 2라운드 프롬프트에서 상대 1라운드 발언이 빠진다. 독립 라운드는 프롬프트 하나(`buildIndependentPrompt`)를 폴백에도 쓴다. 상대 발언을 넣는 경로를 새로 만들지 말 것.
+- 독립 1라운드(`independentFirst`)는 `turn_end`가 완료 순서로 저장된다. `restoreHistory` 결과를 그대로 쓰지 말고 `runSession`처럼 1라운드를 참가자 순서로 정렬하고 lastSpokeAt=0으로 둬야 한다. 그러지 않으면 2라운드 프롬프트에서 상대 1라운드 발언이 빠진다. 독립 라운드는 프롬프트 하나(`buildIndependentPrompt`)를 폴백에도 쓴다. 상대 발언을 넣는 경로를 새로 만들지 말 것. "1라운드 = 독립"이 아니다: 첫 구간이 발언 없이 멈추면 후속 구간이 1라운드부터 시작한다(그때는 순차, 질문 포함). 실행 여부는 `independentSegment`, 복원 정렬은 `independentFirst`(1라운드 시작 후속 구간이 있으면 끔)로 따로 본다.
 - CLI는 `detached`로 띄우고 `process.kill(-pid)`로 그룹째 죽인다. 직계 자식만 죽이면 손자 프로세스가 stdout을 물고 있어 스트림이 안 끝난다.
 - Vite 프록시 키는 `"/api/"`(슬래시 포함). `"/api"`면 `web/api.ts` 모듈 요청까지 서버로 가서 흰 화면이 된다.
 - 후속 질문으로 한 세션에 `session_end`가 여러 번 기록된다. 클라이언트가 스트림 종료를 판단할 때는 "마지막으로 받은 이벤트가 session_end인지"로 봐야 한다. session_end를 한 번이라도 봤는지로 판단하면, 후속 진행 중 연결이 끊겼을 때 재접속하지 않는다.
