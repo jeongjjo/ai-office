@@ -12,7 +12,7 @@ const MAX = 4;
 export function NewSessionForm(props: {
   agents: AgentInfo[];
   disabled: boolean;
-  onSubmit: (input: { topic: string; participants: Slot[]; referenceDir?: string } & RoundsChoice) => Promise<void>;
+  onSubmit: (input: { topic: string; participants: Slot[]; referenceDir?: string; independentFirst?: boolean } & RoundsChoice) => Promise<void>;
 }) {
   const { agents } = props;
   // 첫 기본 선택은 참고 폴더 없이 고를 수 있는 것 중에서
@@ -22,6 +22,7 @@ export function NewSessionForm(props: {
   const [topic, setTopic] = useState("");
   const [rounds, setRounds] = useState("3");
   const [referenceDir, setReferenceDir] = useState("");
+  const [independentFirst, setIndependentFirst] = useState(true);
   const [slots, setSlots] = useState<Slot[]>([
     { agentId: first, role: "proposer" },
     { agentId: second, role: "critic" },
@@ -51,7 +52,7 @@ export function NewSessionForm(props: {
     setError(null);
     setBusy(true);
     try {
-      await props.onSubmit({ topic, participants: slots, ...parseRoundsChoice(rounds), ...(referenceDir.trim() ? { referenceDir: referenceDir.trim() } : {}) });
+      await props.onSubmit({ topic, participants: slots, ...parseRoundsChoice(rounds), ...(independentFirst ? { independentFirst: true } : {}), ...(referenceDir.trim() ? { referenceDir: referenceDir.trim() } : {}) });
       setTopic("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -107,6 +108,10 @@ export function NewSessionForm(props: {
       <label className="field inline">
         <span>라운드</span>
         <RoundsSelect value={rounds} onChange={setRounds} />
+      </label>
+      <label className="field inline check">
+        <input type="checkbox" checked={independentFirst} onChange={(e) => setIndependentFirst(e.target.checked)} />
+        <span title="1라운드는 서로의 답을 보지 않고 동시에 답한다. 2라운드부터 서로의 답을 보고 순서대로 토론한다">1라운드는 서로 안 보고 답하기</span>
       </label>
       <button type="submit" className="primary" disabled={props.disabled || busy || !topic.trim()}>
         {props.disabled ? "다른 세션 진행 중" : "토론 시작"}

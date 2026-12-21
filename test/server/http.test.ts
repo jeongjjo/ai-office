@@ -240,6 +240,15 @@ describe("합의 모드·결론 요청 API", () => {
     expect((await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), unlimited: "yes" } })).statusCode).toBe(400);
   });
 
+  it("independentFirst: true면 메타에 저장, boolean이 아니면 400", async () => {
+    const m = await make();
+    const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), independentFirst: true } });
+    expect(res.statusCode).toBe(200);
+    await waitFor(() => m.manager.runningId() === null);
+    expect((await app.inject(`/api/sessions/${res.json().id}`)).json().meta).toMatchObject({ independentFirst: true });
+    expect((await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), independentFirst: "yes" } })).statusCode).toBe(400);
+  });
+
   it("untilConsensus가 boolean이 아니면 400", async () => {
     await make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), untilConsensus: "yes" } });

@@ -33,7 +33,9 @@ await agents.refresh();
 const store = new SessionStore(paths.sessionsDir);
 const interrupted = await store.markInterrupted();
 const reconciled = await store.reconcileResults();
-const manager = new SessionManager({ store, agents, workspaceRoot: paths.workspaceRoot });
+// 독립 라운드 동시 실행 상한: 1 또는 2 (그 외 값은 2). 메모리가 빠듯하면 1
+const maxParallelTurns = process.env.COMM_MAX_PARALLEL === "1" ? 1 : 2;
+const manager = new SessionManager({ store, agents, workspaceRoot: paths.workspaceRoot, maxParallelTurns });
 const webDist = join(ROOT, "dist", "web");
 const app = buildApp({ manager, store, agents, webDist: existsSync(webDist) ? webDist : undefined });
 
