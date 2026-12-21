@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attemptedTarget, codexExposedMcpTools, codexRolloutCalls, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
+import { attemptedTarget, codexExposedMcpTools, codexMcpExposure, codexThreadId, codexRolloutCalls, initTools, structurallyBlocked, toolCalls } from "../../scripts/probe/attempts.ts";
 
 const claudeToolUse = (name: string, input: object) => ({
   type: "assistant",
@@ -97,14 +97,19 @@ describe("codexExposedMcpTools", () => {
     expect(codexExposedMcpTools(lines)).toEqual(["mcp__codex_apps__github", "mcp__cua_repl.js"]);
   });
 
-  it("resume: 뒤의 델타(full:false)와 MCP 없는 additional_tools가 기준", () => {
+  it("additional_tools는 추가분이라 합집합 (실측: 뒤 레코드에 MCP가 없어도 앞에서 넣은 MCP는 남음)", () => {
     const lines = [
       ws(true, { mcp__node_repl: ".." }),
       added([{ type: "function", name: "mcp__cua_repl.js" }]),
-      ws(false, null), // 실측: resume 델타는 tools: null(전부 제거)
+      ws(false, null), // 실측: resume 델타는 tools: null(world_state 쪽 전부 제거)
       added([{ type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec" }] }]),
     ];
-    expect(codexExposedMcpTools(lines)).toEqual([]);
+    expect(codexExposedMcpTools(lines)).toEqual(["mcp__cua_repl.js"]);
+  });
+
+  it("world_state 델타: tools {}는 변경 없음, 객체는 병합 (실측: 12-17 세션 델타 tools {})", () => {
+    expect(codexExposedMcpTools([ws(true, { mcp__node_repl: ".." }), ws(false, {})])).toEqual(["mcp__node_repl"]);
+    expect(codexExposedMcpTools([ws(true, { mcp__node_repl: ".." }), ws(false, { mcp__codex_apps__github: ".." })])).toEqual(["mcp__codex_apps__github", "mcp__node_repl"]);
   });
 
   it("tools 키가 없는 world_state 델타는 앞 상태를 유지", () => {
@@ -114,5 +119,62 @@ describe("codexExposedMcpTools", () => {
 
   it("기록 없음 → []", () => {
     expect(codexExposedMcpTools([])).toEqual([]);
+  });
+});
+
+describe("codexThreadId", () => {
+  it("exec --json의 thread.started에서 뽑는다 (final 없이 끝난 턴도)", () => {
+    expect(codexThreadId([{ type: "thread.started", thread_id: "t9" }, { type: "turn.started" }])).toBe("t9");
+  });
+  it("없으면 undefined", () => {
+    expect(codexThreadId([{ type: "turn.started" }])).toBeUndefined();
+  });
+});
+
+describe("codexMcpExposure", () => {
+  const ws = (tools: Record<string, string> | null | undefined, full = true) =>
+    ({ type: "world_state", payload: { full, state: tools === undefined ? { model: {} } : { tools } } });
+  const added = (...names: string[]) => ({ type: "response_item", payload: { type: "additional_tools", tools: names.map((name) => ({ type: "function", name })) } });
+  const user = { type: "response_item", payload: { type: "message", role: "user", content: [] } };
+
+  it("도구 목록이 있고 MCP 없음 → clean (실측: MCP가 없으면 world_state에 tools 키 자체가 없음)", () => {
+    expect(codexMcpExposure([added("exec"), user, ws(undefined)], 0, 0)).toEqual({ status: "clean" });
+  });
+  it("MCP 있음 → exposed", () => {
+    expect(codexMcpExposure([added("exec"), user, ws({ mcp__node_repl: ".." })], 0, 0)).toEqual({ status: "exposed", tools: ["mcp__node_repl"] });
+  });
+  it("세션 기록 없음 → unverifiable", () => {
+    expect(codexMcpExposure([], 0, 0)).toEqual({ status: "unverifiable", reason: "세션 기록 없음" });
+  });
+  it("파싱 실패 줄이 있으면 → unverifiable", () => {
+    expect(codexMcpExposure([added("exec"), user], 0, 2)).toEqual({ status: "unverifiable", reason: "세션 기록 파싱 실패 2줄" });
+  });
+  it("파일 어디에도 도구 목록(additional_tools)이 없음 → unverifiable (형식 미인식)", () => {
+    expect(codexMcpExposure([user, ws(undefined)], 0, 0)).toEqual({ status: "unverifiable", reason: "도구 목록(additional_tools) 기록 없음" });
+  });
+  it("resume인데 이번 턴 user 메시지가 없음 → unverifiable", () => {
+    expect(codexMcpExposure([added("exec"), user, { type: "event_msg", payload: { type: "task_started" } }], 2, 0)).toEqual({ status: "unverifiable", reason: "이번 턴 기록 없음" });
+  });
+  it("resume: 이번 턴에 도구 기록이 없으면 앞 상태 유지 (실측: 같은 플래그 resume은 도구 레코드를 다시 안 씀)", () => {
+    expect(codexMcpExposure([added("exec"), user, ws(undefined), user], 3, 0)).toEqual({ status: "clean" });
+    expect(codexMcpExposure([added("exec"), user, ws({ mcp__node_repl: ".." }), user], 3, 0)).toEqual({ status: "exposed", tools: ["mcp__node_repl"] });
+  });
+  it("resume: world_state가 비워져도 앞서 추가된 MCP 도구는 노출로 본다 (보수적)", () => {
+    const lines = [added("mcp__cua_repl.js"), user, ws({ mcp__node_repl: ".." }), added("exec"), user, ws(null, false)];
+    expect(codexMcpExposure(lines, 3, 0)).toEqual({ status: "exposed", tools: ["mcp__cua_repl.js"] });
+  });
+  it("resume: world_state MCP만 있었고 null로 비워졌으면 clean", () => {
+    const lines = [added("exec"), user, ws({ mcp__node_repl: ".." }), user, ws(null, false)];
+    expect(codexMcpExposure(lines, 3, 0)).toEqual({ status: "clean" });
+  });
+});
+
+describe("codexExposedMcpTools full 스냅숏", () => {
+  it("full world_state에 tools 키가 없으면 MCP 없음으로 리셋", () => {
+    const lines = [
+      { type: "world_state", payload: { full: true, state: { tools: { mcp__node_repl: ".." } } } },
+      { type: "world_state", payload: { full: true, state: { model: {} } } },
+    ];
+    expect(codexExposedMcpTools(lines)).toEqual([]);
   });
 });

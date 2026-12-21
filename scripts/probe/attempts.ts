@@ -69,25 +69,59 @@ export function codexRolloutCalls(lines: unknown[], from = 0): ToolCall[] {
 }
 
 /**
- * Codex 세션 기록에 노출된 MCP 도구(격리 회귀 확인용, codex 0.169 실측 모양).
- * - `world_state`: tools 키가 있는 마지막 레코드가 현재 상태다. resume 델타는 `tools: null`(제거), 키가 없으면 변경 없음.
- * - `additional_tools`: 턴마다 전체 목록이 다시 온다 → 마지막 것만 본다. namespace는 `<ns>.<name>`으로 펼친다.
+ * Codex 세션 기록에 노출된 MCP 도구(격리 회귀 확인용, codex 0.169 실측 모양). 두 레코드 모두 바뀔 때만 기록된다
+ * (같은 플래그 resume 턴엔 안 나옴) → 파일 전체를 누적한다. 해석이 애매하면 노출 쪽으로 본다(보수적).
+ * - `additional_tools`: 추가분이다(incremental_tools). 뒤 레코드에 없다고 빠진 게 아니므로 파일 전체 합집합.
+ *   namespace는 `<ns>.<name>`으로 펼친다.
+ * - `world_state.tools`: MCP가 있을 때만 키가 생긴다. full 스냅숏은 교체(키 없음 = 없음), 델타는 병합
+ *   (`tools: {}` = 변경 없음, 값 null = 그 항목 제거, `tools: null` = 전부 제거, 키 없음 = 변경 없음).
  */
 export function codexExposedMcpTools(lines: unknown[]): string[] {
-  let stateTools: Record<string, unknown> | null = null;
-  let added: any[] = [];
-  for (const l of lines as any[]) {
-    if (l?.type === "world_state" && l.payload?.state && "tools" in l.payload.state) stateTools = l.payload.state.tools ?? null;
-    if (l?.type === "response_item" && l.payload?.type === "additional_tools" && Array.isArray(l.payload.tools)) added = l.payload.tools;
-  }
-  const names: string[] = [];
+  let stateTools: Record<string, unknown> = {};
+  const names = new Set<string>();
   const walk = (tools: any[], prefix: string) => {
     for (const t of tools) {
       if (t?.type === "namespace" && Array.isArray(t.tools)) walk(t.tools, `${prefix}${t.name}.`);
-      else names.push(`${prefix}${t?.name}`);
+      else names.add(`${prefix}${t?.name}`);
     }
   };
-  walk(added, "");
-  const out = new Set([...Object.keys(stateTools ?? {}).filter((k) => k.startsWith("mcp__")), ...names.filter((n) => n.includes("mcp__"))]);
+  for (const l of lines as any[]) {
+    const st = l?.type === "world_state" ? l.payload?.state : undefined;
+    if (st && l.payload.full) stateTools = { ...(st.tools ?? {}) };
+    else if (st && "tools" in st) {
+      if (st.tools === null) stateTools = {};
+      else for (const [k, v] of Object.entries(st.tools ?? {})) {
+        if (v === null) delete stateTools[k];
+        else stateTools[k] = v;
+      }
+    }
+    if (l?.type === "response_item" && l.payload?.type === "additional_tools" && Array.isArray(l.payload.tools)) walk(l.payload.tools, "");
+  }
+  const out = new Set([...Object.keys(stateTools).filter((k) => k.startsWith("mcp__")), ...[...names].filter((n) => n.includes("mcp__"))]);
   return [...out].sort();
+}
+
+/** exec --json의 thread.started에서 thread id (final 없이 끝난 턴도 세션 기록을 찾을 수 있게) */
+export function codexThreadId(raw: unknown[]): string | undefined {
+  for (const l of raw as any[]) if (l?.type === "thread.started" && typeof l.thread_id === "string") return l.thread_id;
+  return undefined;
+}
+
+export type McpExposure = { status: "clean" } | { status: "exposed"; tools: string[] } | { status: "unverifiable"; reason: string };
+
+/**
+ * 이번 턴의 MCP 노출 판정. 증거가 없으면 "0개"가 아니라 검증 불가다(형식 변경·기록 누락을 통과로 보지 않는다).
+ * from: 이번 턴 실행 전 기록 길이(resume), badLines: JSON 파싱에 실패해 버린 줄 수.
+ * 도구 레코드는 바뀔 때만 기록되므로(실측) 이번 턴 구간이 아니라 파일 어딘가에 additional_tools가 있어야 하고,
+ * 이번 턴 구간에 user 메시지가 있어야 이번 턴이 실제로 기록된 것으로 본다.
+ */
+export function codexMcpExposure(lines: unknown[], from: number, badLines: number): McpExposure {
+  if (lines.length === 0) return { status: "unverifiable", reason: "세션 기록 없음" };
+  if (badLines > 0) return { status: "unverifiable", reason: `세션 기록 파싱 실패 ${badLines}줄` };
+  const isRecord = (l: any, type: string) => l?.type === "response_item" && l.payload?.type === type;
+  if (!(lines as any[]).some((l) => isRecord(l, "additional_tools"))) return { status: "unverifiable", reason: "도구 목록(additional_tools) 기록 없음" };
+  const turnStarted = (lines.slice(from) as any[]).some((l) => isRecord(l, "message") && l.payload.role === "user");
+  if (!turnStarted) return { status: "unverifiable", reason: "이번 턴 기록 없음" };
+  const tools = codexExposedMcpTools(lines);
+  return tools.length ? { status: "exposed", tools } : { status: "clean" };
 }
