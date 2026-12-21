@@ -99,6 +99,7 @@ export interface SessionMeta {
   referenceDir?: string;
   referencePin?: ReferencePin;
   resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
+  archived?: true; // 보관: 사이드바 기본 목록에서 숨김 (해제하면 키 제거)
   status: SessionStatus;
   createdAt: string;
   endedAt?: string;

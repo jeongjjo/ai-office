@@ -254,3 +254,63 @@ describe("세션 id 대소문자", () => {
     await expect(fresh.append("ABCdef", { type: "error", message: "x" })).rejects.toThrow();
   });
 });
+
+describe("SessionStore 보관·삭제", () => {
+  it("setArchived: true면 저장(재로드해도 유지), false면 키 제거", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01T00:00:00Z", "done"));
+    expect((await store.setArchived("a", true)).archived).toBe(true);
+    expect((await new SessionStore(dir).get("a"))!.meta.archived).toBe(true);
+    await store.setArchived("a", false);
+    expect("archived" in (await new SessionStore(dir).get("a"))!.meta).toBe(false);
+  });
+
+  it("setArchived: 디스크 저장 실패면 캐시 그대로", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01T00:00:00Z", "done"));
+    chmodSync(dir, 0o500);
+    try {
+      await expect(store.setArchived("a", true)).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect((await store.get("a"))!.meta.archived).toBeUndefined();
+  });
+
+  it("remove: json·result.md 삭제, 캐시 제거, list에서 빠짐, get null", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01T00:00:00Z"));
+    await store.create(meta("b", "2026-01-02T00:00:00Z"));
+    await store.finish("a", "done", "# 결론");
+    expect(await store.remove("a")).toBe(true);
+    expect(readdirSync(dir).sort()).toEqual(["b.json"]);
+    expect(await store.get("a")).toBeNull();
+    expect((await store.list()).map((m) => m.id)).toEqual(["b"]);
+  });
+
+  it("remove: 없는 id·잘못된 id·대소문자 다른 id는 false, 파일 그대로", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("abc", "2026-01-01T00:00:00Z", "done"));
+    await store.finish("abc", "done", "결론");
+    const fresh = new SessionStore(dir);
+    for (const id of ["nope", "../abc", "a.b", "ABC", ""]) expect(await fresh.remove(id)).toBe(false);
+    expect(readdirSync(dir).sort()).toEqual(["abc.json", "abc.result.md"]);
+    expect(await fresh.get("abc")).not.toBeNull();
+  });
+
+  it("remove: 디렉터리 쓰기 금지면 reject, json·get 그대로, 권한 복구 후 재시도 성공", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01T00:00:00Z"));
+    await store.finish("a", "done", "결론");
+    chmodSync(dir, 0o500);
+    try {
+      await expect(store.remove("a")).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(existsSync(join(dir, "a.json"))).toBe(true);
+    expect(await store.get("a")).not.toBeNull();
+    expect(await store.remove("a")).toBe(true);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+});

@@ -157,6 +157,29 @@ export class SessionStore {
     await this.updateMeta(id, (m) => ({ ...m, resumeIds: { ...m.resumeIds, [slotId]: resumeId } }));
   }
 
+  /** 보관 표시를 저장한다. 해제하면 키를 지운다 */
+  async setArchived(id: string, archived: boolean): Promise<SessionMeta> {
+    await this.updateMeta(id, ({ archived: _archived, ...m }) => (archived ? { ...m, archived: true } : m));
+    return this.cache.get(id)!.meta;
+  }
+
+  /**
+   * 세션 파일(결론 → JSON 순)을 지운다. JSON이 마지막이라 중간에 실패해도 세션이 목록에 남아 다시 지울 수 있다.
+   * 디스크 삭제가 모두 성공한 뒤에만 캐시를 비운다. 없거나 잘못된 id(대소문자만 다른 id 포함)면 false.
+   */
+  async remove(id: string): Promise<boolean> {
+    const rec = await this.load(id);
+    if (!rec) return false;
+    await this.enqueue(id, async () => {
+      await rm(join(this.dir, `${id}.result.md`), { force: true });
+      await rm(this.path(id), { force: true });
+      this.cache.delete(id);
+      this.seqs.delete(id);
+    });
+    // queues 항목은 남겨 둔다: 지우면 뒤에 이미 걸린 작업과의 직렬화가 끊긴다 (해결된 Promise 하나라 비용 없음)
+    return true;
+  }
+
   async get(id: string): Promise<SessionRecord | null> {
     return this.load(id);
   }
