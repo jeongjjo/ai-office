@@ -18,14 +18,18 @@ export function SessionList(props: {
         {shown.map((s) => {
           // 진행 중(준비 중 포함)이면 서버가 409로 거부한다 → 미리 막는다
           const busy = s.status === "running";
+          // 삭제가 중간에 실패한 세션: 다시 삭제만 허용 (서버도 보관·후속 질문·재시도를 거부)
+          const pending = !!s.deletePending;
           return (
             <li key={s.id} className={s.id === props.selected ? "selected" : ""}>
               <button className="session-select" aria-current={s.id === props.selected ? "true" : undefined} onClick={() => props.onSelect(s.id)}>
                 <span className="session-topic">{s.topic}</span>
-                <span className={`badge badge-${s.status}`}>{STATUS_LABELS[s.status]}</span>
+                {pending
+                  ? <span className="badge badge-failed">삭제 미완료</span>
+                  : <span className={`badge badge-${s.status}`}>{STATUS_LABELS[s.status]}</span>}
               </button>
               <span className="session-actions">
-                <button type="button" disabled={busy} aria-label={`${s.archived ? "꺼내기" : "보관"}: ${s.topic}`}
+                <button type="button" disabled={busy || pending} aria-label={`${s.archived ? "꺼내기" : "보관"}: ${s.topic}`}
                   onClick={() => props.onArchive(s.id, !s.archived)}>{s.archived ? "꺼내기" : "보관"}</button>
                 <button type="button" disabled={busy} aria-label={`삭제: ${s.topic}`} onClick={() => props.onDelete(s)}>삭제</button>
               </span>

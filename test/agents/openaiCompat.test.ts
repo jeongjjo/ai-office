@@ -132,6 +132,34 @@ describe("OpenAICompatAgent.run", () => {
     expect(events.at(-1)).toMatchObject({ type: "error" });
   });
 
+  it("threadScope: 새 기록은 threadsDir/<scope>/에 저장하고 그 안에서 이어간다", async () => {
+    const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["답"]));
+    const dir = threads();
+    const agent = new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir });
+    const first = (await collect(agent.run(input({ threadScope: "sess1" })))).at(-1) as any;
+    expect(existsSync(join(dir, "sess1", `${first.resumeId}.json`))).toBe(true);
+    expect(existsSync(join(dir, `${first.resumeId}.json`))).toBe(false);
+    await collect(agent.run(input({ threadScope: "sess1", prompt: "다음", resumeId: first.resumeId })));
+    expect(bodies[1].messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+  });
+
+  it("threadScope resume: 범위 폴더에 없으면 옛 위치(threadsDir/<id>.json)에서 읽고 범위 폴더에 저장", async () => {
+    const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["답"]));
+    const dir = threads();
+    const agent = new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: dir });
+    const legacy = (await collect(agent.run(input()))).at(-1) as any;
+    await collect(agent.run(input({ threadScope: "old", prompt: "다음", resumeId: legacy.resumeId })));
+    expect(bodies[1].messages).toHaveLength(4);
+    expect(existsSync(join(dir, "old", `${legacy.resumeId}.json`))).toBe(true);
+  });
+
+  it("잘못된 threadScope → 요청 없이 error", async () => {
+    const { baseUrl, bodies } = await fake((_r, _b, res) => sse(res, ["x"]));
+    const events = await collect(new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: threads() }).run(input({ threadScope: "../x" })));
+    expect(events.at(-1)).toMatchObject({ type: "error" });
+    expect(bodies).toHaveLength(0);
+  });
+
   it("HTTP 404 → error에 상태 코드와 본문", async () => {
     const { baseUrl } = await fake((_r, _b, res) => res.writeHead(404).end("model not found"));
     const events = await collect(new OpenAICompatAgent("l", { baseUrl, model: "m", threadsDir: threads() }).run(input()));

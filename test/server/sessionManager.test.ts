@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError } from "../../server/sessionManager.ts";
 import { FakeAgent } from "../../server/agents/fake.ts";
-import { cfgs, GateAgent, input, makeManager, waitFor } from "./helpers.ts";
-import type { AgentConfig, AgentEvent, StoredEvent } from "../../server/types.ts";
+import { cfgs, GateAgent, input, makeManager, makeManagerAt, waitFor } from "./helpers.ts";
+import type { AgentAdapter, AgentConfig, AgentEvent, StoredEvent } from "../../server/types.ts";
 
 const quick = (id: string) => new FakeAgent(id, () => [{ type: "text_delta", text: id }, { type: "final", text: id }]);
 
@@ -578,5 +578,56 @@ describe("SessionManager 보관·삭제", () => {
     const { manager } = withLocal({});
     await expect(manager.delete("nope")).rejects.toBeInstanceOf(NotFoundError);
     await expect(manager.archive("nope", true)).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("runSession이 어댑터에 threadScope = 세션 id를 넘긴다", async () => {
+    const scopes: (string | undefined)[] = [];
+    const spy: AgentAdapter = {
+      id: "claude", checkStatus: async () => ({ state: "ok" }),
+      async *run(i) { scopes.push(i.threadScope); yield { type: "final", text: "x" }; },
+    };
+    const { manager } = withLocal({ claude: spy as any, codex: quick("codex") });
+    const { id } = await manager.start(input());
+    await waitFor(() => manager.runningId() === null);
+    expect(scopes.length).toBeGreaterThan(0);
+    expect(scopes.every((s) => s === id)).toBe(true);
+  });
+
+  it("delete: threadsDir/<세션id>/ 폴더째 삭제 (폴백으로 교체된 옛 기록 포함)", async () => {
+    const { manager, root, id } = await done();
+    mkdirSync(join(root, "threads", id), { recursive: true });
+    mkdirSync(join(root, "threads", "other"), { recursive: true });
+    for (const f of [`${id}/old.json`, `${id}/new.json`, "other/keep.json"]) writeFileSync(join(root, "threads", f), "[]");
+    await manager.delete(id);
+    expect(existsSync(join(root, "threads", id))).toBe(false);
+    expect(existsSync(join(root, "threads", "other", "keep.json"))).toBe(true);
+  });
+
+  it("부분 삭제 실패: deletePending이 남아 continue·retry·archive Busy (재시작 후에도), 다시 delete는 성공", async () => {
+    const { manager, store, root, id } = await done();
+    vi.spyOn(store, "remove").mockRejectedValueOnce(new Error("EACCES"));
+    await expect(manager.delete(id)).rejects.toThrow("EACCES");
+    expect(existsSync(join(root, "ws", id))).toBe(false);
+    expect((await store.get(id))!.meta.deletePending).toBe(true);
+    await expect(manager.continue(id, fq2)).rejects.toBeInstanceOf(BusyError);
+    await expect(manager.retry(id, "resume")).rejects.toBeInstanceOf(BusyError);
+    await expect(manager.archive(id, true)).rejects.toBeInstanceOf(BusyError);
+    const restarted = makeManagerAt(root);
+    await expect(restarted.manager.continue(id, fq2)).rejects.toBeInstanceOf(BusyError);
+    await restarted.manager.delete(id);
+    expect(await restarted.store.get(id)).toBeNull();
+  });
+
+  it("deletePending 저장 실패면 아무 파일도 지우지 않는다", async () => {
+    const { manager, root, id } = await done();
+    chmodSync(join(root, "data"), 0o500);
+    try {
+      await expect(manager.delete(id)).rejects.toThrow();
+    } finally {
+      chmodSync(join(root, "data"), 0o700);
+    }
+    expect(existsSync(join(root, "ws", id))).toBe(true);
+    await manager.continue(id, fq2);
+    await waitFor(() => manager.runningId() === null);
   });
 });

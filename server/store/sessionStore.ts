@@ -163,6 +163,11 @@ export class SessionStore {
     return this.cache.get(id)!.meta;
   }
 
+  /** 삭제 시작 표시를 저장한다 (파일을 지우기 전에). 실패하면 아무것도 지우지 않아야 한다 */
+  async setDeletePending(id: string): Promise<void> {
+    await this.updateMeta(id, (m) => ({ ...m, deletePending: true }));
+  }
+
   /**
    * 세션 파일(결론 → JSON 순)을 지운다. JSON이 마지막이라 중간에 실패해도 세션이 목록에 남아 다시 지울 수 있다.
    * 디스크 삭제가 모두 성공한 뒤에만 캐시를 비운다. 없거나 잘못된 id(대소문자만 다른 id 포함)면 false.

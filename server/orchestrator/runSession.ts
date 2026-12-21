@@ -12,6 +12,8 @@ export interface RunSessionOptions {
   adapters: Record<string, AgentAdapter>;
   workspaceDir: string;
   referenceDir?: string;
+  /** 세션 id → 어댑터 threadScope (로컬 LLM 대화 기록을 세션별 폴더에) */
+  threadScope?: string;
   signal: AbortSignal;
   emit: (e: SessionEvent) => void;
   turnTimeoutMs?: number;
@@ -116,6 +118,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         cwd: opts.workspaceDir,
         referenceDir,
         resumeId,
+        ...(opts.threadScope ? { threadScope: opts.threadScope } : {}),
         mode: "discuss",
         signal: turn.signal,
       })) {

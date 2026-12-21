@@ -217,4 +217,14 @@ describe("세션 목록 보관·삭제", () => {
     expect(html).toContain("되돌릴 수 없");
     expect(html).toMatch(/<button[^>]*autofocus=""[^>]*>취소<\/button>/);
   });
+
+  it("삭제 미완료(deletePending) 세션: '삭제 미완료' 배지, 보관 disabled, 삭제는 가능", () => {
+    const html = renderToStaticMarkup(createElement(SessionList, {
+      sessions: [s("d", "반쯤 지운 회의", { deletePending: true })], selected: null, onSelect: () => {},
+      showArchived: false, onToggleArchived: () => {}, onArchive: () => {}, onDelete: () => {},
+    }));
+    expect(html).toContain("삭제 미완료");
+    expect(html).toMatch(/disabled=""[^>]*>보관<\/button>/);
+    expect(html).not.toMatch(/disabled=""[^>]*>삭제<\/button>/);
+  });
 });

@@ -47,6 +47,7 @@ export function App() {
   }, [view.status, refresh]);
 
   const running = sessions.some((s) => s.status === "running");
+  const deletePending = !!sessions.find((s) => s.id === selected)?.deletePending;
   // 새 세션 폼이나 다른 세션을 보고 있으면 진행 중 세션의 SSE를 구독하지 않는다
   // → 진행 중인 세션이 있는 동안은 목록을 주기적으로 다시 받아 종료를 감지한다
   useEffect(() => {
@@ -150,7 +151,7 @@ export function App() {
             {/* 근거 링크: 참고 폴더 세션의 발언·결론 속 `경로:라인`을 클릭하면 조각 패널 */}
             <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={evidenceEnabled(sessions.find((s) => s.id === selected))}>
               <ChatLog key={selected} view={view} agents={agents} />
-              <ResultCard key={`result-${selected}`} view={view} retryDisabled={running}
+              <ResultCard key={`result-${selected}`} view={view} retryDisabled={running || deletePending}
                 onRetry={selected ? async (mode) => {
                   try {
                     await retrySession(selected, mode);
@@ -162,7 +163,7 @@ export function App() {
                   setGeneration((g) => g + 1);
                 } : undefined} />
             </EvidenceProvider>
-            {selected && view.status !== "running" && view.status !== "idle" && (
+            {selected && !deletePending && view.status !== "running" && view.status !== "idle" && (
               <FollowupForm
                 key={`followup-${selected}`}
                 initialRounds={view.segment

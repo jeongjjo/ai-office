@@ -15,6 +15,14 @@ export class BusyError extends Error {
   }
 }
 
+/** 삭제가 중간에 실패한 세션: 파일 일부가 이미 없어서 다시 삭제만 허용한다 */
+export class DeletePendingError extends BusyError {
+  constructor() {
+    super();
+    this.message = "삭제가 끝나지 않은 세션입니다. 다시 삭제하세요";
+  }
+}
+
 export class NotFoundError extends Error {
   constructor() {
     super("세션 없음");
@@ -120,6 +128,7 @@ export class SessionManager {
       const rec = await this.deps.store.get(id);
       if (!rec) throw new NotFoundError();
       if (rec.meta.status === "running") throw new BusyError();
+      if (rec.meta.deletePending) throw new DeletePendingError();
       const { meta } = rec;
       const history = restoreHistory(rec.events, meta.participants);
       const workspaceDir = join(this.deps.workspaceRoot, id);
@@ -150,6 +159,7 @@ export class SessionManager {
       if (!rec) throw new NotFoundError();
       const { meta } = rec;
       if (meta.status === "running") throw new BusyError();
+      if (meta.deletePending) throw new DeletePendingError();
       if (meta.status !== "failed" && meta.status !== "interrupted") throw new RetryNotAllowedError("실패하거나 중단된 세션만 재시도할 수 있습니다");
       const plan = planRetry(rec.events, meta.participants);
       if (typeof plan === "string") throw new RetryNotAllowedError(plan);
@@ -201,7 +211,7 @@ export class SessionManager {
 
     void runSession({
       ...opts, adapters: this.deps.agents.adapters(), // 시작 시점 스냅숏: 실행 중 수정돼도 이 세션은 같은 어댑터
-      signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs, maxParallel: this.deps.maxParallelTurns,
+      threadScope: id, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs, maxParallel: this.deps.maxParallelTurns,
       shouldConclude: () => run.concludeRequested,
     })
       .then(async (r) => {
@@ -284,6 +294,7 @@ export class SessionManager {
     const rec = await this.deps.store.get(id);
     if (!rec) throw new NotFoundError();
     if (rec.meta.status === "running") throw new BusyError();
+    if (rec.meta.deletePending) throw new DeletePendingError();
     return this.deps.store.setArchived(id, archived);
   }
 
@@ -299,10 +310,15 @@ export class SessionManager {
       const rec = await this.deps.store.get(id);
       if (!rec) throw new NotFoundError();
       if (rec.meta.status === "running") throw new BusyError();
+      // 파일을 지우기 전에 삭제 시작을 디스크에 남긴다: 중간에 실패하거나 서버가 죽어도 반쯤 지운 세션을
+      // 후속 질문·재시도로 다시 돌리지 않게 (작업 폴더·대화 맥락이 이미 없을 수 있다). 다시 삭제만 허용
+      if (!rec.meta.deletePending) await this.deps.store.setDeletePending(id);
       await rm(join(this.deps.workspaceRoot, id), { recursive: true, force: true });
-      // 대화 기록 파일명은 세션 id가 아니라 resumeId(nanoid)다. 로컬 LLM 슬롯 것만, 형식이 맞을 때만 지운다
       const { threadsDir } = this.deps;
       if (threadsDir) {
+        // 세션별 대화 기록 폴더 (이어하기 폴백으로 교체된 옛 기록까지 함께)
+        await rm(join(threadsDir, id), { recursive: true, force: true });
+        // 범위 도입 전 세션: 옛 위치에 resumeId(nanoid) 이름으로 있다. 로컬 LLM 슬롯의 최신 값만 알 수 있다
         const local = new Set(this.deps.agents.configs().filter((c) => c.adapter === "openai-compat").map((c) => c.id));
         for (const p of rec.meta.participants) {
           const rid = rec.meta.resumeIds?.[p.slotId];

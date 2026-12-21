@@ -313,4 +313,19 @@ describe("SessionStore 보관·삭제", () => {
     expect(await store.remove("a")).toBe(true);
     expect(readdirSync(dir)).toEqual([]);
   });
+
+  it("setDeletePending: 저장(재로드해도 유지), 저장 실패면 캐시 그대로", async () => {
+    const { store, dir } = newStore();
+    await store.create(meta("a", "2026-01-01T00:00:00Z", "done"));
+    await store.create(meta("b", "2026-01-01T00:00:00Z", "done"));
+    await store.setDeletePending("a");
+    expect((await new SessionStore(dir).get("a"))!.meta.deletePending).toBe(true);
+    chmodSync(dir, 0o500);
+    try {
+      await expect(store.setDeletePending("b")).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect((await store.get("b"))!.meta.deletePending).toBeUndefined();
+  });
 });

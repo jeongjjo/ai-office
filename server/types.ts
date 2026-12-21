@@ -39,6 +39,7 @@ export interface AgentRunInput {
   systemPrompt: string;
   cwd: string;
   resumeId?: string;
+  threadScope?: string; // 세션 id: 로컬 LLM 대화 기록을 세션별 폴더에 둔다 (삭제 때 폴더째 지움)
   referenceDir?: string; // 읽기 전용 참고 폴더 (절대경로)
   writable?: boolean; // 구현자: cwd(복사본)에만 쓰기, 네트워크 차단
   onRawLine?: (line: unknown) => void; // 매핑 전 CLI 원본 JSONL (권한 실측이 명령 원문을 보려고 씀)
@@ -100,6 +101,7 @@ export interface SessionMeta {
   referencePin?: ReferencePin;
   resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
   archived?: true; // 보관: 사이드바 기본 목록에서 숨김 (해제하면 키 제거)
+  deletePending?: true; // 삭제를 시작했지만 끝나지 않음: 파일 일부가 이미 없을 수 있어 다시 삭제만 허용
   status: SessionStatus;
   createdAt: string;
   endedAt?: string;

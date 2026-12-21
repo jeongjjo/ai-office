@@ -45,7 +45,8 @@ export async function probeOpenAICompat(
 
 /**
  * OpenAI 호환 `/chat/completions` 어댑터 (Ollama·LM Studio·vLLM).
- * HTTP 모델은 대화를 기억하지 않는다 → 대화 기록을 threadsDir/<resumeId>.json에 두고 그 키를 resumeId로 돌려줘
+ * HTTP 모델은 대화를 기억하지 않는다 → 대화 기록을 threadsDir/<threadScope>/<resumeId>.json에 두고 그 키를 resumeId로 돌려줘
+ * (threadScope = 세션 id. 이어하기 폴백으로 새 기록이 생겨도 세션 삭제 때 폴더째 지워진다. 없으면 threadsDir 바로 아래 = 옛 위치)
  * CLI와 같은 resume 흐름을 탄다. 기록 파일이 없으면 error → runSession이 전체 기록 프롬프트로 새로 시작한다.
  */
 export class OpenAICompatAgent implements AgentAdapter {
@@ -65,6 +66,11 @@ export class OpenAICompatAgent implements AgentAdapter {
     const fetchImpl = this.opts.fetchImpl ?? fetch;
     let threadId: string;
     let messages: Message[];
+    if (input.threadScope !== undefined && !THREAD_ID.test(input.threadScope)) {
+      yield { type: "error", message: "잘못된 대화 기록 범위" };
+      return;
+    }
+    const dir = input.threadScope ? join(this.opts.threadsDir, input.threadScope) : this.opts.threadsDir;
     if (input.resumeId) {
       if (!THREAD_ID.test(input.resumeId)) {
         yield { type: "error", message: "잘못된 대화 기록 id" };
@@ -72,7 +78,11 @@ export class OpenAICompatAgent implements AgentAdapter {
       }
       threadId = input.resumeId;
       try {
-        const t = JSON.parse(await readFile(this.threadPath(threadId), "utf8")) as Thread;
+        // 범위 폴더 → 옛 위치(범위 도입 전 세션의 기록) 순으로 찾는다. 이어서 쓰는 기록은 범위 폴더에 저장한다
+        const raw = await readFile(join(dir, `${threadId}.json`), "utf8").catch((e) =>
+          input.threadScope && e?.code === "ENOENT" ? readFile(join(this.opts.threadsDir, `${threadId}.json`), "utf8") : Promise.reject(e),
+        );
+        const t = JSON.parse(raw) as Thread;
         messages = [...t.messages, { role: "user", content: input.prompt }];
       } catch {
         yield { type: "error", message: "대화 기록 없음 — 처음부터 다시 시작합니다" };
@@ -138,7 +148,7 @@ export class OpenAICompatAgent implements AgentAdapter {
     }
     // 성공한 턴만 기록에 남긴다 (실패 턴이 다음 resume 맥락을 오염시키지 않게)
     try {
-      await this.saveThread(threadId, { model: this.opts.model, messages: [...messages, { role: "assistant", content: text }] });
+      await this.saveThread(dir, threadId, { model: this.opts.model, messages: [...messages, { role: "assistant", content: text }] });
     } catch (e) {
       yield { type: "error", message: `대화 기록 저장 실패: ${e instanceof Error ? e.message : String(e)}` };
       return;
@@ -146,14 +156,11 @@ export class OpenAICompatAgent implements AgentAdapter {
     yield { type: "final", text, resumeId: threadId };
   }
 
-  private threadPath(id: string) {
-    return join(this.opts.threadsDir, `${id}.json`);
-  }
-
-  private async saveThread(id: string, t: Thread) {
-    await mkdir(this.opts.threadsDir, { recursive: true });
-    const tmp = `${this.threadPath(id)}.${process.pid}.tmp`;
+  private async saveThread(dir: string, id: string, t: Thread) {
+    await mkdir(dir, { recursive: true });
+    const target = join(dir, `${id}.json`);
+    const tmp = `${target}.${process.pid}.tmp`;
     await writeFile(tmp, JSON.stringify(t));
-    await rename(tmp, this.threadPath(id));
+    await rename(tmp, target);
   }
 }
