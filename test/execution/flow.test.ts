@@ -392,3 +392,65 @@ describe("적대적 리뷰 회귀", () => {
     expect(changesView(rec.meta, rec.events)!.review.status).toBe("partial");
   });
 });
+
+describe("적대적 리뷰 회귀 2", () => {
+  it("거부 저장이 실패하면 오류를 돌려주고 디스크는 승인 대기 그대로 (성공으로 응답하지 않음)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "flow-"));
+    const s = setup({ root });
+    const { id } = await planned(s);
+    const spy = vi.spyOn(s.store, "finish").mockRejectedValue(new Error("디스크 가득"));
+    await expect(s.manager.reject(id)).rejects.toThrow("디스크 가득");
+    spy.mockRestore();
+    expect(s.manager.runningId()).toBeNull();
+    expect((await new SessionStore(join(root, "data")).get(id))!.meta.status).toBe("awaiting_approval");
+  });
+
+  it("폐기 저장이 실패해도 오류를 돌려준다", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const spy = vi.spyOn(s.store, "finish").mockRejectedValue(new Error("디스크 가득"));
+    await expect(s.manager.discard(id)).rejects.toThrow("디스크 가득");
+    spy.mockRestore();
+    await s.manager.discard(id); // 다시 시도하면 끝난다 (사본은 이미 없음)
+    expect(changesView((await s.store.get(id))!.meta, (await s.store.get(id))!.events)!.discarded).toBe(true);
+  });
+
+  it("구현 중 원본에 접근할 수 없게 돼도 고정 결과는 저장하고 경고만", async () => {
+    const { renameSync } = await import("node:fs");
+    const s = setup({
+      impl: (input) => {
+        writeFileSync(join(input.cwd, "lib", "b.ts"), "export const b = 3;\n");
+        renameSync(env.src, `${env.src}-moved`);
+        return [{ type: "final", text: "구현함" }];
+      },
+    });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const [changes] = await ev(s, id, "changes_ready");
+    expect(changes).toMatchObject({ modified: 1 });
+    expect(changes!.sourceWarning).toMatch(/원본을 다시 확인하지 못했다/);
+    const rec = (await s.store.get(id))!;
+    expect(changesView(rec.meta, rec.events)!.files).toHaveLength(1);
+  });
+
+  it("파일 단위로 diff가 생략되면(큰 파일 전체 교체) 부분 리뷰", async () => {
+    const lines = (p: string) => Array.from({ length: 2100 }, (_, i) => `${p}${i}`).join("\n") + "\n";
+    writeFileSync(join(env.src, "big.txt"), lines("a"));
+    const s = setup({
+      impl: (input) => {
+        writeFileSync(join(input.cwd, "big.txt"), lines("b"));
+        return [{ type: "final", text: "구현함" }];
+      },
+    });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    expect(s.codex.calls.find((c) => c.execution?.role === "reviewer")!.prompt).toContain("M big.txt (diff 생략)");
+    expect((await ev(s, id, "review_end"))[0]).toMatchObject({ ok: true, partial: true });
+    const rec = (await s.store.get(id))!;
+    expect(changesView(rec.meta, rec.events)!.review.status).toBe("partial");
+  });
+});

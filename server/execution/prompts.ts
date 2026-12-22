@@ -51,14 +51,14 @@ export const MAX_REVIEW_DIFF = 60_000;
 export const reviewTruncated = (diff: string) => diff.length > MAX_REVIEW_DIFF;
 
 /** changes = 전체 변경 목록(잘려도 항상 전부 준다) */
-export function buildReviewPrompt(requirement: string, plan: string, diff: string, changes: readonly { path: string; type: "added" | "modified" | "deleted" }[] = []): string {
+export function buildReviewPrompt(requirement: string, plan: string, diff: string, changes: readonly { path: string; type: "added" | "modified" | "deleted"; omitted?: true }[] = []): string {
   const cut = reviewTruncated(diff);
   const mark = { added: "A", modified: "M", deleted: "D" } as const;
   return [
     "# 검토 요청",
     "", "## 요구사항", requirement || "(계획의 목표를 따른다)",
     "", "## 승인된 계획", plan,
-    "", `## 전체 변경 목록 (${changes.length}개, A 추가 · M 수정 · D 삭제)`, ...(changes.length ? changes.map((c) => `- ${mark[c.type]} ${c.path}`) : ["(없음)"]),
+    "", `## 전체 변경 목록 (${changes.length}개, A 추가 · M 수정 · D 삭제)`, ...(changes.length ? changes.map((c) => `- ${mark[c.type]} ${c.path}${c.omitted ? " (diff 생략)" : ""}`) : ["(없음)"]),
     "", "## 변경 diff" + (cut ? ` (앞 ${MAX_REVIEW_DIFF}자만. 추가·수정 파일은 작업 폴더에서 직접 읽을 수 있지만, 삭제 파일과 수정 전 내용은 볼 수 없다)` : ""),
     "```diff", cut ? diff.slice(0, MAX_REVIEW_DIFF) : diff || "(변경 없음)", "```",
   ].join("\n");

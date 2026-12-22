@@ -18,7 +18,7 @@ export interface FrozenCandidate {
   readonly changesHash: string;
   readonly changes: readonly Change[];
   readonly diff: string;
-  readonly files: readonly { path: string; type: Change["type"]; diff: string }[]; // 화면용 파일별 diff (changes와 같은 순서)
+  readonly files: readonly { path: string; type: Change["type"]; diff: string; omitted?: true }[]; // omitted: 크기 한도로 내용 diff를 생략 (검토자가 수정 전 내용을 볼 수 없다) // 화면용 파일별 diff (changes와 같은 순서)
 }
 
 export class CandidateRejectedError extends Error {
@@ -38,7 +38,10 @@ export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
   const bad = now.filter((e) => e.kind === "link" || e.kind === "other").map((e) => e.path);
   if (bad.length) throw new CandidateRejectedError("후보에 링크·특수 파일이 생겼다(초기 버전은 거부)", bad);
   const { changes, changesHash } = computeChanges(ws.approval.copyEntries, now);
-  const files = changes.map((c) => ({ path: c.path, type: c.type, diff: fileDiff(ws, c).join("\n") }));
+  const files = changes.map((c) => {
+    const d = fileDiff(ws, c);
+    return { path: c.path, type: c.type, diff: d.lines.join("\n"), ...(d.omitted ? { omitted: true as const } : {}) };
+  });
   const frozen: FrozenCandidate = Object.freeze({ ws, changesHash, changes: Object.freeze(changes), diff: files.map((f) => f.diff).join("\n"), files: Object.freeze(files) });
   FROZEN.add(frozen);
   return frozen;
@@ -163,7 +166,12 @@ export function unifiedHunks(ops: Op[], ctx = 3): string[] {
   return out;
 }
 
-function fileDiff(ws: VerifiedWorkspace, c: Change): string[] {
+function fileDiff(ws: VerifiedWorkspace, c: Change): { lines: string[]; omitted?: true } {
+  const r = fileDiffLines(ws, c);
+  return Array.isArray(r) ? { lines: r } : r;
+}
+
+function fileDiffLines(ws: VerifiedWorkspace, c: Change): string[] | { lines: string[]; omitted: true } {
   const head = [`--- ${c.before?.kind === "file" ? `a/${c.path}` : "/dev/null"}`, `+++ ${c.after?.kind === "file" ? `b/${c.path}` : "/dev/null"}`];
   const out: string[] = [];
   if (c.before && c.after && c.before.mode !== c.after.mode) out.push(`모드 ${c.before.mode.toString(8)} → ${c.after.mode.toString(8)}`);
@@ -178,7 +186,7 @@ function fileDiff(ws: VerifiedWorkspace, c: Change): string[] {
   const bt = textOf(b);
   if (!at || !bt) return [...head, ...out, `바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`];
   const ops = lineOps(at, bt);
-  if (!ops) return [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`];
+  if (!ops) return { lines: [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`], omitted: true };
   const hunks = unifiedHunks(ops);
   if (!hunks.length) out.push("끝 줄바꿈만 바뀜");
   return [...head, ...out, ...hunks];

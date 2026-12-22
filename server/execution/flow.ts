@@ -88,7 +88,13 @@ function recordCandidate(c: FlowBase, frozen: FrozenCandidate, expected: string[
   const dir = executionPaths(c.root, c.id).candidate(CANDIDATE);
   mkdirSync(dir, { recursive: true });
   const files = frozen.files.map((f) => ({ ...f, outOfPlan: isOutOfPlan(f.path, expected) }));
-  const warning = sourceWarning(frozen.ws);
+  let warning: string | undefined;
+  try {
+    warning = sourceWarning(frozen.ws);
+  } catch (e) {
+    // 원본이 옮겨졌거나 권한이 없어져도 이미 고정한 결과는 남긴다 (diff·폐기를 쓸 수 있게)
+    warning = `원본을 다시 확인하지 못했다: ${msg(e)}`;
+  }
   writeFileSync(join(dir, "changes.json"), JSON.stringify({ changesHash: frozen.changesHash, changes: frozen.changes, files, partial, ...(warning ? { sourceWarning: warning } : {}) }));
   writeFileSync(join(dir, "changes.patch"), frozen.diff);
   const count = (t: string) => frozen.changes.filter((x) => x.type === t).length;
@@ -138,8 +144,8 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     if (rv.kind === "ok" && rv.text.trim()) {
       writeFileSync(join(executionPaths(c.root, c.id).candidate(CANDIDATE), "review.md"), rv.text);
       emit({ type: "turn_end", slotId: reviewer.slotId, round: ROUND.review, text: rv.text });
-      // diff가 잘렸으면 전체를 본 리뷰가 아니다 → 부분 리뷰 ("지적 없음"으로 보이지 않게)
-      emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: true, text: rv.text, ...(reviewTruncated(frozen.diff) ? { partial: true as const } : {}) });
+      // diff가 잘렸거나 파일 diff가 생략됐으면 전체를 본 리뷰가 아니다 → 부분 리뷰 ("지적 없음"으로 보이지 않게)
+      emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: true, text: rv.text, ...(reviewTruncated(frozen.diff) || frozen.files.some((f) => f.omitted) ? { partial: true as const } : {}) });
     } else {
       emit({ type: "error", slotId: reviewer.slotId, message: `${reviewer.label}: 검토 실패 — ${rv.kind === "ok" ? "빈 응답" : failText(rv, c.timeoutMs)} (리뷰 없음)` });
       emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: false });

@@ -309,6 +309,16 @@ export class SessionManager {
     }
   }
 
+  /**
+   * 사용자가 요청한 종료(거부·폐기) 저장. end()와 달리 실패를 삼키지 않는다: 메모리에서만 바꾸고 성공으로 응답하면
+   * 재시작 뒤 거부한 계획이 다시 승인 대기로 나타난다. 실패하면 캐시·디스크는 그대로(store.finish 규칙)이고 호출자가 오류를 받는다.
+   */
+  private async finishRequested(run: Running, status: SessionStatus, before: SessionEvent[]) {
+    const end = await this.deps.store.finish(run.id, status, undefined, before);
+    before.forEach((e, i) => this.broadcast(run, { ...e, seq: end.seq - before.length + i, ts: end.ts }));
+    this.broadcast(run, end);
+  }
+
   /** 계획 거부: discarded + stopped (구현자 0회) */
   async reject(id: string): Promise<void> {
     const { run, rec } = await this.occupyExecution(id);
@@ -317,7 +327,7 @@ export class SessionManager {
       if (planOf(rec.events)?.approved) throw new ExecStateError("이미 승인된 계획입니다");
       if (isDiscarded(rec.events)) throw new ExecStateError("이미 거부된 계획입니다");
       // discarded와 종료를 한 번에 저장: 사이에서 죽으면 "승인 대기 + 거부 기록"이 남아 다시 승인될 수 있었다
-      await this.end(run, "stopped", undefined, [{ type: "phase", phase: "discarded" }]);
+      await this.finishRequested(run, "stopped", [{ type: "phase", phase: "discarded" }]);
     } finally {
       this.release(run);
     }
@@ -332,7 +342,7 @@ export class SessionManager {
       if (isDiscarded(rec.events)) throw new ExecStateError("이미 폐기된 세션입니다");
       removeWorkspace(exec.root, id, CANDIDATE);
       // 마지막 이벤트를 session_end로 (SSE가 끝을 안다). discarded와 같은 쓰기로 저장
-      await this.end(run, status, undefined, [{ type: "phase", phase: "discarded" }]);
+      await this.finishRequested(run, status, [{ type: "phase", phase: "discarded" }]);
     } finally {
       this.release(run);
     }
@@ -423,12 +433,9 @@ export class SessionManager {
    * failed로 바꾸고 구독자에게 종료를 알린다 — running으로 남으면 후속 질문·새 세션이 막히고 SSE가 재접속을 반복한다.
    * 디스크엔 running으로 남을 수 있지만 재시작 시 markInterrupted가 정리한다.
    */
-  private async end(run: Running, status: SessionStatus, result?: string, before: SessionEvent[] = []) {
+  private async end(run: Running, status: SessionStatus, result?: string) {
     try {
-      const end = await this.deps.store.finish(run.id, status, result, before);
-      // 같은 쓰기로 저장된 앞 이벤트도 전파한다 (seq = 종료 직전 번호들)
-      before.forEach((e, i) => this.broadcast(run, { ...e, seq: end.seq - before.length + i, ts: end.ts }));
-      this.broadcast(run, end);
+      this.broadcast(run, await this.deps.store.finish(run.id, status, result));
       return;
     } catch (err) {
       console.error("[session] 종료 저장 실패", err);
