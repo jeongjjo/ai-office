@@ -40,6 +40,7 @@ export interface SessionView {
   messages: ViewMessage[];
   status: SessionStatus | "idle";
   result?: string;
+  results?: string[]; // 결론 전부 (구간 순서). result = 마지막
   resultStale?: boolean; // 후속 구간이 시작된 뒤 새 결론이 아직 없음 (result는 직전 결론)
   error?: string;
   loadError?: string; // 세션 스트림 연결이 거부됨 (삭제된 세션·잘못된 링크)
@@ -134,7 +135,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         Object.entries(v.slotStates).map(([k, s]) => [k, s.state === "error" ? s : { state: "idle" as SlotState }]),
       );
       // 결론 없이 끝난 후속 구간(중지·실패)은 직전 결론을 유지한다
-      return { ...base, status: e.status, result: e.result ?? v.result, resultStale: e.result === undefined ? v.resultStale : undefined, messages, slotStates };
+      return { ...base, status: e.status, result: e.result ?? v.result, ...(e.result !== undefined ? { results: [...(v.results ?? []), e.result] } : {}), resultStale: e.result === undefined ? v.resultStale : undefined, messages, slotStates };
     }
     case "followup_start": {
       const index = countOf(v, "followup") + 1;
