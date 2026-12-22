@@ -11,7 +11,8 @@ export interface Directive {
   round: number;
   position: number;
 }
-export type Entry = Said | { directive: string; round: number };
+export type DirectiveEntry = { directive: string; round: number };
+export type Entry = Said | DirectiveEntry;
 export interface History {
   transcript: Said[];
   followups: Followup[];
@@ -46,9 +47,9 @@ export function restoreHistory(events: SessionEvent[], participants: Participant
 }
 
 /** transcript.slice(from)에 position >= from인 지시를 transcript[position] 앞(끝이면 맨 뒤)에 끼운다. 같은 위치는 입력 순서 */
-export function interleave(transcript: Said[], directives: Directive[], from = 0): Entry[] {
+export function interleave<T>(transcript: T[], directives: Directive[], from = 0): (T | DirectiveEntry)[] {
   const pending = directives.filter((d) => d.position >= from);
-  const out: Entry[] = [];
+  const out: (T | DirectiveEntry)[] = [];
   const flushAt = (i: number) => {
     for (const d of pending) if (d.position === i || (i === transcript.length && d.position > i)) out.push({ directive: d.text, round: d.round });
   };
