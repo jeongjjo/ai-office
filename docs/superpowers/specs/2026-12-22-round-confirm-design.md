@@ -32,9 +32,9 @@
 
 ## 서버·API
 
-- `POST /api/sessions/:id/continue` → 200 `{ ok: true }` / 409(진행 중이 아니거나 멈춤 상태가 아님).
+- `POST /api/sessions/:id/next-round` → 200 `{ ok: true }` / 409(진행 중이 아니거나 멈춤 상태가 아님). (`SessionManager.continue`는 이미 후속 질문 이름이라 `nextRound`로 구분)
 - `POST /api/sessions/:id/conclude`: 멈춤 중이면 기다림을 풀고 결론(지금처럼 플래그도 세움).
-- `SessionManager`: `Running.paused: { resolve(action) } | null`, `continue(id): boolean`, `conclude(id)` 확장. `RunSessionOptions.waitAtRoundEnd?: (round) => Promise<"continue" | "conclude">` (abort 시 해제는 runSession이 signal로 처리).
+- `SessionManager`: `Running.paused: ((action) => void) | null`, `nextRound(id): boolean`, `conclude(id)` 확장. `RunSessionOptions.waitAtRoundEnd?: (round) => Promise<"continue" | "conclude">` (abort 시 해제는 runSession이 signal로 처리).
 
 ## 화면
 
@@ -45,4 +45,4 @@
 
 ## 빌더 재량
 
-문구 세부, 버튼 배치, 테스트 구성. 회귀 테스트 최소: 라운드마다 멈춤·계속·결론·중지, 독립 1라운드 뒤 멈춤, 멈춤 중 지시가 다음 턴에, 상한 뒤 멈추지 않음, 재시도가 다음 라운드부터 다시 멈춤, continue API 409, 화면 paused 판정.
+문구 세부, 버튼 배치, 테스트 구성. 회귀 테스트 최소: 라운드마다 멈춤·계속·결론·중지, 독립 1라운드 뒤 멈춤, 멈춤 중 지시가 다음 턴에, 상한 뒤 멈추지 않음, 재시도가 다음 라운드부터 다시 멈춤, next-round API 409, 화면 paused 판정.
