@@ -150,6 +150,13 @@ describe("reduceView 후속 구간", () => {
     expect(v.messages.filter((m) => m.round === "summary").map((m) => m.ordinal)).toEqual([1, 2]);
   });
 
+  it("results: 구간별 결론을 순서대로 모은다 (결론 없는 종료는 건너뜀)", () => {
+    const v = run(...firstSegment(), followup(), ev({ type: "session_end", status: "stopped" }), followup(),
+      ev({ type: "summary_start", slotId: "s1" }), ev({ type: "session_end", status: "done", result: "결론2" }));
+    expect(v.results).toEqual(["결론1", "결론2"]);
+    expect(v.result).toBe("결론2");
+  });
+
   it("후속 session_end{stopped} (result 없음): view.result는 직전 결론 유지", () => {
     const v = run(...firstSegment(), followup(), ev({ type: "session_end", status: "stopped" }));
     expect(v.status).toBe("stopped");
