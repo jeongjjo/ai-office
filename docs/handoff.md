@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-22 (main `d4eee63` 기준, P2 PR2 계획은 `feat/p2-execution-flow`)
+- 갱신: 2026-12-23 (main `d4eee63` 기준, P2 PR2 구현은 `feat/p2-execution-flow`)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -19,15 +19,12 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 - **기록만**: Claude 외부 `@path`는 대조군에서도 안 일어남
 - 실측 원본 파일은 각 컴퓨터의 `~/Library/Application Support/comm/execution/probe/`에만 있다(git 아님). 요약은 CHANGELOG.
 
-## 2. 다음 작업: P2 PR2 (실행 흐름·API·화면 → P2 완료)
+## 2. P2 PR2 (실행 흐름·API·화면 → P2 완료)
 
-**계획 승인됨, 구현 전.** 브랜치 `feat/p2-execution-flow`(PR 열려 있음)에 계획만 있다.
+**구현 완료, 브랜치 `feat/p2-execution-flow`(머지 전).** 계획: [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md), 확정 API: [implementation-mode.md](implementation-mode.md) §8, 변경 이유: CHANGELOG 2026-12-23.
 
-1. `git fetch && git checkout feat/p2-execution-flow` 후 `npm install && npm run typecheck && npm test`
-2. [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md) §9의 시작 문장을 새 세션에 넣는다. 상태 전이·이벤트·API·파일별 변경·테스트 목록이 모두 그 문서에 있다.
-3. 계획에 반영된 PR1 이후 사실: 실행 역할 입력은 `buildRoleInput`만 만든다. Codex 구현자 차단은 정책에만 있다. Codex 검토자 전역 지침은 수용했다. 재시작 뒤에는 `prepareWorkspace`/`freezeCandidate`를 다시 거쳐야 한다(WeakSet). 정책 예외는 409, 외부 기록은 `meta.execution.root`로 연결, "거부 시 CLI 0회" 테스트를 둔다.
-4. 사용자 결정(2026-12-22): comm 자신을 원본으로 쓰면(세션 기록 폴더가 원본 안) 시작할 때 400으로 거부한다.
-5. 실제 CLI 확인과 push 전에는 묻는다.
+- FakeAgent 통합 테스트(`test/execution/flow.test.ts`)·HTTP·화면 테스트 통과, 데모(`COMM_FAKE=1`, 실행 기록은 `<COMM_EXEC_ROOT 또는 기본 루트>/demo`) 화면 확인.
+- 남은 것: 실제 CLI로 작은 임시 프로젝트 1회(사용량 듦, 사용자 승인 후), push·PR 머지.
 
 그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
 
