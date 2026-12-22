@@ -5,6 +5,7 @@ import fastifyStatic from "@fastify/static";
 import type { AgentInfo, CreateSessionInput, FollowupInput, ReferencePin, Role } from "./types.ts";
 import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
 import { codexReadLimitArgs } from "./agents/codexCli.ts";
+import { usageOf } from "./agents/usage.ts";
 import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
@@ -123,7 +124,8 @@ export function buildApp(deps: {
   const agentList = (): AgentInfo[] =>
     agents.configs().map((c) => {
       const status = agents.status(c.id) ?? { state: "error", hint: "확인 전" };
-      return { ...c, status, available: status.state === "ok", capabilities: agents.capabilities(c.id) };
+      const usage = c.adapter === "claude-cli" ? usageOf("claude") : c.adapter === "codex-cli" ? usageOf("codex") : undefined;
+      return { ...c, status, available: status.state === "ok", capabilities: agents.capabilities(c.id), usage };
     });
   /** 참가 에이전트를 지금 다시 확인한다 (로그아웃·서버 꺼짐을 회의 시작 전에 잡는다). 문제가 있으면 메시지. */
   const recheck = async (ids: string[]): Promise<string | null> => {

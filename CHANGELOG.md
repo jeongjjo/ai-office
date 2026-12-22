@@ -4,6 +4,9 @@
 
 ### 기능 추가
 
+- **에이전트 상태 줄에 남은 구독 한도 표시**
+  토론이 구독 한도를 얼마나 쓰는지 화면에서 알 수 없어서, 긴 토론이나 무제한 모드를 돌리다 한도에 걸린 뒤에야 알았다. 두 CLI 모두 출력에 계정 단위 한도가 실려 오는 걸 실측으로 확인했다: Claude는 stream-json `rate_limit_event`의 `unifiedWindows.{five_hour,seven_day}.utilization`(0~1 비율), Codex는 `exec --json`에는 없고 실행 기록(rollout)의 `token_count` `rate_limits.{primary,secondary}`(`used_percent`, `window_minutes`). 어댑터가 이 줄을 볼 때마다 CLI별 최신값을 메모리에 저장하고(`server/agents/usage.ts`, Claude는 `onRawLine`, Codex는 기존 `RolloutTail` 읽기에서), `GET /api/agents`가 `usage`로 내준다. 사이드바에 "Claude: 남은 한도 5시간 59% · 7일 74%"가 뜨고 툴팁에 리셋 시각과 몇 분 전 값인지가 나온다. 화면은 세션 상태가 바뀔 때와 진행 중 3초마다 에이전트 목록을 다시 받는다(상태 재확인 없는 메모리 조회). 한계: 서버를 켜고 그 CLI가 한 번 돌기 전엔 표시가 없고(상태 확인 명령은 한도를 안 줌), 공식 스키마가 아니라 형식이 바뀌면 표시만 사라진다. 실 CLI 1턴씩(haiku·codex) + 헤드리스 Edge로 확인했다.
+
 - **라운드마다 확인**
   라운드 수(1~5)·합의·무제한은 시작하면 끝까지 자동으로 돌아서, 중간 결과를 보고 "한 라운드 더"나 "여기서 결론"을 정할 수 없었다. 라운드 옵션 "라운드마다 확인"을 추가했다(새 세션·후속 질문). 라운드가 끝날 때마다(독립 1라운드 포함) `round_pause`를 남기고 멈추며, 사용자가 **계속**(`POST /api/sessions/:id/next-round` → `round_resume`), **결론 내기**(기존 `conclude` → `rounds_end user`), **지시 추가 후 계속**(입력칸에 글이 있으면 지시를 먼저 보내고 계속, PR #8 지시 대기열 재사용)을 고른다. 사용자 결정에 따라 멈춤은 실행을 살려 둔 채 기다린다(`runSession.afterRound` → `waitAtRoundEnd`, 매니저 `Running.paused`): 구현이 단순한 대신 멈춘 동안 다른 세션은 시작할 수 없고 화면에 그렇게 안내한다. 멈춤은 `session_end`가 아니라 세션은 running 그대로다. 저장 형식은 `confirmEachRound` + 숨은 상한 50(합의·무제한과 동시 지정 400), 프롬프트 머리 `[라운드 N · 라운드마다 확인]`에 상한·수렴 지시·합의 표시 지시는 없다. 마지막 발언 중 결론 요청이 오면 멈추지 않고 결론, 상한 뒤엔 `rounds_end max`. 멈춤 중 서버가 꺼지면 중단됨이 되고 재시도는 다음 라운드부터 다시 라운드마다 멈춘다(`RetryPlan.confirmEachRound`). 데모 서버 + 헤드리스 Edge로 멈춤·계속·지시 반영 화면(데스크톱·모바일)을 확인했다.
 
@@ -25,6 +28,7 @@
   ① Codex 명령에 종료 코드가 없으면 스크립트 결과(`Script completed`)로 성공 처리했다. 그런데 `text((await tools.exec_command({cmd:'npm test'})).output)`처럼 출력만 넘기면 명령이 실패해도 스크립트는 성공하고, 일부 명령만 종료 코드를 남기면 순서가 엇갈려 다른 명령에 붙었다. 이제 명령 수와 종료 코드 수가 같을 때만 짝짓고, 아니면 "결과 미확인"(`tool_end`에 `ok` 없음 → 화면 `unknown`)으로 표시한다. 종료 코드는 출력 청크 중 JSON 객체의 `exit_code`만 센다(명령 출력 본문 속 문자열 제외). 실제 기록 77파일에서는 Codex 명령 160건 중 104건이 결과 미확인이다(출력만 넘기는 호출이 많음). ② `rolloutSize`가 기록 조회 실패를 크기 0으로 돌려줘서, 나중에 파일을 찾으면 resume 턴에 이전 턴 명령 전체가 섞일 수 있었다. 이제 `undefined`를 돌려주고, 추적기는 시작 위치를 모르면 읽지 않고 안내만 낸다. ③ 기록 파일을 못 찾았을 때 안내는 30초가 지나야 나와서, 그보다 짧은 턴은 명령 목록과 안내가 모두 빠졌다. 이제 final 직전 마지막 읽기(`RolloutTail.finish`)에서 파일이나 threadId가 없으면 바로 안내한다.
 
 ### 관련 커밋
+- `[feat] 에이전트 상태 줄에 남은 구독 한도 표시`
 - `[docs] 라운드마다 확인 설계`
 - `[docs] 라운드마다 확인 구현 계획`
 - `[feat] 라운드마다 확인 입력·이벤트·프롬프트`

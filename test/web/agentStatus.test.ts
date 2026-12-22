@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { reconcileSelection, statusLabel, unavailableReason, visibleAgents } from "../../web/agentStatus.ts";
+import { reconcileSelection, statusLabel, unavailableReason, usageText, visibleAgents } from "../../web/agentStatus.ts";
 import { AgentStatusBar } from "../../web/components/AgentStatusBar.tsx";
 import type { AgentInfo, AgentStatus } from "../../server/types.ts";
 
@@ -63,5 +63,25 @@ describe("reconcileSelection", () => {
   it("바뀐 게 없으면 같은 배열을 돌려준다 (불필요한 렌더 방지)", () => {
     const ids = ["a"];
     expect(reconcileSelection(ids, [ok("a")])).toBe(ids);
+  });
+});
+
+describe("usageText", () => {
+  it("남은 비율(0~100으로 자름)과 몇 분 전 값인지 보여준다", () => {
+    const u = { at: 0, windows: [{ label: "5시간", usedPercent: 40.4 }, { label: "7일", usedPercent: 120, resetsAt: 1798408800 }] };
+    const r = usageText(u, 3 * 60_000);
+    expect(r.text).toBe("남은 한도 5시간 60% · 7일 0%");
+    expect(r.title).toMatch(/^7일 리셋 .+\n3분 전 기준$/);
+    expect(usageText(u, 0).title).toMatch(/방금 기준$/);
+  });
+
+  it("상태 줄은 한도가 있는 에이전트만 한 줄 보여준다", () => {
+    const html = renderToStaticMarkup(createElement(AgentStatusBar, {
+      agents: [agent({ status: { state: "ok" }, usage: { at: Date.now(), windows: [{ label: "5시간", usedPercent: 25 }] } }),
+        agent({ id: "b", displayName: "B", status: { state: "ok" } })],
+      refreshing: false, onRefresh() {}, onManage() {},
+    }));
+    expect(html).toContain("A: 남은 한도 5시간 75%");
+    expect(html.match(/agent-usage/g)).toHaveLength(1);
   });
 });

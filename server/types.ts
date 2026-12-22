@@ -43,8 +43,13 @@ export type AgentEvent =
   // fatal: 재시도해도 소용없는 실패(격리 차단 등) → resume 폴백 재시도 없이 바로 실패로 끝낸다
   | { type: "error"; message: string; fatal?: true };
 
-/** GET /api/agents 항목 (웹도 사용) */
-export type AgentInfo = AgentConfig & { available: boolean; status: AgentStatus; capabilities: AgentCapabilities };
+/** 구독 한도 창 하나. usedPercent 0~100, resetsAt 유닉스 초 */
+export interface UsageWindow { label: string; usedPercent: number; resetsAt?: number }
+/** CLI 출력에서 마지막으로 받은 한도. at = 받은 시각(ms) */
+export interface UsageLimits { windows: UsageWindow[]; at: number }
+
+/** GET /api/agents 항목 (웹도 사용). usage: CLI가 한 번 돈 뒤에만 있다 */
+export type AgentInfo = AgentConfig & { available: boolean; status: AgentStatus; capabilities: AgentCapabilities; usage?: UsageLimits };
 
 export interface AgentRunInput {
   prompt: string;

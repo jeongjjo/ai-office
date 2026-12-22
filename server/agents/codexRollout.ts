@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { clipTarget, type AgentEvent, type ToolKind } from "../types.ts";
+import { recordCodexUsage } from "./usage.ts";
 
 /**
  * Codex 실행 기록(rollout) 추적: code mode(JS `tools.exec_command`)로 돈 명령은 `exec --json`에 안 나와서(0.169 실측)
@@ -215,7 +216,9 @@ export class RolloutTail {
       return buf.subarray(0, end).toString("utf8").split("\n").flatMap((line) => {
         if (!line.trim()) return [];
         try {
-          return this.parse(JSON.parse(line));
+          const rec = JSON.parse(line);
+          recordCodexUsage(rec); // 남은 한도는 exec --json에 없고 실행 기록에만 있다
+          return this.parse(rec);
         } catch {
           return [];
         }

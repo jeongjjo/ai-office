@@ -1,4 +1,4 @@
-import type { AgentInfo, AgentStatus } from "../server/types.ts";
+import type { AgentInfo, AgentStatus, UsageLimits } from "../server/types.ts";
 
 /** 서버 openaiCompat.ts의 DEFAULT_LOCAL_BASE_URL과 같은 값 (서버 모듈은 node 의존이라 import하지 않는다, 테스트로 일치 확인) */
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1";
@@ -31,4 +31,15 @@ export function reconcileSelection(ids: string[], agents: AgentInfo[]): string[]
   if (ids.every((id) => known.has(id))) return ids;
   const fallback = agents.find((a) => !unavailableReason(a, { referenceDir: false }))?.id ?? agents[0]?.id ?? "";
   return ids.map((id) => (known.has(id) ? id : fallback));
+}
+
+/** 남은 구독 한도 한 줄과 툴팁(리셋 시각·몇 분 전 값인지). 값은 CLI가 마지막으로 돌았을 때 기준이다 */
+export function usageText(u: UsageLimits, now = Date.now()): { text: string; title: string } {
+  const left = (p: number) => Math.round(Math.min(100, Math.max(0, 100 - p)));
+  const reset = (s: number) => new Date(s * 1000).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const mins = Math.max(0, Math.round((now - u.at) / 60_000));
+  return {
+    text: `남은 한도 ${u.windows.map((w) => `${w.label} ${left(w.usedPercent)}%`).join(" · ")}`,
+    title: [...u.windows.flatMap((w) => (w.resetsAt ? [`${w.label} 리셋 ${reset(w.resetsAt)}`] : [])), mins ? `${mins}분 전 기준` : "방금 기준"].join("\n"),
+  };
 }

@@ -43,10 +43,13 @@ export function App() {
     fetchAgents().then(setAgents).catch(() => {});
     refresh();
   }, [refresh]);
+  // 남은 한도는 발언이 끝날 때 서버 메모리에서 바뀐다 → 목록과 같이 다시 받는다 (상태 재확인 없는 메모리 조회)
+  const loadAgents = useCallback(() => fetchAgents().then(setAgents).catch(() => {}), []);
   // 세션 상태가 바뀌면 목록 배지 갱신
   useEffect(() => {
     refresh();
-  }, [view.status, refresh]);
+    loadAgents();
+  }, [view.status, refresh, loadAgents]);
 
   const running = sessions.some((s) => s.status === "running");
   const deletePending = !!sessions.find((s) => s.id === selected)?.deletePending;
@@ -54,9 +57,9 @@ export function App() {
   // → 진행 중인 세션이 있는 동안은 목록을 주기적으로 다시 받아 종료를 감지한다
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(refresh, 3000);
+    const t = setInterval(() => { refresh(); loadAgents(); }, 3000);
     return () => clearInterval(t);
-  }, [running, refresh]);
+  }, [running, refresh, loadAgents]);
 
   const drawer = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { usageOf } from "../../server/agents/usage.ts";
 import { createRolloutParser, extractExecCommands, findRollout, RolloutTail, rolloutSize, ROLLOUT_NOTICE } from "../../server/agents/codexRollout.ts";
 
 const item = (payload: unknown) => JSON.stringify({ type: "response_item", payload }) + "\n";
@@ -113,6 +114,14 @@ describe("RolloutTail", () => {
     return join(day, "rollout-2026-12-22T00-00-00-th1.jsonl");
   };
   const starts = (evs: unknown[]) => evs.filter((e: any) => e.type === "tool_start").map((e: any) => e.target);
+
+  it("기록의 token_count에서 남은 한도를 저장한다", () => {
+    const file = setup();
+    const rec = { type: "event_msg", payload: { type: "token_count", rate_limits: { primary: { used_percent: 42, window_minutes: 300 } } } };
+    writeFileSync(file, JSON.stringify(rec) + "\n");
+    new RolloutTail({ dir, threadId: "th1", startOffset: 0 }).poll();
+    expect(usageOf("codex")?.windows).toEqual([{ label: "5시간", usedPercent: 42, resetsAt: undefined }]);
+  });
 
   it("완성된 줄만 읽고 반 줄은 다음 poll에서 이어 읽는다", () => {
     const file = setup();
