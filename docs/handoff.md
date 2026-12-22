@@ -24,7 +24,7 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 **구현 완료, 브랜치 `feat/p2-execution-flow`(머지 전).** 계획: [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md), 확정 API: [implementation-mode.md](implementation-mode.md) §8, 변경 이유: CHANGELOG 2026-12-23.
 
 - FakeAgent 통합 테스트(`test/execution/flow.test.ts`)·HTTP·화면 테스트 통과, 데모(`COMM_FAKE=1`, 실행 기록은 `<COMM_EXEC_ROOT 또는 기본 루트>/demo`) 화면 확인.
-- 남은 것: 실제 CLI로 작은 임시 프로젝트 1회(사용량 듦, 사용자 승인 후), push·PR 머지.
+- 실제 CLI 1회 확인 완료(2026-12-23, Claude 구현자·Codex 검토자, 임시 프로젝트, 원본 변화 없음). 남은 것: PR #11 리뷰·머지. 미룬 minor는 CHANGELOG 2026-12-23 참고.
 
 그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
 
