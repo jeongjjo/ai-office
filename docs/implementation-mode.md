@@ -16,18 +16,15 @@ sequenceDiagram
     U->>S: 요구사항 또는 결론 선택 + 프로젝트 폴더
     S->>P: 원본을 참고 폴더로 읽고 계획 작성
     P-->>S: plan.md
-    S-->>U: 계획 승인 카드
+    S->>S: 원본 전체 해시(baselineHash) 계산
+    S-->>U: 계획 승인 카드 (planHash·baselineHash)
     U->>S: 승인 (거부하면 끝)
-    S->>S: 기준 스냅샷·작업 사본 생성
+    S->>S: 해시 재계산·대조 → 기준 스냅샷·작업 사본 생성 → 사본·원본 재검증
     S->>I: 계획 + 사본 cwd
     I-->>S: 완료
     S->>S: diff 생성·고정(해시)
     S->>R: 고정된 사본 + diff 리뷰
-    R-->>S: 지적 사항
-    opt 지적 있음 (최대 1회)
-        S->>I: 지적 전달(resume)
-        S->>S: diff 재생성
-    end
+    R-->>S: 지적 사항 (자동 수정 없음)
     S-->>U: 변경 파일·diff·리뷰·위험
     U->>S: 적용(diff 해시) 또는 폐기 [적용은 P3]
     S->>S: 원본 재검증 → 파일별 적용 → 기록
@@ -56,27 +53,27 @@ sequenceDiagram
 
 ### 3.2 기준 스냅샷 + 독립 사본
 
-1. 원본 폴더를 순회해 **기준 목록**(`baseline.json`: 상대경로·sha256·크기·모드·링크 대상)을 만들고, **기준 파일 내용도 보존**한다(`data/artifacts/<id>/baseline/`, clonefile 복사). 해시만으로는 diff 생성·복원을 못 한다. 복사 직후 사본 파일 해시를 기준 목록과 대조한다. 기준은 **현재 작업 트리**다. 미커밋 변경도 포함하고, HEAD 기준이 아니다.
-2. 기준 목록의 파일을 `workspaces/<id>/<candidate>/`로 복사한다. macOS APFS면 `cp -c`(clonefile, copy-on-write)를 먼저 쓰고, 안 되면 일반 복사로 넘어간다. 생성 시간·공간은 실제 프로젝트로 측정한다. "즉시 끝난다"고 가정하지 않는다(파일 수만큼 순회 비용이 든다).
+1. 원본 폴더를 순회해 **무결성 목록**(`integrity.json`: 상대경로·sha256·모드·링크 대상, 시각 제외)을 만든다. `baselineHash`는 예외 없이 원본 전체(제외 파일 포함)이고, 복사 대상만의 `copyHash`와는 비교하지 않는다. **기준 파일 내용도 보존**한다(외부 저장 루트 `runs/<id>/baseline/`, clonefile 복사). 해시만으로는 diff 생성·복원을 못 한다. 복사 직후 사본·스냅샷을 `copyHash`와, 원본을 `baselineHash`와 대조한다. 기준은 **현재 작업 트리**다. 미커밋 변경도 포함하고, HEAD 기준이 아니다.
+2. 복사 대상 파일을 외부 저장 루트 `workspaces/<id>/<candidate>/`로 복사한다. macOS APFS면 `cp -c`(clonefile, copy-on-write)를 먼저 쓰고, 안 되면 일반 복사로 넘어간다. 생성 시간·공간은 실제 프로젝트로 측정한다. "즉시 끝난다"고 가정하지 않는다(파일 수만큼 순회 비용이 든다).
 3. 사본 루트에 comm 소유 표시 파일(`.comm-workspace`: 세션 id·생성 시각)을 둔다. 정리할 때 이 표시가 있어야만 지운다.
 
-**기본 제외**(승인 카드에 보여 주고, 프로젝트별로 조정할 수 있다)
+**기본 제외**(승인 카드에 보여 준다. 제외 목록 편집 기능은 없다)
 - `.git/`: 사본에 git 메타데이터를 두지 않는다. 훅·설정이 따라오지 않게 하려는 것이다.
 - `node_modules/`, `dist/`, `build/`, `coverage/`, 캐시: P2에서는 테스트를 돌리지 않으므로 필요 없다. P3 테스트 실행 때 의존성을 어떻게 둘지 따로 정한다(§6).
 - `.env*`, `*.pem`, `id_*`, 자격증명 파일명 패턴: 비밀값이 모델로 보내질 **위험을 줄이는** 조치다. 추적 파일 안의 비밀값까지 막지는 못한다. `.gitignore`는 보안 정책이 아니므로 이름 패턴과 사용자 확인으로 처리한다.
 - comm 자신의 `data/`·`workspaces/`: 원본이 comm 저장소일 때 해당한다.
 
-**작업 공간 루트가 원본과 겹칠 때**: 지금 작업 공간 루트는 comm 저장소 안 `workspaces/`다(`server/paths.ts`). 원본이 comm 자신(또는 그 상위)이면 사본이 원본 안에 생겨 §4 정책에 걸린다. 이때는 원본 밖 전용 루트(예: `~/Library/Application Support/comm/workspaces`)를 쓴다. 구현 때 결정하되, 겹침을 허용하지는 않는다.
+**저장 위치**: 실행 기록·사본·스냅샷·실측 결과는 **항상** comm 저장소와 원본 밖 외부 루트(기본 `~/Library/Application Support/comm/execution`, `COMM_EXEC_ROOT`)에 둔다(`server/execution/storage.ts`). 원본과 양방향으로 겹치거나(동일·상위·하위, 링크·없는 경로는 실경로로 판정) comm 저장소 안이면 거부한다. 토론 기록은 지금처럼 comm `data/`에 둔다.
+- `.claude/settings*.json`은 항상 제외한다(원본의 훅이 사본에서 실행되지 않게).
 
 **심볼릭 링크**
-- 원본 루트 안을 가리키는 상대 링크는 링크 그대로 복사한다.
-- 루트 밖을 가리키는 링크(절대경로, `..`로 나가는 링크)는 복사하지 않는다. 목록에 "제외: 외부 링크"로 표시한다.
-- 구현자가 링크를 새로 만들거나 바꿀 수 있으므로, diff 생성·테스트·적용 단계마다 경계를 다시 검사한다. **초기 버전은 링크 추가·변경이 든 후보의 적용을 거부한다.**
+- 링크는 대상과 무관하게 **모두 복사하지 않는다**(링크 지원은 범위 밖). 목록에 "제외: 링크"로 표시하고, 따라가지 않고 대상 문자열만 무결성 목록에 넣는다.
+- 구현자가 링크를 새로 만들 수 있으므로 후보 고정(`freezeCandidate`) 때 사본에 링크가 있으면 거부한다.
 
 ### 3.3 diff
 
 - 사본과 기준 목록을 비교해 **승인용 변경 목록**(경로·변경 종류·변경 후 내용 sha256·모드·링크 정보)을 만든다. 화면에 보이는 **표시용 diff**는 이와 별개다. 텍스트는 unified diff, 바이너리는 "변경됨"과 크기만 보여 준다.
-- diff 생성에 git을 쓴다면 `git diff --no-index --no-ext-diff --no-textconv`를 쓰고, 환경은 `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`로 둔다. 사용자 전역 설정의 외부 diff·필터가 돌지 않게 하려는 것이다. 순수 TS 구현으로 대체해도 된다(구현 때 결정).
+- 표시용 diff는 **순수 TS**로 만든다(`server/execution/changes.ts`). git을 쓰지 않으므로 사용자 전역 설정의 외부 diff·필터가 돌 일이 없다. 변경 목록은 복사 제외 규칙을 적용하지 않는다(구현자가 만든 `.env`도 변경으로 보임).
 - 승인용 변경 목록의 해시(`changesHash`)를 저장한다(표시용 diff 해시가 아님. 같은 크기의 다른 바이너리도 구분하려는 것). 적용 요청은 이 해시를 같이 보내고, 적용 직전에 사본 파일을 다시 해시해 대조한다.
 - 리뷰는 **고정된 변경 목록 해시**를 대상으로 한다. 고친 뒤에는 새 해시로 다시 리뷰한다.
 
@@ -85,7 +82,7 @@ sequenceDiagram
 | 역할 | 어댑터 입력 | 근거 |
 |---|---|---|
 | 계획 작성자 | `mode: "discuss"`, `referenceDir = 원본` | 토론자와 같다 |
-| 구현자 | `mode: "execute"`, `writable: true`, `cwd = 사본`, `referenceDir` 없음 | Claude `acceptEdits` + `--disallowedTools Bash …`, Codex `CODEX_ISOLATION_ARGS` + `CODEX_WRITE_CONFIG` (§12.1 실측) |
+| 구현자 | `mode: "execute"`, `writable: true`, `cwd = 사본`, `referenceDir` 없음. **Claude만**(Codex 구현자는 범위 밖) | Claude `acceptEdits` + `--disallowedTools Bash …` (§12.1 실측) |
 | 검토자 | 읽기 전용, `referenceDir = 사본`(고정 후), **웹 도구 끔** | 쓰기 없음. 구현자 세션을 resume하지 않는 **새 세션**. 지금 `mode: "discuss"` 인자는 웹 검색을 켜므로 검토자용 인자를 따로 만들고 실측한다 |
 
 - 이 변환은 `server/execution/policy.ts`가 맡는다. 입력은 역할과 서버가 만든 작업 공간 객체이고, 출력은 `AgentRunInput`이다. 다음 경우는 CLI를 띄우기 전에 거부한다.
@@ -95,7 +92,7 @@ sequenceDiagram
   - 다른 역할·후보의 resumeId를 씀
   - 구현자 실측을 통과하지 않은 어댑터(로컬 LLM 등)를 구현자로 고름
 - HTTP 요청 본문에는 `writable`을 두지 않는다. 역할만 받는다.
-- 구현자의 resume 폴백(실패 시 전체 기록으로 1회 재실행)은 끈다. 실패하면 사본을 보존하고, 부분 diff를 보여 준 뒤 사용자가 재개·초기화·폐기 중에서 고른다.
+- 구현자·검토자는 resumeId를 받지 않는다(`buildRoleInput`이 거부). 실패하면 사본을 보존하고 부분 diff를 보여 준 뒤 폐기만 고른다(구현 재개는 범위 밖).
 - 구현자의 원본 읽기 금지는 **목표**다. Codex는 셸이 있어 사본 밖 읽기가 막히는지 미검증이다(P0 실측 결과를 따른다).
 - 실행 전 화면에 다음을 알린다.
   - 소스코드가 각 CLI를 통해 Anthropic·OpenAI로 전송된다.

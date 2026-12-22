@@ -1,0 +1,171 @@
+/**
+ * 후보 고정: 사본을 다시 스캔해 승인용 변경 목록(changesHash)과 표시용 diff를 만든다.
+ * - 복사 제외 규칙을 적용하지 않는다: 구현자가 만든 .env·node_modules도 변경으로 보인다(소유 표시만 뺌).
+ * - 링크·특수 파일은 새로 생긴 것이므로(복사 대상엔 없음) 거부한다.
+ * - changesHash는 목록(경로·종류·내용 해시·모드) 해시다. 표시용 diff 해시가 아니다(같은 크기 다른 바이너리도 구분).
+ */
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { isUtf8 } from "node:buffer";
+import { join } from "node:path";
+import { diffEntries, scanSource, scanTree, sha256, WORKSPACE_MARKER, type Entry, type EntryKind } from "./manifest.ts";
+import { isVerifiedWorkspace, type VerifiedWorkspace } from "./workspace.ts";
+
+type Side = { kind: EntryKind; hash: string; mode: number; size: number };
+export interface Change { path: string; type: "added" | "modified" | "deleted"; before?: Side; after?: Side }
+
+export interface FrozenCandidate {
+  readonly ws: VerifiedWorkspace;
+  readonly changesHash: string;
+  readonly changes: readonly Change[];
+  readonly diff: string;
+}
+
+export class CandidateRejectedError extends Error {
+  constructor(message: string, readonly paths: string[]) {
+    super(`${message}: ${paths.join(", ")}`);
+  }
+}
+
+const FROZEN = new WeakSet<object>();
+export const isFrozenCandidate = (x: unknown): x is FrozenCandidate => typeof x === "object" && x !== null && FROZEN.has(x);
+
+const side = (e: Entry): Side => ({ kind: e.kind, hash: e.hash, mode: e.mode, size: e.size });
+
+export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
+  if (!isVerifiedWorkspace(ws)) throw new Error("검증된 작업 사본이 아니다");
+  const now = scanTree(ws.dir).filter((e) => e.path !== WORKSPACE_MARKER);
+  const bad = now.filter((e) => e.kind === "link" || e.kind === "other").map((e) => e.path);
+  if (bad.length) throw new CandidateRejectedError("후보에 링크·특수 파일이 생겼다(초기 버전은 거부)", bad);
+  const base = new Map(ws.approval.copyEntries.map((e) => [e.path, e]));
+  const changes: Change[] = [];
+  for (const e of now) {
+    const b = base.get(e.path);
+    if (!b) changes.push({ path: e.path, type: "added", after: side(e) });
+    else if (b.kind !== e.kind || b.hash !== e.hash || b.mode !== e.mode) changes.push({ path: e.path, type: "modified", before: side(b), after: side(e) });
+    base.delete(e.path);
+  }
+  for (const b of base.values()) changes.push({ path: b.path, type: "deleted", before: side(b) });
+  changes.sort((a, b) => (a.path < b.path ? -1 : 1));
+  const hashed = changes.map((c) => [c.path, c.type, c.before && [c.before.kind, c.before.hash, c.before.mode], c.after && [c.after.kind, c.after.hash, c.after.mode]]);
+  const frozen: FrozenCandidate = Object.freeze({ ws, changesHash: sha256(JSON.stringify(hashed)), changes: Object.freeze(changes), diff: renderDiff(ws, changes) });
+  FROZEN.add(frozen);
+  return frozen;
+}
+
+/** 고정 후 원본이 바뀌었으면 경고 문구 (P2는 원본에 쓰지 않으므로 경고만, 적용 직전 판정은 P3) */
+export function sourceWarning(ws: VerifiedWorkspace): string | undefined {
+  const now = scanSource(ws.source);
+  if (now.baselineHash === ws.approval.baselineHash) return undefined;
+  const paths = diffEntries(ws.approval.integrityEntries, now.integrityEntries);
+  return `승인 이후 원본이 바뀌었다 (${paths.length}개): ${paths.slice(0, 20).join(", ")}`;
+}
+
+// ---- 표시용 diff (순수 TS: git·사용자 diff 설정을 거치지 않는다) ----
+
+function readNoFollow(abs: string): Buffer {
+  const fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`일반 파일이 아님: ${abs}`);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const textOf = (buf: Buffer): string[] | null => {
+  if (buf.includes(0) || !isUtf8(buf)) return null;
+  const s = buf.toString("utf8");
+  const lines = s.split("\n");
+  if (s.endsWith("\n")) lines.pop();
+  return lines;
+};
+
+type Op = [" " | "-" | "+", string];
+// shortcut: 공통 앞뒤를 뺀 가운데에 O(n·m) LCS. 가운데가 이보다 크면 diff를 생략한다 → 큰 파일 diff가 필요해지면 Myers로
+const MAX_CELLS = 4_000_000;
+
+export function lineOps(a: string[], b: string[]): Op[] | null {
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  const A = a.slice(p, a.length - s);
+  const B = b.slice(p, b.length - s);
+  const n = A.length;
+  const m = B.length;
+  if (n * m > MAX_CELLS) return null;
+  const w = m + 1;
+  const dp = new Uint32Array((n + 1) * w); // dp[i][j] = A[i..]·B[j..]의 LCS 길이
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) dp[i * w + j] = A[i] === B[j] ? dp[(i + 1) * w + j + 1]! + 1 : Math.max(dp[(i + 1) * w + j]!, dp[i * w + j + 1]!);
+  }
+  const ops: Op[] = a.slice(0, p).map((l): Op => [" ", l]);
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) (ops.push([" ", A[i]!]), i++, j++);
+    else if (dp[(i + 1) * w + j]! >= dp[i * w + j + 1]!) ops.push(["-", A[i++]!]);
+    else ops.push(["+", B[j++]!]);
+  }
+  while (i < n) ops.push(["-", A[i++]!]);
+  while (j < m) ops.push(["+", B[j++]!]);
+  for (const l of a.slice(a.length - s)) ops.push([" ", l]);
+  return ops;
+}
+
+export function unifiedHunks(ops: Op[], ctx = 3): string[] {
+  const pos: [number, number][] = [];
+  let ai = 1;
+  let bi = 1;
+  for (const [t] of ops) {
+    pos.push([ai, bi]);
+    if (t !== "+") ai++;
+    if (t !== "-") bi++;
+  }
+  const out: string[] = [];
+  let k = 0;
+  while (k < ops.length) {
+    while (k < ops.length && ops[k]![0] === " ") k++;
+    if (k >= ops.length) break;
+    let last = k;
+    for (let q = k; q < ops.length; q++) {
+      if (ops[q]![0] === " ") continue;
+      if (q - last > 2 * ctx) break;
+      last = q;
+    }
+    const start = Math.max(0, k - ctx);
+    const end = Math.min(ops.length, last + ctx + 1);
+    const slice = ops.slice(start, end);
+    const ac = slice.filter((o) => o[0] !== "+").length;
+    const bc = slice.filter((o) => o[0] !== "-").length;
+    const [as, bs] = pos[start]!;
+    out.push(`@@ -${ac ? as : as - 1},${ac} +${bc ? bs : bs - 1},${bc} @@`, ...slice.map((o) => o[0] + o[1]));
+    k = end;
+  }
+  return out;
+}
+
+function fileDiff(ws: VerifiedWorkspace, c: Change): string[] {
+  const head = [`--- ${c.before?.kind === "file" ? `a/${c.path}` : "/dev/null"}`, `+++ ${c.after?.kind === "file" ? `b/${c.path}` : "/dev/null"}`];
+  const out: string[] = [];
+  if (c.before && c.after && c.before.mode !== c.after.mode) out.push(`모드 ${c.before.mode.toString(8)} → ${c.after.mode.toString(8)}`);
+  if (c.before?.kind === "dir" || c.after?.kind === "dir") {
+    if (c.before?.kind !== c.after?.kind) out.push(c.after?.kind === "dir" ? "폴더 생김" : "폴더 없어짐");
+    if (c.before?.kind !== "file" && c.after?.kind !== "file") return [`=== ${c.path}`, ...out];
+  }
+  if (c.before?.kind === "file" && c.after?.kind === "file" && c.before.hash === c.after.hash) return [`=== ${c.path}`, ...out];
+  const a = c.before?.kind === "file" ? readNoFollow(join(ws.snapshotDir, c.path)) : Buffer.alloc(0);
+  const b = c.after?.kind === "file" ? readNoFollow(join(ws.dir, c.path)) : Buffer.alloc(0);
+  const at = textOf(a);
+  const bt = textOf(b);
+  if (!at || !bt) return [...head, ...out, `바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`];
+  const ops = lineOps(at, bt);
+  if (!ops) return [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`];
+  const hunks = unifiedHunks(ops);
+  if (!hunks.length) out.push("끝 줄바꿈만 바뀜");
+  return [...head, ...out, ...hunks];
+}
+
+function renderDiff(ws: VerifiedWorkspace, changes: Change[]): string {
+  return changes.map((c) => fileDiff(ws, c).join("\n")).join("\n");
+}

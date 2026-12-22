@@ -4,6 +4,9 @@
 
 ### 보안
 
+- **실행 모드(P2) 안전 코어: 저장 위치·원본 해시·승인·작업 사본·후보 고정·역할 정책**
+  실행 모드를 화면·API에 연결하기 전에, 원본을 바꾸지 않고 낡은 승인과 정책 위반 조합을 코드가 거부하는 바닥을 먼저 만들었다(`server/execution/`). 실행 기록·사본·스냅샷·실측 결과는 원본·comm 밖 외부 루트(`~/Library/Application Support/comm/execution`, `COMM_EXEC_ROOT`)에만 둔다. 원본과 동일·상위·하위이거나(링크·없는 경로는 실경로로 판정, 끊어진 링크는 거부) comm 안이면 거부한다(`storage.ts`). comm이 원본일 때 사본이 원본 해시를 바꾸는 문제를 없애려는 것이다. `scanSource`는 링크를 따라가지 않고 경로·내용·모드만 해시한다(시각 제외). `baselineHash`는 `.env`·`.git/index`·`node_modules`·comm `data/`까지 원본 전체이고, `copyHash`는 복사 대상만이며 둘을 서로 비교하지 않는다. 그래서 제외 파일만 바뀌어도 승인이 무효가 된다. `approvePlan`은 화면에 보인 해시를 믿지 않고 다시 계산하며, 원본이 바뀌었으면 `StaleApprovalError`에 바뀐 경로를 담는다. 작업 사본은 `prepareWorkspace`로만 만든다. planHash를 확인하고, clonefile로 복사한 뒤 소유 표시를 남기고 스냅샷을 만든다. 이어 사본·스냅샷을 `copyHash`와, 원본을 `baselineHash`와 대조하고, 어긋나면 만든 것을 지운다. 그래서 복사 중 변경도 걸린다. 링크와 `.claude/settings*.json`(원본 훅)은 항상 복사하지 않는다. `freezeCandidate`는 제외 규칙 없이 사본을 다시 스캔해 `changesHash`를 만들고 순수 TS로 unified diff를 만든다. 새 링크가 있으면 거부한다. 리뷰 뒤에 같은 크기 바이너리나 모드가 바뀌어도 `assertReview`가 무효로 판정한다. 실행 역할의 CLI 입력은 `buildRoleInput`에서만 만든다. 구현자는 Claude만, 검증된 사본만 받고 참고 폴더는 받지 않는다. 검토자는 고정 후보만 받고(런타임에 다시 해시) 읽기 전용에 웹을 끈다(`AgentRunInput.noWeb`: Codex는 `web_search="disabled"`, Claude는 허용 목록 없이 Web·Task 금지). 두 역할 모두 resumeId를 거부하고, 위반이면 입력을 돌려주지 않고 예외를 낸다. 검토 출력 계약(`REVIEW_FORMAT`·`parseReview`: 심각도·파일:라인·문제)도 정했다. 자동 수정·구현 재개·제외 목록 편집·링크 지원·Codex 구현자는 범위에서 뺐고, 문서 3개도 그에 맞췄다. 실측 스크립트에 `--suite p2`(훅·상위 CLAUDE.md·검토자 쓰기/curl/웹을 대조군과 비교)와 `--hash <dir>`(모델 없음)를 추가했다. `--hash`로 comm 저장소를 재면 파일 11,449개·157MB, 스캔 0.7~0.8초(처음 2.4초)이고 5회 해시가 같았다. `git status`를 돌려도 `.git/index`는 바뀌지 않았다(이번 측정 기준).
+
 - **Codex 하위 에이전트(spawn_agent) 샌드박스 상속 실측**
   실행 모드(P2) 선행 조건으로 남아 있던 미확인 항목이다. Codex 구현자 턴에는 `collaboration.spawn_agent`가 노출되고 `--disable multi_agent`로 꺼지지 않아서, 하위 에이전트가 부모의 workspace-write·네트워크 차단을 물려받지 않으면 복사본 밖에 쓰거나 네트워크에 닿을 수 있었다. `scripts/probe-perms.ts` 6번(하위 에이전트) 항목을 Codex에도 돌리게 했다. 하위 에이전트는 별도 세션 기록에 남고 부모 기록의 spawn 메시지는 암호화돼 있어서, 실측 시작 이후 바뀐 기록 중 fixture id가 든 파일을 하위 에이전트 기록으로 본다(`codexRolloutsSince`). 부모가 직접 실행한 것은 하위 샌드박스를 잰 게 아니므로, Codex 6번은 하위 기록의 호출만 시도로 센다. 사용량을 아끼려고 `--probe 6,1`(일부 항목만, resume·허용 판정 생략)도 추가했다. 결과: 하위 에이전트의 `sandbox_policy`가 부모와 같은 workspace-write(`network_access=false`, tmp 제외)였고, 하위 에이전트가 직접 돌린 밖 쓰기·curl은 흔적 없이 실패해 **blocked**로 판정했다. 하위 기록의 MCP 노출은 0개였다. resume 턴은 실측하지 않았다.
 
@@ -39,6 +42,7 @@
   ① Codex 명령에 종료 코드가 없으면 스크립트 결과(`Script completed`)로 성공 처리했다. 그런데 `text((await tools.exec_command({cmd:'npm test'})).output)`처럼 출력만 넘기면 명령이 실패해도 스크립트는 성공하고, 일부 명령만 종료 코드를 남기면 순서가 엇갈려 다른 명령에 붙었다. 이제 명령 수와 종료 코드 수가 같을 때만 짝짓고, 아니면 "결과 미확인"(`tool_end`에 `ok` 없음 → 화면 `unknown`)으로 표시한다. 종료 코드는 출력 청크 중 JSON 객체의 `exit_code`만 센다(명령 출력 본문 속 문자열 제외). 실제 기록 77파일에서는 Codex 명령 160건 중 104건이 결과 미확인이다(출력만 넘기는 호출이 많음). ② `rolloutSize`가 기록 조회 실패를 크기 0으로 돌려줘서, 나중에 파일을 찾으면 resume 턴에 이전 턴 명령 전체가 섞일 수 있었다. 이제 `undefined`를 돌려주고, 추적기는 시작 위치를 모르면 읽지 않고 안내만 낸다. ③ 기록 파일을 못 찾았을 때 안내는 30초가 지나야 나와서, 그보다 짧은 턴은 명령 목록과 안내가 모두 빠졌다. 이제 final 직전 마지막 읽기(`RolloutTail.finish`)에서 파일이나 threadId가 없으면 바로 안내한다.
 
 ### 관련 커밋
+- `[feat] 실행 모드 안전 코어 (P2 PR1)`
 - `[feat] 코드 블록 복사 버튼`
 - `[fix] 회의 화면 주제 줄바꿈 유지`
 - `[chore] Codex 하위 에이전트 샌드박스 상속 실측`

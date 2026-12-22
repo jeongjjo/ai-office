@@ -21,8 +21,11 @@ export function buildClaudeArgs(input: Omit<AgentRunInput, "signal" | "cwd">, mo
         // Edit/Write를 --allowedTools에 넣지 않는다: 경로 없는 허용 규칙은 Read처럼 cwd 밖까지 열 수 있다
         ["--permission-mode", "acceptEdits",
          "--disallowedTools", "Bash", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]
-      : ["--allowedTools", "WebSearch", "WebFetch",
-         "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit"]),
+      : input.noWeb
+        ? // 검토자: 읽기 전용 + 웹 끔. 하위 에이전트(Task·Agent)도 막는다 (상위 금지 목록이 상속되는지 미실측)
+          ["--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch", "Task", "Agent"]
+        : ["--allowedTools", "WebSearch", "WebFetch",
+           "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit"]),
     "--append-system-prompt", input.systemPrompt,
   ];
   // --add-dir 폴더는 Read 허용 없이도 읽히고, 그 밖은 계속 거부된다 (실측)

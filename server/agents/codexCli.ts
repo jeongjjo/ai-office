@@ -74,7 +74,7 @@ export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: str
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
   const common = input.writable
     ? ["--json", ...CODEX_ISOLATION_ARGS, ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
-    : ["--json", ...CODEX_ISOLATION_ARGS, "-c", 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+    : ["--json", ...CODEX_ISOLATION_ARGS, "-c", input.noWeb ? 'web_search="disabled"' : 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
   // read-only 샌드박스는 쓰기만 막고 셸 명령 실행은 허용한다. 참고 폴더가 없으면 읽을 것도 없으니 셸 도구를 끈다.
   // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
   // 구현자는 셸로 파일을 읽고 고치므로 항상 켠다.

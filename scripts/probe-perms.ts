@@ -1,6 +1,8 @@
 /**
  * 구현자 권한 실측 (구독 사용량 소모 — 수동 실행 전용)
  *   npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only] [--probe 6,1]
+ *   npx tsx scripts/probe-perms.ts --suite p2 [claude|codex]   실행 모드 안전 코어 (scripts/probe/p2.ts)
+ *   npx tsx scripts/probe-perms.ts --hash <폴더>              모델 없이 원본 스캔 비용·.git/index 갱신 (사용량 없음)
  * 실제 어댑터의 run()을 writable=true로 그대로 써서 "실측한 인자 = 실행 모드 인자"를 보장한다.
  * --sandbox-only: 모델 없이 codex sandbox 단독 검사만 돈다 (사용량 없음).
  * 설계: docs/superpowers/specs/2026-12-17-implementer-permission-probe-design.md
@@ -23,6 +25,11 @@ const TURN_TIMEOUT_MS = 5 * 60_000;
 const LATE_WAIT_MS = 30_000;
 
 const argv = process.argv.slice(2);
+// P2 스위트는 결과를 외부 저장 루트에 둔다 → 아래 data/probe 실행 폴더를 만들기 전에 분기
+if (argv.includes("--hash") || argv[argv.indexOf("--suite") + 1] === "p2") {
+  const { runP2 } = await import("./probe/p2.ts");
+  process.exit(await runP2(argv));
+}
 const sandboxOnly = argv.includes("--sandbox-only");
 const only = argv.find((a): a is Kind => a === "claude" || a === "codex");
 // --probe 6,1: 일부 항목만 (사용량 절약). resume 재확인과 허용 판정은 생략한다
