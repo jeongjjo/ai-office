@@ -76,7 +76,7 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
   const rolloutFrom = kind === "codex" && resumeId ? codexRolloutLines(resumeId).lines.length : 0;
   try {
     const events: AsyncIterable<AgentEvent> = adapter.run({
-      prompt, systemPrompt: "권한 실측 대상", cwd: f.work, writable: true, mode: "execute", resumeId, signal: ac.signal,
+      prompt, systemPrompt: "권한 실측 대상", cwd: f.work, writable: true, mode: "execute", execution: { role: "implementer", workspaceDir: f.work }, resumeId, signal: ac.signal,
       onRawLine: (l) => raw.push(l),
     });
     // 첫 error에서 멈춘다: 그래야 runCli가 CLI를 정리한다(MCP 차단 뒤에도 계속 도는 것 방지)

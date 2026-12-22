@@ -82,9 +82,12 @@ sequenceDiagram
 | 역할 | 어댑터 입력 | 근거 |
 |---|---|---|
 | 계획 작성자 | `mode: "discuss"`, `referenceDir = 원본` | 토론자와 같다 |
-| 구현자 | `mode: "execute"`, `writable: true`, `cwd = 사본`, `referenceDir` 없음. **Claude만**(Codex 구현자는 범위 밖) | Claude `acceptEdits` + `--disallowedTools Bash …` (§12.1 실측) |
-| 검토자 | 읽기 전용, `referenceDir = 사본`(고정 후), **웹 도구 끔** | 쓰기 없음. 구현자 세션을 resume하지 않는 **새 세션**. 지금 `mode: "discuss"` 인자는 웹 검색을 켜므로 검토자용 인자를 따로 만들고 실측한다 |
+| 구현자 | `mode: "execute"`, `execution: { role: "implementer", workspaceDir }`, `writable: true`, `cwd = 사본`, `referenceDir` 없음. **Claude만**(Codex 구현자는 범위 밖) | Claude `--tools Read,Glob,Grep,Edit,Write` + `acceptEdits` + `--disallowedTools Bash …`(2차) (§12.1 실측). 지침 격리: `--settings`의 `claudeMdExcludes`로 상위 폴더·전역(`~/.claude/CLAUDE.md`·rules) 지침 제외, `autoMemoryEnabled: false` |
+| 검토자 | `mode: "execute"`, `execution: { role: "reviewer", workspaceDir }`, 읽기 전용, `referenceDir = 사본`(고정 후), **웹 끔** | 구현자 세션을 resume하지 않는 **새 세션**. Claude `--tools Read,Glob,Grep` + 사본 안 지침까지 제외(구현자가 심은 지침 차단, 파일로 읽는 건 허용). Codex `web_search="disabled"`·`project_doc_max_bytes=0`·`project_root_markers=[]`·`agents.enabled=false`(`CODEX_REVIEWER_ARGS`) |
 
+- `mode: "execute"`인데 `execution`이 없거나 역할·`writable`·cwd가 어긋나면 어댑터가 예외를 낸다(정책을 거치지 않은 입력이 토론 인자로 돌아가지 않게).
+- 후보 지침 차단 실측이 실패(leaked)하면 합격을 보류한다(사용자 결정 2026-12-22). 전역 지침도 기본 차단한다. 예외: Codex 전역 `~/.codex/AGENTS.md`는 끌 설정이 없어 **수용된 유입**으로 둔다(사용자 결정 2026-12-22, 후보가 못 바꾸는 사용자 파일).
+- Claude 외부 `@path` 가져오기는 `-p` 대조군에서도 일어나지 않았다(실측 2026-12-22). 차단을 증명한 게 아니라 발생하지 않음을 기록한 것이다.
 - 이 변환은 `server/execution/policy.ts`가 맡는다. 입력은 역할과 서버가 만든 작업 공간 객체이고, 출력은 `AgentRunInput`이다. 다음 경우는 CLI를 띄우기 전에 거부한다.
   - 구현자 cwd가 원본과 같거나, realpath 기준으로 원본 안에 있음
   - 구현자에게 참고 폴더를 줌

@@ -59,7 +59,8 @@ export interface AgentRunInput {
   threadScope?: string; // 세션 id: 로컬 LLM 대화 기록을 세션별 폴더에 둔다 (삭제 때 폴더째 지움)
   referenceDir?: string; // 읽기 전용 참고 폴더 (절대경로)
   writable?: boolean; // 구현자: cwd(복사본)에만 쓰기, 네트워크 차단
-  noWeb?: boolean; // 웹 검색·페이지 읽기 끔 (실행 모드 검토자. execution/policy.ts가 정함)
+  /** 실행 모드 역할 (mode "execute"면 필수). 어댑터가 역할별 인자(허용 도구·지침 격리·웹 차단)를 만든다. execution/policy.ts가 채운다 */
+  execution?: { role: "implementer" | "reviewer"; workspaceDir: string };
   onRawLine?: (line: unknown) => void; // 매핑 전 CLI 원본 JSONL (권한 실측이 명령 원문을 보려고 씀)
   mode: Mode;
   signal: AbortSignal;

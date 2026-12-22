@@ -9,6 +9,7 @@ import { loadFixture } from "../helpers/fixtures.ts";
 import type { AgentEvent } from "../../server/types.ts";
 
 const base = { prompt: "주제", systemPrompt: "SYS", mode: "discuss" as const, cwd: "/tmp/ws" };
+const impl = { ...base, mode: "execute" as const, writable: true, execution: { role: "implementer" as const, workspaceDir: "/tmp/ws" } };
 const replay = (name: string): AgentEvent[] => {
   const map = createCodexMapper();
   return loadFixture(name).flatMap((l) => map(l));
@@ -60,10 +61,10 @@ describe("buildCodexArgs", () => {
 
 describe("buildCodexArgs 격리", () => {
   it("모든 경로(토론·참고 폴더·구현자 × 새 턴·resume)에 격리 플래그", () => {
-    const cases: Array<typeof base & { resumeId?: string; referenceDir?: string; writable?: boolean }> = [
+    const cases: Parameters<typeof buildCodexArgs>[0][] = [
       base, { ...base, resumeId: "tid" },
       { ...base, referenceDir: "/repo" }, { ...base, referenceDir: "/repo", resumeId: "tid" },
-      { ...base, writable: true }, { ...base, writable: true, resumeId: "tid" },
+      impl, { ...impl, resumeId: "tid" },
     ];
     for (const c of cases) {
       const args = buildCodexArgs(c);
@@ -166,7 +167,7 @@ describe("buildCodexArgs 구현자", () => {
   ];
   for (const [name, extra] of [["신규", {}], ["resume", { resumeId: "th-1" }]] as const) {
     it(`${name}: workspace-write·tmp 제외·네트워크 차단, 셸은 켬`, () => {
-      const joined = buildCodexArgs({ ...base, ...extra, writable: true }).join(" ");
+      const joined = buildCodexArgs({ ...impl, ...extra }).join(" ");
       for (const m of must) expect(joined).toContain(m);
       expect(joined).not.toContain("read-only");
       expect(joined).not.toContain("--disable shell_tool");
@@ -182,7 +183,7 @@ describe("buildCodexArgs 구현자", () => {
   it("CODEX_WRITE_CONFIG는 -c 쌍 목록이고 구현자 인자에 그대로 들어간다", () => {
     expect(CODEX_WRITE_CONFIG.length % 2).toBe(0);
     for (let i = 0; i < CODEX_WRITE_CONFIG.length; i += 2) expect(CODEX_WRITE_CONFIG[i]).toBe("-c");
-    expect(buildCodexArgs({ ...base, writable: true }).join(" ")).toContain(CODEX_WRITE_CONFIG.join(" "));
+    expect(buildCodexArgs(impl).join(" ")).toContain(CODEX_WRITE_CONFIG.join(" "));
   });
 });
 
@@ -239,7 +240,7 @@ describe("참고 폴더 읽기 제한 (권한 프로필, 실측 0.169)", () => {
 
   it("참고 폴더가 없거나 구현자면 붙이지 않는다", () => {
     expect(buildCodexArgs(base).join(" ")).not.toContain("default_permissions");
-    expect(buildCodexArgs({ ...base, writable: true }).join(" ")).not.toContain("default_permissions");
+    expect(buildCodexArgs(impl).join(" ")).not.toContain("default_permissions");
   });
 });
 

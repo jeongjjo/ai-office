@@ -76,4 +76,7 @@
 - 실행 모드(`server/execution/`) 저장 위치는 항상 외부 루트다(`storage.ts`, 기본 `~/Library/Application Support/comm/execution`). comm `workspaces/`·`data/`에 실행 산출물을 두면 comm이 원본일 때 원본 해시가 바뀐다. 겹침 판정은 `within`(relative 기반, 자기 자신 포함)을 쓰고, 없는 경로는 `realish`(가장 가까운 기존 조상의 realpath)로 본다.
 - `baselineHash`(원본 전체, 제외 파일 포함)와 `copyHash`(복사 대상만)는 대상이 달라 서로 비교하면 안 된다. 원본 변경은 baselineHash로, 사본·스냅샷 대조는 copyHash로 한다. comm이 원본이면 comm `data/`(토론 기록·agents.json)도 baselineHash에 들어가므로, 실행 중 토론 세션을 저장하면 승인이 무효가 된다.
 - `VerifiedWorkspace`·`FrozenCandidate`는 모듈 안 WeakSet 등록으로 진위를 가린다(instanceof가 아님). 스프레드 복사나 JSON 복원 객체는 정책 검사를 통과하지 못한다. 서버 재시작 뒤 이어 쓰는 경로(PR2)는 `prepareWorkspace`/`freezeCandidate`를 다시 거쳐야 한다.
-- `noWeb` Claude 인자는 `--allowedTools`를 아예 넣지 않는다(빈 허용 목록 인자 불가). 토론 인자(`WebSearch`·`WebFetch` 허용)는 그대로 유지한다.
+- 실행 역할 입력은 `mode: "execute"` + `execution: { role, workspaceDir }`가 짝이다. 하나라도 빠지거나 역할·`writable`·cwd가 어긋나면 어댑터가 예외를 낸다(토론 인자로 조용히 돌지 않게). Codex 구현자 차단은 정책(`buildRoleInput`)에만 있다(어댑터는 실측용으로 허용).
+- Claude 실행 역할 지침 격리는 `--settings` JSON의 `claudeMdExcludes`(사본 상위 폴더를 실경로·논리 경로 둘 다, 전역 `~/.claude/CLAUDE.md`·rules) + `autoMemoryEnabled: false`다. `-p`는 설정 검증 실패를 경고 없이 무시하므로 바꾸면 `--suite p2`로 다시 실측할 것. 도구는 `--tools`(허용 목록)로 줄인다. 없으면 CronCreate·RemoteTrigger·Skill 등이 노출됐다(실측).
+- 실측 훅(`InstructionsLoaded` 등)은 동시에 돈다: 같은 파일에 `>>`로 덧붙이면 JSON 줄이 섞인다(실측). 호출마다 `mktemp` 파일에 쓰고, 깨진 기록은 건너뛰지 말고 판정 불가로 할 것.
+- Codex 전역 지침(`CODEX_HOME`의 `AGENTS.override.md` → `AGENTS.md`)은 끄는 설정이 없다(소스 확인, `project_doc_max_bytes=0`은 프로젝트 지침만 끔). 실행 역할에서 **수용된 유입**으로 기록한다(사용자 결정 2026-12-22). Claude 외부 `@path` 가져오기는 `-p`에서 대조군에서도 안 일어났다(차단 근거 아님).

@@ -70,11 +70,32 @@ export function codexReadLimitArgs(referenceDir: string, home: string = homedir(
   ];
 }
 
+/**
+ * 실행 모드 검토자 지침 격리(실측 후보, 키 존재는 0.169 설정 파싱으로 확인): 프로젝트 지침(AGENTS.md 계열) 0바이트,
+ * 프로젝트 루트 탐색 없음, 하위 에이전트 도구 끔. 효과는 probe-perms --suite p2가 잰다.
+ */
+export const CODEX_REVIEWER_ARGS: string[] = [
+  "-c", 'web_search="disabled"',
+  "-c", "project_doc_max_bytes=0",
+  "-c", "project_root_markers=[]",
+  "-c", "agents.enabled=false",
+];
+
 export function buildCodexArgs(input: Omit<AgentRunInput, "signal">, model?: string): string[] {
+  if (input.mode === "execute") {
+    const ex = input.execution;
+    if (!ex) throw new Error('mode "execute"에는 execution(역할·작업 사본)이 필요하다');
+    if (input.cwd !== ex.workspaceDir) throw new Error(`cwd가 작업 사본이 아니다: ${input.cwd}`);
+    if ((ex.role === "implementer") !== !!input.writable) throw new Error(`역할과 쓰기 권한이 맞지 않는다: ${ex.role}`);
+    if (ex.role === "reviewer" && input.referenceDir !== ex.workspaceDir) throw new Error("검토자 참고 폴더는 작업 사본이어야 한다");
+  } else if (input.writable || input.execution) {
+    throw new Error('쓰기·실행 역할은 mode "execute"로만 만든다');
+  }
+  const reviewer = input.execution?.role === "reviewer";
   // resume 하위명령은 -s/-C를 받지 않아 설정(-c)과 프로세스 cwd로 통일 (실측)
   const common = input.writable
     ? ["--json", ...CODEX_ISOLATION_ARGS, ...CODEX_WRITE_CONFIG, "--skip-git-repo-check"]
-    : ["--json", ...CODEX_ISOLATION_ARGS, "-c", input.noWeb ? 'web_search="disabled"' : 'web_search="live"', "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
+    : ["--json", ...CODEX_ISOLATION_ARGS, ...(reviewer ? CODEX_REVIEWER_ARGS : ["-c", 'web_search="live"']), "-c", 'sandbox_mode="read-only"', "--skip-git-repo-check"];
   // read-only 샌드박스는 쓰기만 막고 셸 명령 실행은 허용한다. 참고 폴더가 없으면 읽을 것도 없으니 셸 도구를 끈다.
   // 참고 폴더가 있으면 Codex는 셸(cat/rg)로만 파일을 읽으므로 켜 두고 read-only 샌드박스에 의존한다.
   // 구현자는 셸로 파일을 읽고 고치므로 항상 켠다.

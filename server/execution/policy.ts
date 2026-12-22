@@ -2,7 +2,8 @@
  * 실행 모드 역할 → CLI 입력. 실행 역할의 AgentRunInput은 여기서만 만든다(HTTP 요청은 writable을 고를 수 없다).
  * 정책 위반 조합은 입력을 돌려주지 않고 예외: CLI를 띄우기 전에 막는다. 타입이 막아도 런타임에 다시 검사한다(외부 입력·JSON 경유 대비).
  * - 구현자: Claude CLI만(Codex 구현자는 범위 밖), VerifiedWorkspace만, 참고 폴더 없음, resume 없음.
- * - 검토자: 고정 후보(FrozenCandidate)만, 고정 뒤 바뀌었으면 거부, 읽기 전용 + 웹 끔, resume 없음(구현자 세션을 잇지 않는 새 세션).
+ * - 검토자: 고정 후보(FrozenCandidate)만, 고정 뒤 바뀌었으면 거부, resume 없음(구현자 세션을 잇지 않는 새 세션).
+ * 두 역할 모두 mode "execute" + execution: 어댑터가 역할별 허용 도구·지침 격리·웹 차단을 만든다(빠지면 어댑터가 예외).
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -50,19 +51,19 @@ function checkWorkspace(ws: unknown): VerifiedWorkspace {
 export function buildRoleInput(req: RoleRequest): AgentRunInput {
   if (req.resumeId !== undefined) throw new PolicyError(`${req.role}는 이전 세션을 이어받지 않는다 (resumeId 거부)`);
   if (req.referenceDir !== undefined) throw new PolicyError(`${req.role}에게 참고 폴더를 줄 수 없다`);
-  const base = { prompt: req.prompt, signal: req.signal, noWeb: true as const };
+  const base = { prompt: req.prompt, signal: req.signal, mode: "execute" as const };
   if (req.role === "implementer") {
     // 구현자 권한 실측(scripts/probe-perms.ts)을 통과한 조합만. Codex 구현자는 이번 범위 밖
     if (req.agent.adapter !== "claude-cli") throw new PolicyError(`구현자로 쓸 수 없는 어댑터: ${req.agent.adapter}`);
     const ws = checkWorkspace(req.workspace);
-    return { ...base, systemPrompt: req.systemPrompt, cwd: ws.dir, writable: true, mode: "execute" };
+    return { ...base, systemPrompt: req.systemPrompt, cwd: ws.dir, writable: true, execution: { role: "implementer", workspaceDir: ws.dir } };
   }
   if (req.role === "reviewer") {
     if (req.agent.adapter !== "claude-cli" && req.agent.adapter !== "codex-cli") throw new PolicyError(`파일을 읽을 수 없는 어댑터: ${req.agent.adapter}`);
     if (!isFrozenCandidate(req.candidate)) throw new PolicyError("freezeCandidate가 고정한 후보가 아니다");
     const ws = checkWorkspace(req.candidate.ws);
     if (freezeCandidate(ws).changesHash !== req.candidate.changesHash) throw new StaleApprovalError("고정 이후 후보가 바뀌었다");
-    return { ...base, systemPrompt: `${req.systemPrompt}\n\n${REVIEW_FORMAT}`, cwd: ws.dir, referenceDir: ws.dir, mode: "discuss" };
+    return { ...base, systemPrompt: `${req.systemPrompt}\n\n${REVIEW_FORMAT}`, cwd: ws.dir, referenceDir: ws.dir, execution: { role: "reviewer", workspaceDir: ws.dir } };
   }
   throw new PolicyError(`알 수 없는 역할: ${(req as { role: unknown }).role}`);
 }
