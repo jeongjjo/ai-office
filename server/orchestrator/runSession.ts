@@ -2,7 +2,7 @@ import type { AgentAdapter, Participant, Role, SessionEvent, SessionStatus } fro
 import { buildFallbackPrompt, buildIndependentPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt } from "./prompts.ts";
 import { pickSummarizer } from "./participants.ts";
 import { consensusCap, parseAgreement } from "./consensus.ts";
-import type { Followup, History, Said } from "./history.ts";
+import { interleave, type Directive, type Followup, type History, type Said } from "./history.ts";
 import type { RetryMode, RetryPlan } from "./retry.ts";
 
 export interface RunSessionOptions {
@@ -29,6 +29,8 @@ export interface RunSessionOptions {
   untilConsensus?: boolean;
   /** 사용자 "지금 결론 내기": 턴 사이에 확인한다 (진행 중인 발언은 끝까지) */
   shouldConclude?: () => boolean;
+  /** 진행 중 사용자 지시 대기열을 비우고 돌려준다. 순차 턴 직전·결론 직전에만 부른다 (독립 라운드 중엔 쌓아 둔다) */
+  takeDirectives?: () => string[];
   /** 턴이 새 CLI 세션 id를 돌려줄 때마다 호출 (영속화용) */
   onResume?: (slotId: string, resumeId: string) => void;
 }
@@ -76,6 +78,15 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   // 독립 라운드는 서로 못 봤으므로 "본 위치"를 라운드 시작점(0)으로 둔다 → 2라운드에 상대 1라운드 발언이 모두 간다
   transcript.forEach((m, i) => lastSpokeAt.set(m.slotId, isIndependent(m.round) ? 0 : i + 1));
   const previousResult = prior?.previousResult;
+  /** 지금까지의 사용자 지시 (기록 복원분 + 이번 실행). 각자 마지막 발언 위치 이후 것만 다음 턴에 받는다 */
+  const directives: Directive[] = [...(prior?.directives ?? [])];
+  /** 대기 지시를 이벤트로 남기고 현재 위치(transcript 길이)에 둔다 */
+  const flushDirectives = (round: number) => {
+    for (const text of opts.takeDirectives?.() ?? []) {
+      emit({ type: "directive", text, round });
+      directives.push({ text, round, position: transcript.length });
+    }
+  };
   // 재시도: 끊긴 구간의 질문은 이미 history.followups에 들어 있다
   const followups: Followup[] = resume ? [...resume.history.followups, { question: resume.question, startRound }] : [...(retry?.history.followups ?? [])];
   const segmentQuestion = resume?.question ?? retry?.plan.question;
@@ -221,9 +232,10 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
           emit({ type: "rounds_end", reason: "user", round: transcript.at(-1)!.round });
           break rounds;
         }
+        flushDirectives(round);
         emit({ type: "turn_start", slotId: p.slotId, agentId: p.agentId, round, role: p.role });
         const since = lastSpokeAt.get(p.slotId) ?? 0;
-        const newMessages = transcript.slice(since).filter((m) => m.slotId !== p.slotId);
+        const newMessages = interleave(transcript, directives, since).filter((m) => !("slotId" in m) || m.slotId !== p.slotId);
         const followup =
           (resume && local === 1) || (retry && needsQuestion(p.slotId))
             ? { question: segmentQuestion!, previousResult, earlier: unseenFollowups(p.slotId) }
@@ -231,7 +243,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         const text = await speak(
           p,
           buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup, untilConsensus }),
-          () => buildFallbackPrompt({ participant: p, round: local, totalRounds: rounds, topic, transcript, followups, previousResult, untilConsensus }),
+          () => buildFallbackPrompt({ participant: p, round: local, totalRounds: rounds, topic, transcript, followups, previousResult, untilConsensus, directives }),
         );
         transcript.push({ slotId: p.slotId, label: p.label, role: p.role, round, text });
         lastSpokeAt.set(p.slotId, transcript.length);
@@ -248,8 +260,11 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
 
     if (signal.aborted) throw new Stop("stopped");
     const summarizer = pickSummarizer(participants);
+    // 마지막 턴 중에 온 지시는 결론에만 반영된다. flush와 summary_start 사이에 await를 두지 말 것:
+    // SessionManager가 summary_start에서 지시 접수를 닫으므로 그 사이에 들어온 지시는 유실된다
+    flushDirectives(transcript.at(-1)?.round ?? startRound);
     emit({ type: "summary_start", slotId: summarizer.slotId });
-    const summaryPrompt = buildSummaryPrompt({ topic, transcript, followups, previousResult });
+    const summaryPrompt = buildSummaryPrompt({ topic, transcript, followups, previousResult, directives });
     const result = await speak(summarizer, summaryPrompt, () => summaryPrompt);
     emit({ type: "session_end", status: "done", result });
     return { status: "done", result };

@@ -209,3 +209,25 @@ describe("독립 1라운드", () => {
     expect(events.some((e) => e.type === "turn_end")).toBe(false);
   });
 });
+
+describe("독립 1라운드와 진행 중 지시", () => {
+  it("독립 1라운드 중 넣은 지시는 2라운드 첫 턴 직전에 저장되고 2라운드 전원에게 간다", async () => {
+    const t = { active: 0, max: 0 };
+    const q: string[] = [];
+    const a = new Tracked("a", t, (i, n) => {
+      if (n === 0) q.push("X");
+      return text("A")(i, n);
+    });
+    const b = new Tracked("b", t, text("B"));
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")], { takeDirectives: () => q.splice(0) });
+    expect((await promise).status).toBe("done");
+    const d = events.findIndex((e) => e.type === "directive");
+    expect(events[d]).toEqual({ type: "directive", text: "X", round: 2 });
+    expect(events.slice(0, d).filter((e) => e.type === "turn_end")).toHaveLength(2);
+    expect(events[d + 1]).toMatchObject({ type: "turn_start", round: 2 });
+    expect(b.calls[0].prompt).not.toContain("📣");
+    expect(a.calls[1].prompt).toContain("📣 사용자 지시: X");
+    expect(b.calls[1].prompt).toContain("📣 사용자 지시: X");
+  });
+});
+
