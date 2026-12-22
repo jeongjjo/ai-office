@@ -21,10 +21,16 @@ export const MAX_DIRECTIVE_LENGTH = 2000;
 const ROUNDS_ERROR = "라운드는 1~5 사이 정수여야 합니다";
 const validRounds = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 5;
 
-/** 무제한·합의 모드면 rounds 대신 상한(50·10)을 쓰고, 아니면 1~5 검증 */
-function parseRounds(body: any): { rounds: number; untilConsensus?: true } | string {
+/** 무제한·합의·라운드마다 확인이면 rounds 대신 상한(50·10·50)을 쓰고, 아니면 1~5 검증 */
+function parseRounds(body: any): { rounds: number; untilConsensus?: true; confirmEachRound?: true } | string {
   if (body.untilConsensus !== undefined && typeof body.untilConsensus !== "boolean") return "untilConsensus는 true/false여야 합니다";
   if (body.unlimited !== undefined && typeof body.unlimited !== "boolean") return "unlimited는 true/false여야 합니다";
+  if (body.confirmEachRound !== undefined && typeof body.confirmEachRound !== "boolean") return "confirmEachRound는 true/false여야 합니다";
+  // 라운드마다 확인: 사용자가 라운드마다 정한다 (숨은 상한 50). 합의 판정과 섞지 않는다
+  if (body.confirmEachRound) {
+    if (body.untilConsensus || body.unlimited) return "라운드마다 확인은 합의·무제한 모드와 함께 쓸 수 없습니다";
+    return { rounds: UNLIMITED_ROUNDS, confirmEachRound: true };
+  }
   // 무제한: 합의하거나 결론 요청할 때까지 (숨은 상한 50)
   if (body.unlimited) return { rounds: UNLIMITED_ROUNDS, untilConsensus: true };
   if (body.untilConsensus) return { rounds: MAX_CONSENSUS_ROUNDS, untilConsensus: true };

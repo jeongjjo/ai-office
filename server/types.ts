@@ -79,7 +79,8 @@ export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interru
 
 export type SessionEvent =
   /** independentFirst: 1라운드는 서로 안 보고 각자 답한다 (동시 실행 상한 안에서 병렬) */
-  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true; independentFirst?: true }
+  /** confirmEachRound: 라운드마다 멈춰 사용자 선택을 기다린다 (rounds = 숨은 상한 50, untilConsensus와 함께 쓰지 않음) */
+  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true; independentFirst?: true; confirmEachRound?: true }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }
@@ -90,7 +91,10 @@ export type SessionEvent =
   /** 결론으로 넘어가는 이유 (숫자 모드 정상 종료는 기록하지 않음) */
   | { type: "rounds_end"; reason: "consensus" | "max" | "user"; round: number }
   | { type: "summary_start"; slotId: string }
-  | { type: "followup_start"; question: string; rounds: number; startRound: number; untilConsensus?: true }
+  | { type: "followup_start"; question: string; rounds: number; startRound: number; untilConsensus?: true; confirmEachRound?: true }
+  /** 라운드마다 확인: 라운드가 끝나 사용자 선택을 기다림 (session_end 아님, 세션은 running) / 계속을 골라 다음 라운드로 */
+  | { type: "round_pause"; round: number }
+  | { type: "round_resume"; round: number }
   /** 진행 중 사용자 지시: 순차 턴 직전·결론 직전에 저장된다. round = 반영될 라운드(결론 시점이면 마지막 라운드). 위치는 앞선 turn_end 수로 복원 */
   | { type: "directive"; text: string; round: number }
   /** 실패·중단 세션 재시도: resume = 끊긴 발언부터, conclude = 여기까지로 결론 */
@@ -113,6 +117,7 @@ export interface SessionMeta {
   participants: Participant[];
   rounds: number; // 합의 모드면 상한
   untilConsensus?: boolean;
+  confirmEachRound?: boolean; // 라운드마다 확인 (첫 구간 방식)
   independentFirst?: boolean; // 1라운드 독립 답변
   referenceDir?: string;
   referencePin?: ReferencePin;
@@ -145,6 +150,7 @@ export interface CreateSessionInput {
   participants: { agentId: string; role: Role }[];
   rounds: number;
   untilConsensus?: boolean;
+  confirmEachRound?: boolean;
   independentFirst?: boolean;
   referenceDir?: string;
   referencePin?: ReferencePin; // 서버가 referenceDir에서 구한다 (요청 본문 값 무시)
@@ -154,4 +160,5 @@ export interface FollowupInput {
   question: string;
   rounds: number;
   untilConsensus?: boolean;
+  confirmEachRound?: boolean;
 }

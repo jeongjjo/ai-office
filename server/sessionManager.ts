@@ -107,6 +107,7 @@ export class SessionManager {
       await this.deps.store.create({
         id, topic: input.topic, participants, rounds: input.rounds, status: "running", createdAt: new Date().toISOString(),
         ...(input.untilConsensus ? { untilConsensus: true } : {}),
+        ...(input.confirmEachRound ? { confirmEachRound: true } : {}),
         ...(input.independentFirst ? { independentFirst: true } : {}),
         ...(input.referenceDir ? { referenceDir: input.referenceDir } : {}),
         ...(input.referencePin ? { referencePin: input.referencePin } : {}),

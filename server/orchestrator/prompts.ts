@@ -57,16 +57,22 @@ const AGREEMENT_INSTRUCTION =
 export const isConsensusPrompt = (prompt: string) => prompt.includes(AGREEMENT_INSTRUCTION);
 const CRITIC_AGREEMENT_INSTRUCTION = "비판자라도 남은 쟁점이 결론을 바꿀 정도가 아니면 [합의: 예]로 답해라.";
 
-function roundInstruction(role: Role, round: number, total: number, untilConsensus = false): string {
+/** 진행 방식: 합의 모드 / 라운드마다 확인 (동시 지정 불가) */
+type Pace = { untilConsensus?: boolean; confirmEachRound?: boolean };
+export const CONFIRM_LABEL = "라운드마다 확인";
+
+function roundInstruction(role: Role, round: number, total: number, { untilConsensus = false, confirmEachRound = false }: Pace = {}): string {
   let base = round === 1 ? ROUND_INSTRUCTIONS[role].first : ROUND_INSTRUCTIONS[role].middle;
+  // 라운드마다 확인: 언제 끝날지 사용자가 정하므로 마지막 라운드 수렴 지시를 넣지 않는다
+  if (confirmEachRound) return base;
   if (untilConsensus) base += `\n${AGREEMENT_INSTRUCTION}${role === "critic" ? `\n${CRITIC_AGREEMENT_INSTRUCTION}` : ""}`;
   if (round < total) return base;
   return `${base}\n${CONVERGE_MARKER} 이번이 마지막 발언이다. 합의된 점과 남은 이견을 명시해서 정리해.`;
 }
 
-function roundHeader(followup: boolean, round: number, total: number, untilConsensus = false): string {
-  // 무제한은 숨은 상한을 알리지 않는다 (상한을 알면 그 전에 끝내려고 서두를 수 있음)
-  const counter = !untilConsensus ? `${round}/${total}` : isUnlimited(true, total) ? `${round} · 합의할 때까지` : `${round} · 합의할 때까지 (최대 ${total})`;
+function roundHeader(followup: boolean, round: number, total: number, { untilConsensus = false, confirmEachRound = false }: Pace = {}): string {
+  // 무제한·라운드마다 확인은 숨은 상한을 알리지 않는다 (상한을 알면 그 전에 끝내려고 서두를 수 있음)
+  const counter = confirmEachRound ? `${round} · ${CONFIRM_LABEL}` : !untilConsensus ? `${round}/${total}` : isUnlimited(true, total) ? `${round} · 합의할 때까지` : `${round} · 합의할 때까지 (최대 ${total})`;
   return followup ? `[후속 질문 · 라운드 ${counter}]` : `[라운드 ${counter}]`;
 }
 
@@ -89,11 +95,13 @@ export function buildTurnPrompt(args: {
   participant: Participant; round: number; totalRounds: number; topic: string; newMessages: ((Msg & { round?: number }) | DirectiveEntry)[];
   /** 합의 모드: totalRounds는 상한 */
   untilConsensus?: boolean;
+  /** 라운드마다 확인: 상한·수렴 지시 없이 라운드 머리에 표시 */
+  confirmEachRound?: boolean;
   /** earlier: 내가 발언하지 못한 사이에 시작된 이전 후속 질문(중지 등으로 못 받은 것) */
   followup?: { question: string; previousResult?: string; earlier?: Followup[] };
 }): string {
   const { followup } = args;
-  const parts = [roundHeader(!!followup, args.round, args.totalRounds, args.untilConsensus)];
+  const parts = [roundHeader(!!followup, args.round, args.totalRounds, args)];
   if (followup) {
     parts.push(`사용자가 지금까지의 토론과 결론을 보고 후속 질문을 했다. 이 질문을 중심으로 토론을 이어가.\n후속 질문: ${followup.question}`);
     if (followup.previousResult) parts.push(`직전 결론:\n\n${followup.previousResult}`);
@@ -104,7 +112,7 @@ export function buildTurnPrompt(args: {
   }
   else if (args.round === 1 && !followup) parts.push(`주제: ${args.topic}\n네가 첫 발언자다.`);
   if (args.newMessages.some(isDirective)) parts.push(DIRECTIVE_INSTRUCTION);
-  parts.push(`지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args.untilConsensus)}`);
+  parts.push(`지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args)}`);
   return parts.join("\n\n");
 }
 
@@ -120,8 +128,8 @@ export const INDEPENDENT_NOTICE = "다른 참가자도 지금 같은 주제에 �
  * 독립 1라운드 프롬프트. 다른 참가자 발언은 넣지 않는다(재시도·resume 폴백도 이 프롬프트를 쓴다).
  * 합의 표시·수렴 지시도 넣지 않는다: 서로 못 본 상태의 합의는 의미가 없다.
  */
-export function buildIndependentPrompt(args: { participant: Participant; totalRounds: number; topic: string; untilConsensus?: boolean }): string {
-  const head = roundHeader(false, 1, args.totalRounds, args.untilConsensus).replace(/\]$/, " · 독립 답변]");
+export function buildIndependentPrompt(args: { participant: Participant; totalRounds: number; topic: string; untilConsensus?: boolean; confirmEachRound?: boolean }): string {
+  const head = roundHeader(false, 1, args.totalRounds, args).replace(/\]$/, " · 독립 답변]");
   return [
     head,
     `주제: ${args.topic}`,
@@ -144,15 +152,15 @@ function formatTranscript(t: TranscriptMsg[], followups: Followup[] = [], direct
 
 export function buildFallbackPrompt(args: {
   participant: Participant; round: number; totalRounds: number; topic: string; transcript: TranscriptMsg[];
-  followups?: Followup[]; previousResult?: string; untilConsensus?: boolean; directives?: Directive[];
+  followups?: Followup[]; previousResult?: string; untilConsensus?: boolean; confirmEachRound?: boolean; directives?: Directive[];
 }): string {
-  const head = roundHeader(!!args.followups?.length, args.round, args.totalRounds, args.untilConsensus);
+  const head = roundHeader(!!args.followups?.length, args.round, args.totalRounds, args);
   return [
     `${head} (이전 대화 세션을 이어갈 수 없어 전체 기록을 다시 전달한다)`,
     `주제: ${args.topic}`,
     `지금까지의 전체 토론:\n\n${formatTranscript(args.transcript, args.followups, args.directives)}`,
     ...(args.previousResult ? [`직전 결론:\n\n${args.previousResult}`] : []),
-    `지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args.untilConsensus)}`,
+    `지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args)}`,
   ].join("\n\n");
 }
 

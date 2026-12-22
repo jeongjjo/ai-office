@@ -255,6 +255,25 @@ describe("합의 모드·결론 요청 API", () => {
     expect((await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), unlimited: "yes" } })).statusCode).toBe(400);
   });
 
+  it("confirmEachRound: 새 세션·후속 질문 rounds 50으로 받고, 합의·무제한과 같이 오거나 boolean이 아니면 400", async () => {
+    const m = await make();
+    const post = (payload: object) => app.inject({ method: "POST", url: "/api/sessions", payload });
+    for (const bad of [{ confirmEachRound: "yes" }, { confirmEachRound: true, untilConsensus: true }, { confirmEachRound: true, unlimited: true }]) {
+      expect((await post({ ...input(), ...bad })).statusCode).toBe(400);
+    }
+    const res = await post({ ...input(), confirmEachRound: true });
+    expect(res.statusCode).toBe(200);
+    const { id } = res.json();
+    m.manager.stop(id);
+    await waitFor(() => m.manager.runningId() === null);
+    expect((await app.inject(`/api/sessions/${id}`)).json().meta).toMatchObject({ rounds: 50, confirmEachRound: true });
+    expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", confirmEachRound: true, untilConsensus: true } })).statusCode).toBe(400);
+    const ok = await app.inject({ method: "POST", url: `/api/sessions/${id}/followups`, payload: { question: "q", confirmEachRound: true } });
+    expect(ok.statusCode).toBe(200);
+    m.manager.stop(id);
+    await waitFor(() => m.manager.runningId() === null);
+  });
+
   it("independentFirst: true면 메타에 저장, boolean이 아니면 400", async () => {
     const m = await make();
     const res = await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), independentFirst: true } });

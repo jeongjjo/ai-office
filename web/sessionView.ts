@@ -149,6 +149,9 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         slotStates: allIdle(v.participants),
         messages: [...v.messages, { slotId: "", round: "retry", text: e.mode, done: true, ordinal: e.round }],
       };
+    case "round_pause":
+    case "round_resume":
+      return base; // 화면 표시는 Task 4에서
     case "directive":
       // 열린 발언은 그대로 둔다: patchOpen은 슬롯별 마지막 미완료 메시지를 찾으므로 구분선이 끼어도 델타가 제자리에 붙는다
       return { ...base, messages: [...v.messages, { slotId: "", round: "directive", text: e.text, done: true }] };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildFallbackPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt, CONVERGE_MARKER, SUMMARY_SECTIONS,
+  buildFallbackPrompt, buildIndependentPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt, CONVERGE_MARKER, SUMMARY_SECTIONS,
 } from "../../server/orchestrator/prompts.ts";
 import type { Participant } from "../../server/types.ts";
 
@@ -198,3 +198,24 @@ describe("사용자 지시", () => {
     expect(s).toMatch(/### R1 · Codex[\s\S]*후속 질문: q1[\s\S]*📣 사용자 지시: X[\s\S]*### R2 · Claude/);
   });
 });
+
+describe("라운드마다 확인 프롬프트", () => {
+  const msg = { label: "Claude", role: "proposer" as const, text: "a1" };
+  const check = (p: string, round: number) => {
+    expect(p).toContain(`[라운드 ${round} · 라운드마다 확인`);
+    expect(p).not.toMatch(/\/50|최대/); // 숨은 상한을 알리지 않는다
+    expect(p).not.toContain(CONVERGE_MARKER);
+    expect(p).not.toContain("[합의");
+  };
+
+  it("턴: 머리에 라운드마다 확인, 상한·수렴 지시·합의 지시 없음 (상한 라운드여도)", () => {
+    check(buildTurnPrompt({ participant: B, round: 3, totalRounds: 50, topic: "주제X", newMessages: [msg], confirmEachRound: true }), 3);
+    check(buildTurnPrompt({ participant: B, round: 50, totalRounds: 50, topic: "주제X", newMessages: [msg], confirmEachRound: true }), 50);
+  });
+
+  it("독립·폴백도 같은 머리", () => {
+    check(buildIndependentPrompt({ participant: A, totalRounds: 50, topic: "주제X", confirmEachRound: true }), 1);
+    check(buildFallbackPrompt({ participant: A, round: 2, totalRounds: 50, topic: "주제X", transcript: [{ ...msg, round: 1 }], confirmEachRound: true }), 2);
+  });
+});
+
