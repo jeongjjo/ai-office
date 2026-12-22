@@ -90,6 +90,15 @@ describe("합의 모드 UI", () => {
     expect(card(view({ status: "stopped", result: "r", resultStale: true }))).toContain("직전 결론");
     expect(card(view({ status: "running", result: "r" }))).toContain("직전 결론");
   });
+  it("결론이 여럿이면 탭을 보이고 최신을 기본 선택, 하나면 탭 없음", () => {
+    const card = (v: SessionView) => renderToStaticMarkup(createElement(ResultCard, { view: v }));
+    const html = card(view({ status: "done", result: "둘째", results: ["첫째", "둘째"] }));
+    expect(html).toContain("결론 1");
+    expect(html).toContain('aria-pressed="true">결론 2 (최신)');
+    expect(html).toContain("둘째");
+    expect(html).not.toContain("첫째");
+    expect(card(view({ status: "done", result: "r", results: ["r"] }))).not.toContain("result-tabs");
+  });
   it("무제한 선택지·경고·요청 값·진행 표시", () => {
     const sel = (value: string) => renderToStaticMarkup(createElement(RoundsSelect, { value, onChange: () => {} }));
     expect(sel("3")).toContain('<option value="unlimited"');

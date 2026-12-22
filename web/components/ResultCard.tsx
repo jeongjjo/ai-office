@@ -12,6 +12,7 @@ export function ResultCard({ view, onRetry, retryDisabled }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [picked, setPicked] = useState<number | null>(null); // null = 최신 결론 (새 결론이 오면 따라감)
   const ended = view.status === "failed" || view.status === "stopped" || view.status === "interrupted";
   // 사용자가 직접 중지한 세션은 후속 질문으로 이어간다 (재시도는 끊김·서버 중단만)
   const retryable = !!onRetry && (view.status === "failed" || view.status === "interrupted");
@@ -41,7 +42,10 @@ export function ResultCard({ view, onRetry, retryDisabled }: {
   );
   // 후속 구간이 실패/중지되거나 진행 중이어도 직전 결론은 계속 보여준다
   if (!view.result) return banner || null;
-  const result = view.result;
+  const results = view.results?.length ? view.results : [view.result];
+  const latest = results.length - 1;
+  const idx = picked !== null && picked < latest ? picked : latest;
+  const result = results[idx]!;
   const download = () => {
     const name = `${view.topic.slice(0, 30).replace(/[\\/:*?"<>|\n]/g, "_") || "결론"}.md`;
     const url = URL.createObjectURL(new Blob([result], { type: "text/markdown" }));
@@ -53,8 +57,17 @@ export function ResultCard({ view, onRetry, retryDisabled }: {
     <>
     {banner}
     <div className="result-card">
-      <MarkdownCard result text={result}>
-        <b>{view.status === "running" || view.resultStale ? "📄 직전 결론" : "📄 최종 결론"}</b>
+      {results.length > 1 && (
+        <div className="result-tabs" role="group" aria-label="결론 선택">
+          {results.map((_, i) => (
+            <button key={i} type="button" aria-pressed={i === idx} onClick={() => setPicked(i === latest ? null : i)}>
+              결론 {i + 1}{i === latest ? " (최신)" : ""}
+            </button>
+          ))}
+        </div>
+      )}
+      <MarkdownCard key={idx} result text={result}>
+        <b>{idx < latest ? `📄 결론 ${idx + 1}` : view.status === "running" || view.resultStale ? "📄 직전 결론" : "📄 최종 결론"}</b>
         <button onClick={download}>.md 다운로드</button>
       </MarkdownCard>
     </div>
