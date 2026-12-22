@@ -51,6 +51,8 @@ interface Running {
   settle: () => void;
   interrupted: boolean;
   concludeRequested: boolean; // 사용자 "지금 결론 내기" — runSession이 턴 사이에 확인
+  directives: string[]; // 진행 중 사용자 지시 대기열 — runSession이 순차 턴 직전·결론 직전에 꺼낸다
+  summarizing: boolean; // summary_start를 냈다 → 지시 접수를 닫는다 (emit 시점에 동기로 세운다)
   storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -87,6 +89,7 @@ export class SessionManager {
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
       lastSeq: 0, partial: new Map(), done, settle, interrupted: false, storageFailed: false, concludeRequested: false,
+      directives: [], summarizing: false,
     };
     this.running = run;
     return run;
@@ -187,6 +190,8 @@ export class SessionManager {
     const emit = (e: SessionEvent) => {
       // 종료 이벤트는 결과 저장이 확정된 뒤 finish가 기록·전파한다 (저장 실패인데 화면엔 완료로 보이는 것 방지)
       if (e.type === "session_end") return;
+      // 저장(pipe)을 기다리지 않고 바로 닫는다: runSession은 결론 직전 지시를 꺼낸 뒤 await 없이 summary_start를 낸다
+      if (e.type === "summary_start") run.summarizing = true;
       // 앞선 필수 이벤트 저장이 실패했으면 대기 중인 이벤트는 버린다: 질문 없는 답변 같은 반쪽 기록이
       // 남으면 다음 후속 질문에서 restoreHistory가 정상 기록으로 복원한다
       run.pipe = run.pipe.then(() => (run.storageFailed ? undefined : this.record(run, e))).catch((err) => {
@@ -213,6 +218,7 @@ export class SessionManager {
       ...opts, adapters: this.deps.agents.adapters(), // 시작 시점 스냅숏: 실행 중 수정돼도 이 세션은 같은 어댑터
       threadScope: id, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs, maxParallel: this.deps.maxParallelTurns,
       shouldConclude: () => run.concludeRequested,
+      takeDirectives: () => run.directives.splice(0),
     })
       .then(async (r) => {
         // 서버 종료로 끊긴 세션은 사용자 중지(stopped)와 구분해 interrupted로 남긴다
@@ -342,6 +348,13 @@ export class SessionManager {
     if (this.running?.id !== id) return false;
     this.running.concludeRequested = true;
     return true;
+  }
+
+  /** 진행 중인 그 세션이면 지시를 대기열에 넣고 대기 건수를 돌려준다. 아니거나 결론 정리 중이면 null */
+  addDirective(id: string, text: string): number | null {
+    const run = this.running;
+    if (run?.id !== id || run.summarizing) return null;
+    return run.directives.push(text);
   }
 
   async shutdown(): Promise<void> {
