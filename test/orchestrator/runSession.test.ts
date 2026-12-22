@@ -593,3 +593,96 @@ describe("runSession 진행 중 지시", () => {
   });
 });
 
+
+describe("runSession 라운드마다 확인", () => {
+  const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
+  type Action = "continue" | "conclude";
+  const flow = (events: SessionEvent[]) =>
+    events.flatMap((e) =>
+      e.type === "turn_start" ? [`${e.slotId}:${e.round}`]
+      : e.type === "round_pause" ? [`pause:${e.round}`]
+      : e.type === "round_resume" ? [`resume:${e.round}`]
+      : e.type === "rounds_end" ? [`end:${e.reason}:${e.round}`]
+      : e.type === "directive" ? [`d:${e.text}`]
+      : e.type === "summary_start" ? ["summary"]
+      : [],
+    );
+  const waiter = (answers: Action[], onWait?: (round: number) => void) => {
+    const rounds: number[] = [];
+    return { rounds, fn: async (round: number): Promise<Action> => { rounds.push(round); onWait?.(round); return answers.shift() ?? "conclude"; } };
+  };
+  const agents = () => ({ a: new FakeAgent("a", (_i, n) => speak(`a${n}`)), b: new FakeAgent("b", (_i, n) => speak(`b${n}`)) });
+
+  it("R1 뒤 멈춤→계속→재개, R2 뒤 결론 선택 → rounds_end user → 결론", async () => {
+    const w = waiter(["continue", "conclude"]);
+    const { events, promise } = setup(agents(), ps, { rounds: 50, confirmEachRound: true, waitAtRoundEnd: w.fn });
+    expect((await promise).status).toBe("done");
+    expect(flow(events)).toEqual(["s1:1", "s2:1", "pause:1", "resume:1", "s1:2", "s2:2", "pause:2", "end:user:2", "summary"]);
+    expect(w.rounds).toEqual([1, 2]);
+    expect(events.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+  });
+
+  it("멈춤 중 abort → stopped, 결론 없음", async () => {
+    const ac = new AbortController();
+    const { events, promise } = setup(agents(), ps, {
+      rounds: 50, confirmEachRound: true, signal: ac.signal,
+      waitAtRoundEnd: () => { setTimeout(() => ac.abort(), 5); return new Promise<Action>(() => {}); },
+    });
+    expect((await promise).status).toBe("stopped");
+    expect(flow(events)).toEqual(["s1:1", "s2:1", "pause:1"]);
+  });
+
+  it("마지막 발언 중 결론 요청 → 멈추지 않고 결론", async () => {
+    const ads = agents();
+    const w = waiter([]);
+    const { events, promise } = setup(ads, ps, { rounds: 50, confirmEachRound: true, waitAtRoundEnd: w.fn, shouldConclude: () => ads.b.calls.length > 0 });
+    await promise;
+    expect(flow(events)).toEqual(["s1:1", "s2:1", "end:user:1", "summary"]);
+    expect(w.rounds).toEqual([]);
+  });
+
+  it("멈춤 중 넣은 지시: 계속하면 R2 첫 턴 직전 저장, R2 프롬프트에 포함", async () => {
+    const q: string[] = [];
+    const ads = agents();
+    const w = waiter(["continue", "conclude"], (round) => { if (round === 1) q.push("보안 위주로"); });
+    const { events, promise } = setup(ads, ps, { rounds: 50, confirmEachRound: true, waitAtRoundEnd: w.fn, takeDirectives: () => q.splice(0) });
+    await promise;
+    expect(flow(events).slice(0, 6)).toEqual(["s1:1", "s2:1", "pause:1", "resume:1", "d:보안 위주로", "s1:2"]);
+    expect(ads.a.calls[1].prompt).toContain("📣 사용자 지시: 보안 위주로");
+  });
+
+  it("상한(50) 라운드 뒤엔 멈추지 않고 rounds_end max", async () => {
+    const w = { fn: async (): Promise<Action> => "continue" };
+    const { events, promise } = setup(agents(), ps, { rounds: 50, confirmEachRound: true, waitAtRoundEnd: w.fn });
+    expect((await promise).status).toBe("done");
+    expect(events.filter((e) => e.type === "round_pause")).toHaveLength(49);
+    expect(flow(events).slice(-2)).toEqual(["end:max:50", "summary"]);
+  });
+
+  it("재시도: 다음 라운드부터 이어서 다시 멈춘다", async () => {
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = { transcript: [said("s1", 1), said("s2", 1)], followups: [], directives: [], nextRound: 2 };
+    const plan = { startRound: 1, rounds: 50, untilConsensus: false, from: { round: 2, index: 0, agreed: 0 } };
+    const w = waiter(["conclude"]);
+    const { events, promise } = setup(agents(), ps, {
+      rounds: 50, confirmEachRound: true, waitAtRoundEnd: w.fn, retry: { plan, mode: "resume", history, resumeIds: {} },
+    });
+    await promise;
+    expect(events[0]).toEqual({ type: "retry_start", round: 2, mode: "resume" });
+    expect(flow(events)).toEqual(["s1:2", "s2:2", "pause:2", "end:user:2", "summary"]);
+  });
+
+  it("첫 구간 session_start·후속 followup_start에 confirmEachRound가 실린다", async () => {
+    const { events, promise } = setup(agents(), ps, { rounds: 50, confirmEachRound: true, waitAtRoundEnd: waiter([]).fn });
+    await promise;
+    expect(events[0]).toMatchObject({ type: "session_start", rounds: 50, confirmEachRound: true });
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = { transcript: [said("s1", 1), said("s2", 1)], followups: [], directives: [], nextRound: 2, previousResult: "r" };
+    const f = setup(agents(), ps, { rounds: 50, confirmEachRound: true, waitAtRoundEnd: waiter([]).fn, resume: { question: "q", history, resumeIds: {} } });
+    await f.promise;
+    expect(f.events[0]).toMatchObject({ type: "followup_start", rounds: 50, startRound: 2, confirmEachRound: true });
+    expect(flow(f.events)).toEqual(["s1:2", "s2:2", "pause:2", "end:user:2", "summary"]);
+  });
+});

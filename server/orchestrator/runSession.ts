@@ -1,7 +1,7 @@
 import type { AgentAdapter, Participant, Role, SessionEvent, SessionStatus } from "../types.ts";
 import { buildFallbackPrompt, buildIndependentPrompt, buildSummaryPrompt, buildSystemPrompt, buildTurnPrompt } from "./prompts.ts";
 import { pickSummarizer } from "./participants.ts";
-import { consensusCap, parseAgreement } from "./consensus.ts";
+import { consensusCap, parseAgreement, UNLIMITED_ROUNDS } from "./consensus.ts";
 import { interleave, type Directive, type Followup, type History, type Said } from "./history.ts";
 import type { RetryMode, RetryPlan } from "./retry.ts";
 
@@ -29,6 +29,10 @@ export interface RunSessionOptions {
   untilConsensus?: boolean;
   /** 사용자 "지금 결론 내기": 턴 사이에 확인한다 (진행 중인 발언은 끝까지) */
   shouldConclude?: () => boolean;
+  /** 라운드마다 확인: 상한은 UNLIMITED_ROUNDS, 라운드가 끝날 때마다 waitAtRoundEnd로 사용자 선택을 기다린다 */
+  confirmEachRound?: boolean;
+  /** 라운드 끝 사용자 선택 (abort는 runSession이 signal로 따로 본다). 없으면 멈추지 않는다 */
+  waitAtRoundEnd?: (round: number) => Promise<"continue" | "conclude">;
   /** 진행 중 사용자 지시 대기열을 비우고 돌려준다. 순차 턴 직전·결론 직전에만 부른다 (독립 라운드 중엔 쌓아 둔다) */
   takeDirectives?: () => string[];
   /** 턴이 새 CLI 세션 id를 돌려줄 때마다 호출 (영속화용) */
@@ -53,8 +57,9 @@ class Stop extends Error {
 export async function runSession(opts: RunSessionOptions): Promise<{ status: SessionStatus; result?: string }> {
   const { topic, participants, emit, signal } = opts;
   const untilConsensus = !!opts.untilConsensus;
-  const rounds = untilConsensus ? consensusCap(opts.rounds) : opts.rounds;
-  const consensusFlag = untilConsensus ? { untilConsensus: true as const } : {};
+  const confirmEachRound = !untilConsensus && !!opts.confirmEachRound;
+  const rounds = confirmEachRound ? UNLIMITED_ROUNDS : untilConsensus ? consensusCap(opts.rounds) : opts.rounds;
+  const consensusFlag = untilConsensus ? { untilConsensus: true as const } : confirmEachRound ? { confirmEachRound: true as const } : {};
   const timeoutMs = opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
   const { referenceDir, resume, retry } = opts;
   const prior = resume?.history ?? retry?.history; // 이어가는 기존 기록 (후속·재시도)
@@ -194,7 +199,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         }
         const p = list[next++];
         emit({ type: "turn_start", slotId: p.slotId, agentId: p.agentId, round, role: p.role });
-        const prompt = buildIndependentPrompt({ participant: p, totalRounds: rounds, topic, untilConsensus });
+        const prompt = buildIndependentPrompt({ participant: p, totalRounds: rounds, topic, untilConsensus, confirmEachRound });
         try {
           const text = await speak(p, prompt, () => prompt);
           done.push({ slotId: p.slotId, label: p.label, role: p.role, round, text });
@@ -214,6 +219,46 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
     for (const p of participants) lastSpokeAt.set(p.slotId, 0);
   }
 
+  /** 사용자 선택을 기다린다. abort되면 Stop(stopped) */
+  function waitDecision(round: number): Promise<"continue" | "conclude"> {
+    if (signal.aborted) return Promise.reject(new Stop("stopped"));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(new Stop("stopped"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      opts.waitAtRoundEnd!(round).then(
+        (a) => { signal.removeEventListener("abort", onAbort); resolve(a); },
+        (e) => { signal.removeEventListener("abort", onAbort); reject(e); },
+      );
+    });
+  }
+
+  /**
+   * 라운드마다 확인: 라운드가 끝나면 멈추고 선택을 기다린다. "conclude"면 결론으로 넘어가야 한다.
+   * 상한 라운드 뒤엔 멈추지 않고 max로 끝낸다. 마지막 발언 중 결론 요청이 왔으면 멈추지 않고 결론.
+   */
+  async function afterRound(round: number, local: number): Promise<"next" | "conclude"> {
+    if (!confirmEachRound) return "next";
+    if (local >= rounds) {
+      emit({ type: "rounds_end", reason: "max", round });
+      return "conclude";
+    }
+    if (signal.aborted) throw new Stop("stopped");
+    if (opts.shouldConclude?.()) {
+      emit({ type: "rounds_end", reason: "user", round });
+      return "conclude";
+    }
+    if (!opts.waitAtRoundEnd) return "next";
+    emit({ type: "round_pause", round });
+    // 멈춘 사이 결론 요청(지금 결론 내기)이 오면 매니저가 conclude로 푼다
+    const action = await waitDecision(round);
+    if (action === "conclude") {
+      emit({ type: "rounds_end", reason: "user", round });
+      return "conclude";
+    }
+    emit({ type: "round_resume", round });
+    return "next";
+  }
+
   try {
     // 재시도: 끊긴 라운드·참가자부터 (결론 재시도면 루프를 건너뛴다)
     const firstLocal = !retry ? 1 : from === "summary" ? rounds + 1 : from.round - startRound + 1;
@@ -223,6 +268,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
       if (independentSegment && isIndependent(round)) {
         const pending = resumingRound ? from.pending : undefined;
         await runIndependent(pending ? participants.filter((p) => pending.includes(p.slotId)) : resumingRound ? participants.slice(from.index) : participants, round);
+        if ((await afterRound(round, local)) === "conclude") break;
         continue;
       }
       let agreed = resumingRound ? from.agreed : 0;
@@ -243,8 +289,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
             : undefined;
         const text = await speak(
           p,
-          buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup, untilConsensus }),
-          () => buildFallbackPrompt({ participant: p, round: local, totalRounds: rounds, topic, transcript, followups, previousResult, untilConsensus, directives }),
+          buildTurnPrompt({ participant: p, round: local, totalRounds: rounds, topic, newMessages, followup, untilConsensus, confirmEachRound }),
+          () => buildFallbackPrompt({ participant: p, round: local, totalRounds: rounds, topic, transcript, followups, previousResult, untilConsensus, confirmEachRound, directives }),
         );
         transcript.push({ slotId: p.slotId, label: p.label, role: p.role, round, text });
         lastSpokeAt.set(p.slotId, transcript.length);
@@ -257,6 +303,7 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         break;
       }
       if (local === rounds && untilConsensus) emit({ type: "rounds_end", reason: "max", round });
+      if ((await afterRound(round, local)) === "conclude") break;
     }
 
     if (signal.aborted) throw new Stop("stopped");

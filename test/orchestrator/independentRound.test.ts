@@ -231,3 +231,21 @@ describe("독립 1라운드와 진행 중 지시", () => {
   });
 });
 
+describe("독립 1라운드와 라운드마다 확인", () => {
+  it("독립 1라운드 두 발언이 끝난 뒤 멈춘다", async () => {
+    const t = { active: 0, max: 0 };
+    const a = new Tracked("a", t, text("A")), b = new Tracked("b", t, text("B"));
+    const paused: number[] = [];
+    const { events, promise } = setup({ a, b }, [P("s1", "a", "proposer"), P("s2", "b", "critic")], {
+      rounds: 50, confirmEachRound: true, waitAtRoundEnd: async (round) => { paused.push(round); return "conclude"; },
+    });
+    expect((await promise).status).toBe("done");
+    const p = events.findIndex((e) => e.type === "round_pause");
+    expect(events[p]).toEqual({ type: "round_pause", round: 1 });
+    expect(events.slice(0, p).filter((e) => e.type === "turn_end")).toHaveLength(2);
+    expect(events[p + 1]).toEqual({ type: "rounds_end", reason: "user", round: 1 });
+    expect(paused).toEqual([1]);
+    expect(a.calls[0].prompt).toContain("라운드마다 확인");
+  });
+});
+
