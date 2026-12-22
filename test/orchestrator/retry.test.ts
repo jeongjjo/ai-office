@@ -92,4 +92,12 @@ describe("restoreHistory + retry_start", () => {
     expect(h.transcript.map((m) => `${m.slotId}:${m.round}`)).toEqual(["s1:1", "s2:1", "s1:2", "s2:2"]);
     expect(h.nextRound).toBe(3);
   });
+
+  it("지시 이벤트는 재개 위치에 영향이 없다", () => {
+    const d = (round: number): SessionEvent => ({ type: "directive", text: "지시", round });
+    const plain = [start(), said("s1", 1), said("s2", 1), said("s1", 2), ...fail];
+    const withD = [start(), said("s1", 1), d(1), said("s2", 1), d(2), said("s1", 2), d(2), ...fail];
+    expect(planRetry(withD, ps)).toEqual(planRetry(plain, ps));
+  });
 });
+

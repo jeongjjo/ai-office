@@ -149,6 +149,8 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         slotStates: allIdle(v.participants),
         messages: [...v.messages, { slotId: "", round: "retry", text: e.mode, done: true, ordinal: e.round }],
       };
+    case "directive":
+      return base; // 화면 표시는 Task 5에서
 
   }
 }

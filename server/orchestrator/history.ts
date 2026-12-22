@@ -5,9 +5,17 @@ export interface Followup {
   question: string;
   startRound: number;
 }
+/** 진행 중 사용자 지시. position = 지시가 들어온 시점의 transcript 길이 (transcript[position] 앞에 온다) */
+export interface Directive {
+  text: string;
+  round: number;
+  position: number;
+}
+export type Entry = Said | { directive: string; round: number };
 export interface History {
   transcript: Said[];
   followups: Followup[];
+  directives: Directive[];
   previousResult?: string;
   nextRound: number;
 }
@@ -17,6 +25,7 @@ export function restoreHistory(events: SessionEvent[], participants: Participant
   const bySlot = new Map(participants.map((p) => [p.slotId, p]));
   const transcript: Said[] = [];
   const followups: Followup[] = [];
+  const directives: Directive[] = [];
   let previousResult: string | undefined;
   let lastRound = 0;
   for (const e of events) {
@@ -27,9 +36,26 @@ export function restoreHistory(events: SessionEvent[], participants: Participant
     } else if (e.type === "followup_start") {
       followups.push({ question: e.question, startRound: e.startRound });
       lastRound = Math.max(lastRound, e.startRound - 1);
+    } else if (e.type === "directive") {
+      directives.push({ text: e.text, round: e.round, position: transcript.length });
     } else if (e.type === "session_end" && e.result !== undefined) {
       previousResult = e.result;
     }
   }
-  return { transcript, followups, ...(previousResult !== undefined ? { previousResult } : {}), nextRound: lastRound + 1 };
+  return { transcript, followups, directives, ...(previousResult !== undefined ? { previousResult } : {}), nextRound: lastRound + 1 };
+}
+
+/** transcript.slice(from)에 position >= from인 지시를 transcript[position] 앞(끝이면 맨 뒤)에 끼운다. 같은 위치는 입력 순서 */
+export function interleave(transcript: Said[], directives: Directive[], from = 0): Entry[] {
+  const pending = directives.filter((d) => d.position >= from);
+  const out: Entry[] = [];
+  const flushAt = (i: number) => {
+    for (const d of pending) if (d.position === i || (i === transcript.length && d.position > i)) out.push({ directive: d.text, round: d.round });
+  };
+  for (let i = from; i < transcript.length; i++) {
+    flushAt(i);
+    out.push(transcript[i]);
+  }
+  flushAt(Math.max(from, transcript.length));
+  return out;
 }

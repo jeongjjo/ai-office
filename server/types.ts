@@ -91,6 +91,8 @@ export type SessionEvent =
   | { type: "rounds_end"; reason: "consensus" | "max" | "user"; round: number }
   | { type: "summary_start"; slotId: string }
   | { type: "followup_start"; question: string; rounds: number; startRound: number; untilConsensus?: true }
+  /** 진행 중 사용자 지시: 순차 턴 직전·결론 직전에 저장된다. round = 반영될 라운드(결론 시점이면 마지막 라운드). 위치는 앞선 turn_end 수로 복원 */
+  | { type: "directive"; text: string; round: number }
   /** 실패·중단 세션 재시도: resume = 끊긴 발언부터, conclude = 여기까지로 결론 */
   | { type: "retry_start"; round: number; mode: "resume" | "conclude" }
   | { type: "session_end"; status: SessionStatus; result?: string }

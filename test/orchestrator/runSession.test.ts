@@ -154,7 +154,7 @@ describe("runSession 참고 폴더", () => {
 
 describe("runSession 후속 재개", () => {
   const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
-  const history: History = {
+  const history: History = { directives: [],
     transcript: [
       { slotId: "s1", label: "S1", role: "proposer", round: 2, text: "A2" },
       { slotId: "s2", label: "S2", role: "critic", round: 2, text: "B2" },
@@ -214,7 +214,7 @@ describe("runSession 후속 재개", () => {
 
   it("중단된 이전 후속 질문: 못 본 참가자의 첫 턴에 질문이 그 구간 발언 앞에 들어간다", async () => {
     // 질문 qA(R3)에 s1만 답하고 중지된 뒤 qB로 재개
-    const h: History = {
+    const h: History = { directives: [],
       transcript: [...history.transcript, { slotId: "s1", label: "S1", role: "proposer", round: 3, text: "A3" }],
       followups: [{ question: "qA", startRound: 3 }],
       previousResult: "직전결론본문",
@@ -370,7 +370,7 @@ describe("runSession 합의 모드·결론 요청", () => {
   });
 
   it("후속 합의 모드: 상한은 구간 기준, 라운드 번호는 세션 기준", async () => {
-    const history: History = { transcript: [
+    const history: History = { directives: [], transcript: [
       { slotId: "s1", label: "S1", role: "proposer", round: 3, text: "A3" },
       { slotId: "s2", label: "S2", role: "critic", round: 3, text: "B3" },
     ], followups: [], previousResult: "r", nextRound: 4 };
@@ -392,7 +392,7 @@ describe("runSession 재시도", () => {
   const said = (slotId: string, round: number, text = `${slotId}-${round}`) =>
     ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text }) as const;
   const history = (transcript: History["transcript"], extra: Partial<History> = {}): History => ({
-    transcript, followups: [], nextRound: Math.max(0, ...transcript.map((m) => m.round)) + 1, ...extra,
+    transcript, followups: [], directives: [], nextRound: Math.max(0, ...transcript.map((m) => m.round)) + 1, ...extra,
   });
 
   it("R2 두 번째 참가자부터 이어서 남은 라운드와 결론, 첫 이벤트는 retry_start", async () => {
