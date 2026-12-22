@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-22 (main `95fc953` 기준)
+- 갱신: 2026-12-22 (main `d4eee63` 기준, P2 PR2 계획은 `feat/p2-execution-flow`)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -21,15 +21,13 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 ## 2. 다음 작업: P2 PR2 (실행 흐름·API·화면 → P2 완료)
 
-1. main에서 새 기능 브랜치를 만든다(PR1이 머지됐으니 시작 조건 충족).
-2. [discussions/2026-12-22-p2-scope.md](discussions/2026-12-22-p2-scope.md)의 **"PR2 시작 프롬프트"**를 새 세션에 그대로 넣는다.
-3. 프롬프트에 없는 PR1 이후 사실(아래)을 같이 알려 준다.
-   - 실행 역할 입력은 `buildRoleInput`만 만든다. `mode: "execute"` + `execution`이 짝이고 어긋나면 어댑터가 예외.
-   - Codex 구현자 차단은 정책에만 있다(어댑터는 실측용으로 허용).
-   - Codex 검토자에는 사용자 전역 지침이 들어간다(수용됨).
-   - 2차 결론이 PR2에 넘긴 일: 정책 예외 → HTTP 409 변환, 외부 실행 기록 연결, "거부 시 실제 CLI 호출 0회" 테스트([discussions/2026-12-22-p2-isolation.md](discussions/2026-12-22-p2-isolation.md) 다음 액션 6).
-   - 서버 재시작 뒤 이어 쓰는 경로는 `prepareWorkspace`/`freezeCandidate`를 다시 거쳐야 한다(WeakSet 진위 검사).
-4. 상태 전이·API·파일별 계획을 승인받고 구현 → 실제 CLI 확인은 실행 전에 묻는다.
+**계획 승인됨, 구현 전.** 브랜치 `feat/p2-execution-flow`(PR 열려 있음)에 계획만 있다.
+
+1. `git fetch && git checkout feat/p2-execution-flow` 후 `npm install && npm run typecheck && npm test`
+2. [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md) §9의 시작 문장을 새 세션에 넣는다. 상태 전이·이벤트·API·파일별 변경·테스트 목록이 모두 그 문서에 있다.
+3. 계획에 반영된 PR1 이후 사실: 실행 역할 입력은 `buildRoleInput`만 만든다. Codex 구현자 차단은 정책에만 있다. Codex 검토자 전역 지침은 수용했다. 재시작 뒤에는 `prepareWorkspace`/`freezeCandidate`를 다시 거쳐야 한다(WeakSet). 정책 예외는 409, 외부 기록은 `meta.execution.root`로 연결, "거부 시 CLI 0회" 테스트를 둔다.
+4. 사용자 결정(2026-12-22): comm 자신을 원본으로 쓰면(세션 기록 폴더가 원본 안) 시작할 때 400으로 거부한다.
+5. 실제 CLI 확인과 push 전에는 묻는다.
 
 그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
 
