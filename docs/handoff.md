@@ -24,7 +24,11 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 **구현 완료, 브랜치 `feat/p2-execution-flow`(머지 전).** 계획: [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md), 확정 API: [implementation-mode.md](implementation-mode.md) §8, 변경 이유: CHANGELOG 2026-12-23.
 
 - FakeAgent 통합 테스트(`test/execution/flow.test.ts`)·HTTP·화면 테스트 통과, 데모(`COMM_FAKE=1`, 실행 기록은 `<COMM_EXEC_ROOT 또는 기본 루트>/demo`) 화면 확인.
-- 실제 CLI 1회 확인 완료(2026-12-23, Claude 구현자·Codex 검토자, 임시 프로젝트, 원본 변화 없음). 남은 것: PR #11 리뷰·머지. 미룬 minor는 CHANGELOG 2026-12-23 참고.
+- 실제 CLI 1회 확인 완료(2026-12-23, Claude 구현자·Codex 검토자, 임시 프로젝트, 원본 변화 없음). 남은 것: PR #11 리뷰·머지. 미룬 minor(최종 리뷰):
+  - 중지·타임아웃 직후 CLI 종료 전에 고정 → 거짓 "변조" 경고 가능(`flow.ts` shortcut 주석)
+  - `changes.json` 손상 시 처리 안 된 500, `integrity.json` 읽기 실패가 "승인 저장 실패"로 보임
+  - 결론 기반 세션은 구현·검토 프롬프트 요구사항 자리에 "토론 결론 기반 구현"
+  - 사본 준비 중 서버 종료 → interrupted, 재승인·재시도 불가
 
 그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
 
