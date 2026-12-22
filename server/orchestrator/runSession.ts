@@ -4,6 +4,7 @@ import { pickSummarizer } from "./participants.ts";
 import { consensusCap, parseAgreement, UNLIMITED_ROUNDS } from "./consensus.ts";
 import { interleave, type Directive, type Followup, type History, type Said } from "./history.ts";
 import type { RetryMode, RetryPlan } from "./retry.ts";
+import { runTurn, type TurnResult } from "./turn.ts";
 
 export interface RunSessionOptions {
   topic: string;
@@ -41,12 +42,6 @@ export interface RunSessionOptions {
 
 export const DEFAULT_TURN_TIMEOUT_MS = 300_000;
 export const DEFAULT_MAX_PARALLEL = 2;
-
-type TurnResult =
-  | { kind: "ok"; text: string; resumeId?: string }
-  | { kind: "error"; message: string; fatal?: true }
-  | { kind: "timeout" }
-  | { kind: "aborted" };
 
 class Stop extends Error {
   constructor(public status: SessionStatus) {
@@ -116,19 +111,10 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
   } else if (resume) emit({ type: "followup_start", question: resume.question, rounds, startRound, ...consensusFlag });
   else emit({ type: "session_start", topic, participants, rounds, ...(referenceDir ? { referenceDir } : {}), ...consensusFlag, ...(independentFirst ? { independentFirst: true as const } : {}) });
 
-  async function runOnce(p: Participant, prompt: string, resumeId: string | undefined): Promise<TurnResult> {
-    const adapter = opts.adapters[p.agentId];
-    if (!adapter) return { kind: "error", message: `어댑터 없음: ${p.agentId}` };
-    const turn = new AbortController();
-    let timedOut = false;
-    const onParentAbort = () => turn.abort();
-    signal.addEventListener("abort", onParentAbort, { once: true });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      turn.abort();
-    }, timeoutMs);
-    try {
-      for await (const ev of adapter.run({
+  function runOnce(p: Participant, prompt: string, resumeId: string | undefined): Promise<TurnResult> {
+    return runTurn({
+      adapter: opts.adapters[p.agentId], agentId: p.agentId, slotId: p.slotId, signal, timeoutMs, emit,
+      input: (turnSignal) => ({
         prompt,
         systemPrompt: buildSystemPrompt(p, topic, participants, referenceDir),
         cwd: opts.workspaceDir,
@@ -136,23 +122,9 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         resumeId,
         ...(opts.threadScope ? { threadScope: opts.threadScope } : {}),
         mode: "discuss",
-        signal: turn.signal,
-      })) {
-        if (signal.aborted) return { kind: "aborted" };
-        if (timedOut) return { kind: "timeout" };
-        if (ev.type === "status") emit({ type: "status", slotId: p.slotId, state: ev.state, ...(ev.detail ? { detail: ev.detail } : {}) });
-        else if (ev.type === "tool_start" || ev.type === "tool_end" || ev.type === "tool_notice") emit({ ...ev, slotId: p.slotId });
-        else if (ev.type === "text_delta") emit({ type: "text_delta", slotId: p.slotId, text: ev.text });
-        else if (ev.type === "final") return { kind: "ok", text: ev.text, resumeId: ev.resumeId };
-        else if (ev.type === "error") return { kind: "error", message: ev.message, ...(ev.fatal ? { fatal: true as const } : {}) };
-      }
-      if (signal.aborted) return { kind: "aborted" };
-      if (timedOut) return { kind: "timeout" };
-      return { kind: "error", message: "응답 없이 종료됨" };
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onParentAbort);
-    }
+        signal: turnSignal,
+      }),
+    });
   }
 
   /** resume 실패 시 1회 폴백. 성공하면 텍스트를 돌려주고, 실패하면 Stop을 던진다. */

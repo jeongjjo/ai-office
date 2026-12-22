@@ -1,6 +1,22 @@
 import { FakeAgent } from "./fake.ts";
 import { isConsensusPrompt, isSummaryPrompt } from "../orchestrator/prompts.ts";
-import type { AgentAdapter, AgentConfig, AgentEvent } from "../types.ts";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PLAN_PROMPT_PREFIX } from "../execution/prompts.ts";
+import type { AgentAdapter, AgentConfig, AgentEvent, AgentRunInput } from "../types.ts";
+
+const DEMO_PLAN = "## 목표\n데모 파일을 추가한다.\n\n## 변경할 파일\n- `comm-demo.txt`\n\n## 구현 단계\n1. 파일 작성\n\n## 검증 방법\n- 파일 내용 확인\n\n## 위험\n- 없음";
+
+/** 실행 모드 데모: 계획 요청이면 섹션을 갖춘 계획, 구현자면 사본(cwd)에 파일을 쓰고, 검토자면 형식 맞춘 지적 한 줄 */
+function demoExecText(input: AgentRunInput): string | undefined {
+  if (input.prompt.startsWith(PLAN_PROMPT_PREFIX)) return DEMO_PLAN;
+  if (input.execution?.role === "implementer") {
+    writeFileSync(join(input.execution.workspaceDir, "comm-demo.txt"), "데모 구현 결과\n");
+    return "`comm-demo.txt`를 추가했습니다.";
+  }
+  if (input.execution?.role === "reviewer") return "- [low] comm-demo.txt:1 - 데모 지적: 내용이 짧다";
+  return undefined;
+}
 
 const DEMO_RESULT = "## 결론 요약\n데모 결론입니다.\n\n## 근거\n- 데모 근거\n\n## 남은 이견\n- 없음\n\n## 다음 액션\n- 실제 CLI로 실행해보기";
 
@@ -10,11 +26,11 @@ const DEMO_RESULT = "## 결론 요약\n데모 결론입니다.\n\n## 근거\n- �
  */
 export function demoAdapter(cfg: AgentConfig, delayMs = 120): AgentAdapter {
   return new FakeAgent(cfg.id, (input, n) => {
-    const text = isSummaryPrompt(input.prompt)
+    const text = demoExecText(input) ?? (isSummaryPrompt(input.prompt)
       ? DEMO_RESULT
       : `**${cfg.displayName}** 데모 발언 #${n + 1}. 이 문장은 스트리밍처럼 조금씩 나타납니다. 실제 실행에서는 CLI 응답이 여기에 표시됩니다.` +
         // 합의 모드: 첫 발언만 쟁점을 남기고 이후 합의 → 2라운드쯤 결론으로 간다
-        (isConsensusPrompt(input.prompt) ? `\n\n${n === 0 ? "[합의: 아니오 - 데모 쟁점]" : "[합의: 예]"}` : "");
+        (isConsensusPrompt(input.prompt) ? `\n\n${n === 0 ? "[합의: 아니오 - 데모 쟁점]" : "[합의: 예]"}` : ""));
     const chunks = text.match(/.{1,12}/gs) ?? [text];
     const events: AgentEvent[] = [
       { type: "status", state: "thinking" },

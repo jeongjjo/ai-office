@@ -18,6 +18,7 @@ export interface FrozenCandidate {
   readonly changesHash: string;
   readonly changes: readonly Change[];
   readonly diff: string;
+  readonly files: readonly { path: string; type: Change["type"]; diff: string }[]; // 화면용 파일별 diff (changes와 같은 순서)
 }
 
 export class CandidateRejectedError extends Error {
@@ -36,7 +37,16 @@ export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
   const now = scanTree(ws.dir).filter((e) => e.path !== WORKSPACE_MARKER);
   const bad = now.filter((e) => e.kind === "link" || e.kind === "other").map((e) => e.path);
   if (bad.length) throw new CandidateRejectedError("후보에 링크·특수 파일이 생겼다(초기 버전은 거부)", bad);
-  const base = new Map(ws.approval.copyEntries.map((e) => [e.path, e]));
+  const { changes, changesHash } = computeChanges(ws.approval.copyEntries, now);
+  const files = changes.map((c) => ({ path: c.path, type: c.type, diff: fileDiff(ws, c).join("\n") }));
+  const frozen: FrozenCandidate = Object.freeze({ ws, changesHash, changes: Object.freeze(changes), diff: files.map((f) => f.diff).join("\n"), files: Object.freeze(files) });
+  FROZEN.add(frozen);
+  return frozen;
+}
+
+/** 기준 목록과 지금 목록의 변경 목록·changesHash (freezeCandidate와 재스캔 표시가 같은 계산을 쓴다) */
+function computeChanges(baseEntries: readonly Entry[], now: readonly Entry[]): { changes: Change[]; changesHash: string } {
+  const base = new Map(baseEntries.map((e) => [e.path, e]));
   const changes: Change[] = [];
   for (const e of now) {
     const b = base.get(e.path);
@@ -47,9 +57,16 @@ export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
   for (const b of base.values()) changes.push({ path: b.path, type: "deleted", before: side(b) });
   changes.sort((a, b) => (a.path < b.path ? -1 : 1));
   const hashed = changes.map((c) => [c.path, c.type, c.before && [c.before.kind, c.before.hash, c.before.mode], c.after && [c.after.kind, c.after.hash, c.after.mode]]);
-  const frozen: FrozenCandidate = Object.freeze({ ws, changesHash: sha256(JSON.stringify(hashed)), changes: Object.freeze(changes), diff: renderDiff(ws, changes) });
-  FROZEN.add(frozen);
-  return frozen;
+  return { changes, changesHash: sha256(JSON.stringify(hashed)) };
+}
+
+/**
+ * 표시용 재스캔 해시: 기준 스냅샷과 사본을 다시 스캔해 freezeCandidate와 같은 방식으로 계산한다.
+ * 서버 재시작 뒤에도 쓸 수 있다(정책 관문이 아님: 변조 경고·리뷰 무효 표시용). 링크가 생겼어도 거부하지 않고 해시에 넣는다.
+ */
+export function rescanChangesHash(snapshotDir: string, workspaceDir: string): string {
+  const now = scanTree(workspaceDir).filter((e) => e.path !== WORKSPACE_MARKER);
+  return computeChanges(scanTree(snapshotDir), now).changesHash;
 }
 
 /** 고정 후 원본이 바뀌었으면 경고 문구 (P2는 원본에 쓰지 않으므로 경고만, 적용 직전 판정은 P3) */
@@ -164,8 +181,4 @@ function fileDiff(ws: VerifiedWorkspace, c: Change): string[] {
   const hunks = unifiedHunks(ops);
   if (!hunks.length) out.push("끝 줄바꿈만 바뀜");
   return [...head, ...out, ...hunks];
-}
-
-function renderDiff(ws: VerifiedWorkspace, changes: Change[]): string {
-  return changes.map((c) => fileDiff(ws, c).join("\n")).join("\n");
 }

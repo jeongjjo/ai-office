@@ -52,3 +52,24 @@ describe("demoAdapter 합의 모드", () => {
     expect(t).not.toContain("[합의:");
   });
 });
+
+describe("demoAdapter 실행 모드", () => {
+  it("계획 요청엔 섹션을 갖춘 계획, 구현자는 사본에 파일을 쓰고, 검토자는 형식 맞춘 한 줄", async () => {
+    const { mkdtempSync, readFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { buildPlanPrompt, missingSections } = await import("../../server/execution/prompts.ts");
+    const { parseReview } = await import("../../server/execution/policy.ts");
+    expect(missingSections(await finalText(buildPlanPrompt("요구")))).toEqual([]);
+    const dir = mkdtempSync(join(tmpdir(), "demo-ws-"));
+    const run = async (role: "implementer" | "reviewer") => {
+      const evs: AgentEvent[] = [];
+      for await (const e of demoAdapter(cfg, 0).run({ prompt: "x", systemPrompt: "", cwd: dir, mode: "execute", execution: { role, workspaceDir: dir }, signal: new AbortController().signal })) evs.push(e);
+      const f = evs.find((e) => e.type === "final");
+      return f?.type === "final" ? f.text : "";
+    };
+    await run("implementer");
+    expect(readFileSync(join(dir, "comm-demo.txt"), "utf8")).toContain("데모");
+    expect(parseReview(await run("reviewer")).findings).toHaveLength(1);
+  });
+});

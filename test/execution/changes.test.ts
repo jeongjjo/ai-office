@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CandidateRejectedError, freezeCandidate, lineOps, sourceWarning, unifiedHunks } from "../../server/execution/changes.ts";
+import { CandidateRejectedError, freezeCandidate, lineOps, rescanChangesHash, sourceWarning, unifiedHunks } from "../../server/execution/changes.ts";
 import { makeEnv, workspace } from "./helpers.ts";
 
 let env: ReturnType<typeof makeEnv>;
@@ -38,6 +38,21 @@ describe("freezeCandidate", () => {
   it("검증되지 않은 사본 객체는 거부", () => {
     const ws = workspace(env);
     expect(() => freezeCandidate({ ...ws })).toThrow(/검증된 작업 사본/);
+  });
+});
+
+describe("rescanChangesHash", () => {
+  it("스냅샷·사본 재스캔 해시가 고정 해시와 같고, 고정 뒤 사본이 바뀌면 달라진다. 파일별 diff", () => {
+    const ws = workspace(env);
+    writeFileSync(join(ws.dir, "a.ts"), "export const a = 2;\n");
+    writeFileSync(join(ws.dir, "new.ts"), "x\n");
+    const f = freezeCandidate(ws);
+    expect(f.files.map((x) => `${x.type} ${x.path}`)).toEqual(["modified a.ts", "added new.ts"]);
+    expect(f.files[0]!.diff).toContain("+export const a = 2;");
+    expect(f.files[1]!.diff).not.toContain("a.ts");
+    expect(rescanChangesHash(ws.snapshotDir, ws.dir)).toBe(f.changesHash);
+    writeFileSync(join(ws.dir, "new.ts"), "y\n");
+    expect(rescanChangesHash(ws.snapshotDir, ws.dir)).not.toBe(f.changesHash);
   });
 });
 

@@ -1,0 +1,347 @@
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// 승인과 사본 생성 사이의 원본 변경을 재현한다: prepareWorkspace 직전에 beforePrepare 실행
+const hook = vi.hoisted(() => ({ beforePrepare: undefined as undefined | (() => void) }));
+vi.mock("../../server/execution/workspace.ts", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../../server/execution/workspace.ts")>();
+  return {
+    ...orig,
+    prepareWorkspace: ((...a: Parameters<typeof orig.prepareWorkspace>) => {
+      hook.beforePrepare?.();
+      return orig.prepareWorkspace(...a);
+    }) as typeof orig.prepareWorkspace,
+  };
+});
+
+const { FakeAgent } = await import("../../server/agents/fake.ts");
+const { ExecStateError, BusyError } = await import("../../server/sessionManager.ts");
+const { StaleApprovalError } = await import("../../server/execution/approval.ts");
+const { scanSource, WORKSPACE_MARKER } = await import("../../server/execution/manifest.ts");
+const { executionPaths } = await import("../../server/execution/storage.ts");
+const { WorkspaceOwnershipError } = await import("../../server/execution/workspace.ts");
+const { changesView } = await import("../../server/execution/flow.ts");
+const { PLAN_PROMPT_PREFIX } = await import("../../server/execution/prompts.ts");
+const { SessionStore } = await import("../../server/store/sessionStore.ts");
+const { makeManager, makeManagerAt, waitFor } = await import("../server/helpers.ts");
+const { makeEnv } = await import("./helpers.ts");
+import type { AgentEvent, AgentRunInput, StoredEvent } from "../../server/types.ts";
+
+const PLAN = "## 목표\nb.ts 수정\n\n## 변경할 파일\n- `lib/b.ts`\n\n## 구현 단계\n1. 수정\n\n## 검증 방법\n- 확인\n";
+
+type Impl = (input: AgentRunInput) => AgentEvent[] | "hang";
+const okImpl: Impl = (input) => {
+  writeFileSync(join(input.cwd, "lib", "b.ts"), "export const b = 3;\n");
+  writeFileSync(join(input.cwd, "extra.ts"), "x\n"); // 계획 밖
+  return [{ type: "final", text: "구현함" }];
+};
+
+let env: ReturnType<typeof makeEnv>;
+beforeEach(() => (env = makeEnv()));
+afterEach(() => {
+  hook.beforePrepare = undefined;
+  env.cleanup();
+});
+
+function setup(opts: { impl?: Impl; review?: (input: AgentRunInput) => AgentEvent[] | "hang"; root?: string } = {}) {
+  const claude = new FakeAgent("claude", (input) => {
+    if (input.prompt.startsWith(PLAN_PROMPT_PREFIX)) return [{ type: "final", text: PLAN }];
+    if (input.execution?.role === "implementer") return (opts.impl ?? okImpl)(input);
+    return [{ type: "final", text: "?" }];
+  });
+  const codex = new FakeAgent("codex", (input) =>
+    input.prompt.startsWith(PLAN_PROMPT_PREFIX) ? [{ type: "final", text: PLAN }] : (opts.review ?? (() => [{ type: "final", text: "- 없음" }]))(input),
+  );
+  const m = makeManager({ claude, codex }, opts.root ?? mkdtempSync(join(tmpdir(), "flow-")), { execRoot: env.root });
+  const implCalls = () => [claude, codex].flatMap((a) => a.calls).filter((c) => c.execution?.role === "implementer").length;
+  return { ...m, claude, codex, implCalls };
+}
+
+const req = (over: Record<string, unknown> = {}) => ({ requirement: "b를 3으로", projectDir: env.src, implementer: "claude", reviewer: "codex", ...over });
+
+async function planned(s: ReturnType<typeof setup>, over: Record<string, unknown> = {}) {
+  const { id } = await s.manager.startExecution(req(over));
+  await waitFor(() => s.manager.runningId() === null);
+  const rec = (await s.store.get(id))!;
+  const ready = rec.events.find((e) => e.type === "plan_ready") as Extract<StoredEvent, { type: "plan_ready" }>;
+  return { id, rec, ready, hashes: ready && { planHash: ready.planHash, baselineHash: ready.baselineHash } };
+}
+
+const idle = (s: { manager: { runningId(): string | null } }) => waitFor(() => s.manager.runningId() === null);
+const types = async (s: ReturnType<typeof setup>, id: string) => (await s.store.get(id))!.events.map((e) => e.type);
+const ev = async <T extends StoredEvent["type"]>(s: ReturnType<typeof setup>, id: string, t: T) =>
+  (await s.store.get(id))!.events.filter((e): e is Extract<StoredEvent, { type: T }> => e.type === t);
+
+describe("실행 흐름 (FakeAgent)", () => {
+  it("정상 흐름: 계획 → awaiting_approval → 승인 → done, 변경·리뷰 기록, 원본(제외 파일 포함) 그대로", async () => {
+    const s = setup();
+    const before = scanSource(env.src).baselineHash;
+    const { id, rec, ready, hashes } = await planned(s);
+    expect(rec.meta).toMatchObject({ status: "awaiting_approval", mode: "execute", execution: { projectDir: env.src, root: env.root } });
+    expect(ready).toMatchObject({ missingSections: ["위험"], expectedFiles: ["lib/b.ts"] });
+    expect(ready.excluded.map((x) => x.path)).toContain(".env");
+    expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "awaiting_approval" });
+    // 계획 작성자는 읽기 전용(토론 모드 + 참고 폴더 = 원본), 요구사항은 stdin 프롬프트에만
+    const planCall = s.claude.calls[0]!;
+    expect(planCall).toMatchObject({ mode: "discuss", referenceDir: env.src });
+    expect(planCall.writable).toBeUndefined();
+    expect(planCall.systemPrompt).not.toContain("b를 3으로");
+    expect(existsSync(join(executionPaths(env.root, id).run, "plan.md"))).toBe(true);
+
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const end = (await s.store.get(id))!;
+    expect(end.meta.status).toBe("done");
+    expect(s.implCalls()).toBe(1);
+    const [changes] = await ev(s, id, "changes_ready");
+    expect(changes).toMatchObject({ added: 1, modified: 1, deleted: 0, outOfPlan: ["extra.ts"] });
+    expect(changes!.partial).toBeUndefined();
+    const [review] = await ev(s, id, "review_end");
+    expect(review).toMatchObject({ ok: true, changesHash: changes!.changesHash });
+    expect(scanSource(env.src).baselineHash).toBe(before);
+    const view = changesView(end.meta, end.events)!;
+    expect(view).toMatchObject({ tampered: false, discarded: false, review: { status: "ok", findings: [] } });
+    expect(view.files.find((f) => f.path === "lib/b.ts")!.diff).toContain("+export const b = 3;");
+    // 구현자 입력은 정책 함수가 만든다: 사본 cwd, 쓰기, resume 없음
+    const implCall = s.claude.calls.find((c) => c.execution?.role === "implementer")!;
+    expect(implCall).toMatchObject({ mode: "execute", writable: true, cwd: executionPaths(env.root, id).workspace("a") });
+    expect(implCall.resumeId).toBeUndefined();
+  });
+
+  it("거부: stopped + discarded, 구현자 0회. 다시 승인 불가", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await s.manager.reject(id);
+    const rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("stopped");
+    expect(rec.events.at(-2)).toMatchObject({ type: "phase", phase: "discarded" });
+    await expect(s.manager.approve(id, hashes)).rejects.toBeInstanceOf(ExecStateError);
+    expect(s.implCalls()).toBe(0);
+  });
+
+  it("낡은 승인 409: planHash 틀림, 계획 뒤 제외 파일(.env) 변경 → 바뀐 경로, 상태 유지", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await expect(s.manager.approve(id, { ...hashes, planHash: "x" })).rejects.toBeInstanceOf(StaleApprovalError);
+    writeFileSync(join(env.src, ".env"), "SECRET=2\n");
+    const err = await s.manager.approve(id, hashes).catch((e) => e);
+    expect(err).toBeInstanceOf(StaleApprovalError);
+    expect(err.paths).toEqual([".env"]);
+    expect((await s.store.get(id))!.meta.status).toBe("awaiting_approval");
+    expect(s.manager.runningId()).toBeNull();
+    expect(s.implCalls()).toBe(0);
+  });
+
+  it("승인과 사본 생성 사이 원본 변경 → failed, 구현자 0회, 원본 쓰기 없음", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    hook.beforePrepare = () => writeFileSync(join(env.src, ".env"), "SECRET=9\n");
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    expect(rec.events.some((e) => e.type === "error" && /원본이 바뀌었다/.test(e.message))).toBe(true);
+    expect(s.implCalls()).toBe(0);
+    expect(existsSync(executionPaths(env.root, id).workspace("a"))).toBe(false);
+  });
+
+  it("동시 승인 두 건: 하나만 통과, 구현자 1회", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    const r = await Promise.allSettled([s.manager.approve(id, hashes), s.manager.approve(id, hashes)]);
+    expect(r.map((x) => x.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect((r.find((x) => x.status === "rejected") as PromiseRejectedResult).reason).toBeInstanceOf(BusyError);
+    await idle(s);
+    expect(s.implCalls()).toBe(1);
+    expect((await ev(s, id, "approved")).length).toBe(1);
+  });
+
+  it("승인·거부·삭제 경쟁: 정확히 하나만 성공", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    const r = await Promise.allSettled([s.manager.approve(id, hashes), s.manager.reject(id), s.manager.delete(id)]);
+    expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(r[0]!.status).toBe("fulfilled"); // 처음 자리를 잡은 요청
+    await idle(s);
+  });
+
+  it("승인 저장 실패 → 구현자 0회, awaiting_approval 복원, 다시 승인 가능", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    const spy = vi.spyOn(s.store, "append").mockRejectedValueOnce(new Error("디스크 가득"));
+    await expect(s.manager.approve(id, hashes)).rejects.toThrow("디스크 가득");
+    spy.mockRestore();
+    expect((await s.store.get(id))!.meta.status).toBe("awaiting_approval");
+    expect(s.manager.runningId()).toBeNull();
+    expect(s.implCalls()).toBe(0);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    expect(s.implCalls()).toBe(1);
+  });
+
+  it("재시작: 승인 대기는 유지되고 새 매니저로 승인, 구현 중이면 interrupted", async () => {
+    const root = mkdtempSync(join(tmpdir(), "flow-"));
+    const s = setup({ root, impl: () => "hang" });
+    const { id, hashes } = await planned(s);
+    const store2 = new SessionStore(join(root, "data"));
+    expect(await store2.markInterrupted()).toBe(0);
+    expect((await store2.get(id))!.meta.status).toBe("awaiting_approval");
+    // 새 매니저(같은 저장소)로 승인: 구현자가 멈춰 있는 동안 재시작을 흉내낸다
+    const s2 = setup({ root, impl: () => "hang" });
+    await s2.manager.approve(id, hashes);
+    // 구현자 발언 시작이 디스크에 저장된 뒤 (두 저장소가 같은 파일을 동시에 쓰지 않게)
+    await waitFor(async () => (await s2.store.get(id))!.events.some((e) => e.type === "turn_start" && e.round === 2));
+    const store3 = new SessionStore(join(root, "data"));
+    expect(await store3.markInterrupted()).toBe(1);
+    expect((await store3.get(id))!.meta.status).toBe("interrupted");
+    s2.manager.stop(id);
+    await idle(s2);
+  });
+
+  it("구현 실패 → failed + 부분 diff + 사본 보존", async () => {
+    const s = setup({
+      impl: (input) => {
+        writeFileSync(join(input.cwd, "half.ts"), "h\n");
+        return [{ type: "error", message: "CLI 죽음" }];
+      },
+    });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    expect((await ev(s, id, "changes_ready"))[0]).toMatchObject({ partial: true, added: 1 });
+    expect(existsSync(join(executionPaths(env.root, id).workspace("a"), "half.ts"))).toBe(true);
+    expect(rec.events.some((e) => e.type === "review_end")).toBe(false);
+    expect(changesView(rec.meta, rec.events)!.review.status).toBe("none");
+  });
+
+  it("검토 실패 → done + 리뷰 없음, 형식 밖 리뷰 → 구조화 실패", async () => {
+    const s = setup({ review: () => [{ type: "error", message: "codex 죽음" }] });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    let rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect((await ev(s, id, "review_end"))[0]).toMatchObject({ ok: false });
+    expect(changesView(rec.meta, rec.events)!.review.status).toBe("none");
+
+    const s2 = setup({ review: () => [{ type: "final", text: "대체로 괜찮아 보입니다" }] });
+    const p2 = await planned(s2);
+    await s2.manager.approve(p2.id, p2.hashes);
+    await idle(s2);
+    rec = (await s2.store.get(p2.id))!;
+    expect(changesView(rec.meta, rec.events)!.review).toMatchObject({ status: "unstructured", text: "대체로 괜찮아 보입니다" });
+  });
+
+  it("구현 중 중지 → stopped + 부분 diff. 실행 세션엔 결론·지시·다음 라운드가 안 먹는다", async () => {
+    const s = setup({
+      impl: (input) => {
+        writeFileSync(join(input.cwd, "half.ts"), "h\n");
+        return "hang";
+      },
+    });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await waitFor(() => s.implCalls() === 1);
+    expect(s.manager.conclude(id)).toBe(false);
+    expect(s.manager.addDirective(id, "x")).toBeNull();
+    expect(s.manager.nextRound(id, 1)).toBe(false);
+    s.manager.stop(id);
+    await idle(s);
+    expect((await s.store.get(id))!.meta.status).toBe("stopped");
+    expect((await ev(s, id, "changes_ready"))[0]).toMatchObject({ partial: true, added: 1 });
+  });
+
+  it("리뷰 뒤 사본 변조 → tampered + 리뷰 무효", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    writeFileSync(join(executionPaths(env.root, id).workspace("a"), "lib", "b.ts"), "export const b = 4;\n");
+    const rec = (await s.store.get(id))!;
+    const view = changesView(rec.meta, rec.events)!;
+    expect(view.tampered).toBe(true);
+    expect(view.review.status).toBe("invalid");
+  });
+
+  it("토론용 continue·retry 거부", async () => {
+    const s = setup({ impl: () => [{ type: "error", message: "x" }] });
+    const { id, hashes } = await planned(s);
+    await expect(s.manager.continue(id, { question: "q", rounds: 1 })).rejects.toBeInstanceOf(ExecStateError);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    expect((await s.store.get(id))!.meta.status).toBe("failed");
+    await expect(s.manager.retry(id, "resume")).rejects.toBeInstanceOf(ExecStateError);
+    expect(s.manager.runningId()).toBeNull();
+  });
+
+  it("폐기는 사본만 지우고 plan·patch 보존, 두 번째 폐기 409. 삭제는 runs까지", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await expect(s.manager.discard(id)).rejects.toBeInstanceOf(ExecStateError); // 승인 대기면 거부를 써야 함
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const p = executionPaths(env.root, id);
+    await s.manager.discard(id);
+    expect(existsSync(p.workspace("a"))).toBe(false);
+    expect(readFileSync(join(p.run, "plan.md"), "utf8")).toBe(PLAN);
+    expect(existsSync(join(p.candidate("a"), "changes.patch"))).toBe(true);
+    const rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+    expect(changesView(rec.meta, rec.events)!.discarded).toBe(true);
+    await expect(s.manager.discard(id)).rejects.toBeInstanceOf(ExecStateError);
+    await s.manager.delete(id);
+    expect(existsSync(p.run)).toBe(false);
+    expect(await s.store.get(id)).toBeNull();
+  });
+
+  it("소유 표시가 다르면 폐기는 실패(사본 남김), 세션 삭제는 진행하되 사본은 남긴다", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const ws = executionPaths(env.root, id).workspace("a");
+    writeFileSync(join(ws, WORKSPACE_MARKER), JSON.stringify({ id: "someone-else", candidate: "a" }));
+    await expect(s.manager.discard(id)).rejects.toBeInstanceOf(WorkspaceOwnershipError);
+    expect(existsSync(ws)).toBe(true);
+    await s.manager.delete(id);
+    expect(existsSync(ws)).toBe(true);
+    expect(existsSync(executionPaths(env.root, id).run)).toBe(false);
+  });
+
+  it("정책 거부: Codex 구현자 → failed, 구현자 CLI 0회", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s, { implementer: "codex", reviewer: "claude" });
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    expect(rec.events.some((e) => e.type === "error" && /구현자로 쓸 수 없는 어댑터/.test(e.message))).toBe(true);
+    expect(s.codex.calls.filter((c) => c.mode === "execute")).toHaveLength(0);
+  });
+
+  it("저장 루트가 원본과 겹치거나 세션 기록 폴더가 원본 안이면 시작 거부", async () => {
+    const s = setup();
+    await expect(s.manager.startExecution(req({ projectDir: env.base }))).rejects.toThrow(/겹친다/);
+    const inside = makeManagerAt(join(env.src, "comm-like"));
+    await expect(inside.manager.startExecution(req())).rejects.toThrow(/세션 기록 폴더/);
+    expect(s.manager.runningId()).toBeNull();
+  });
+
+  it("계획 중 원본이 바뀌면 failed", async () => {
+    const claude = new FakeAgent("claude", () => {
+      writeFileSync(join(env.src, "a.ts"), "changed\n");
+      return [{ type: "final", text: PLAN }];
+    });
+    const m = makeManager({ claude, codex: claude }, mkdtempSync(join(tmpdir(), "flow-")), { execRoot: env.root });
+    const { id } = await m.manager.startExecution(req());
+    await idle(m);
+    const rec = (await m.store.get(id))!;
+    expect(rec.meta.status).toBe("failed");
+    expect(rec.events.some((e) => e.type === "plan_ready")).toBe(false);
+  });
+});

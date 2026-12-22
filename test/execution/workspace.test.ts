@@ -15,7 +15,7 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-const { prepareWorkspace } = await import("../../server/execution/workspace.ts");
+const { prepareWorkspace, removeWorkspace, WorkspaceOwnershipError } = await import("../../server/execution/workspace.ts");
 const { StaleApprovalError, planHashOf } = await import("../../server/execution/approval.ts");
 const { WORKSPACE_MARKER } = await import("../../server/execution/manifest.ts");
 const { executionPaths } = await import("../../server/execution/storage.ts");
@@ -80,5 +80,25 @@ describe("prepareWorkspace", () => {
     const a = approve(env.src);
     expect(() => prepareWorkspace(a, PLAN, join(env.src, "store"))).toThrow(/겹친다/);
     expect(planHashOf(PLAN)).toBe(a.planHash);
+  });
+});
+
+describe("removeWorkspace", () => {
+  it("소유 표시가 맞으면 지우고, 없으면 false, 다른 실행 표시·링크면 지우지 않는다", async () => {
+    const { symlinkSync, mkdirSync } = await import("node:fs");
+    const ws = prepareWorkspace(approve(env.src), PLAN, env.root);
+    writeFileSync(join(ws.dir, WORKSPACE_MARKER), JSON.stringify({ id: "other", candidate: "a" }));
+    expect(() => removeWorkspace(ws.root, ws.id)).toThrow(WorkspaceOwnershipError);
+    expect(existsSync(ws.dir)).toBe(true);
+    writeFileSync(join(ws.dir, WORKSPACE_MARKER), JSON.stringify({ id: ws.id, candidate: "a" }));
+    expect(removeWorkspace(ws.root, ws.id)).toBe(true);
+    expect(existsSync(ws.dir)).toBe(false);
+    expect(existsSync(ws.snapshotDir)).toBe(true); // runs/<id>는 보존
+    expect(removeWorkspace(ws.root, ws.id)).toBe(false);
+    const linkDir = executionPaths(ws.root, "lnk").workspace("a");
+    mkdirSync(join(linkDir, ".."), { recursive: true });
+    symlinkSync(env.outside, linkDir);
+    expect(() => removeWorkspace(ws.root, "lnk")).toThrow(WorkspaceOwnershipError);
+    expect(existsSync(join(env.outside, "secret.txt"))).toBe(true);
   });
 });

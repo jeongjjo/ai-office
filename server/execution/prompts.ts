@@ -1,0 +1,91 @@
+/**
+ * 실행 모드 프롬프트. 요구사항·결론·계획·diff처럼 길이가 정해지지 않은 입력은 stdin 프롬프트로만 넘긴다
+ * (시스템 프롬프트는 Claude --append-system-prompt 인자 → argv 한도). 시스템 프롬프트는 고정 문구만.
+ */
+
+export const PLAN_SECTIONS = ["목표", "변경할 파일", "구현 단계", "검증 방법", "위험"] as const;
+
+/** 계획 프롬프트 시작 문구 (데모 어댑터가 계획 요청을 알아본다) */
+export const PLAN_PROMPT_PREFIX = "# 구현 계획 작성 요청";
+
+export const PLANNER_SYSTEM = [
+  "너는 소프트웨어 구현 계획 작성자다. 참고 폴더(대상 프로젝트)를 읽기만 하고 아무것도 수정하지 않는다.",
+  "다른 사람이 이 계획을 승인하면, 별도 세션의 구현자가 프로젝트 사본에서 계획대로 구현한다.",
+  "답변은 한국어 마크다운 계획 본문만 쓴다.",
+].join("\n");
+
+export const IMPLEMENTER_SYSTEM = [
+  "너는 구현자다. 현재 작업 폴더는 원본 프로젝트의 사본이다. 승인된 계획대로 이 폴더 안의 파일만 수정한다.",
+  "셸 명령(Bash)은 쓸 수 없다. 파일 읽기·쓰기·편집 도구만 쓴다. 테스트 실행은 하지 않는다.",
+  "끝나면 무엇을 바꿨는지 짧게 한국어로 요약한다.",
+].join("\n");
+
+export const REVIEWER_SYSTEM = [
+  "너는 코드 검토자다. 현재 작업 폴더는 구현자가 수정한 프로젝트 사본이다. 파일을 읽을 수 있지만 수정하지 않는다.",
+  "요구사항·승인된 계획·diff를 보고 버그, 계획과 다른 점, 빠진 부분을 찾는다.",
+].join("\n");
+
+export function buildPlanPrompt(requirement: string, conclusion?: string): string {
+  return [
+    PLAN_PROMPT_PREFIX,
+    "",
+    "## 요구사항",
+    requirement || "(아래 토론 결론을 요구사항으로 삼는다)",
+    ...(conclusion ? ["", "## 참고: 토론 결론 (입력 자료일 뿐, 계획은 따로 쓴다)", conclusion] : []),
+    "",
+    "## 작성 규칙",
+    "참고 폴더의 코드를 읽고 아래 섹션을 이 제목 그대로(`## 제목`) 모두 쓴다:",
+    ...PLAN_SECTIONS.map((s) => `- ## ${s}`),
+    "`## 변경할 파일`에는 한 줄에 하나씩 `- \`상대경로\`` 형식으로 쓴다 (프로젝트 루트 기준).",
+  ].join("\n");
+}
+
+export function buildImplementPrompt(requirement: string, plan: string): string {
+  return ["# 구현 요청", "", "## 요구사항", requirement || "(계획의 목표를 따른다)", "", "## 승인된 계획", plan, "", "계획대로 구현해라."].join("\n");
+}
+
+/** 검토 프롬프트의 diff 상한 (넘으면 자르고 파일을 직접 읽으라고 안내) */
+export const MAX_REVIEW_DIFF = 60_000;
+
+export function buildReviewPrompt(requirement: string, plan: string, diff: string): string {
+  const cut = diff.length > MAX_REVIEW_DIFF;
+  return [
+    "# 검토 요청",
+    "", "## 요구사항", requirement || "(계획의 목표를 따른다)",
+    "", "## 승인된 계획", plan,
+    "", "## 변경 diff" + (cut ? ` (앞 ${MAX_REVIEW_DIFF}자만, 나머지는 작업 폴더의 파일을 직접 읽어라)` : ""),
+    "```diff", cut ? diff.slice(0, MAX_REVIEW_DIFF) : diff || "(변경 없음)", "```",
+  ].join("\n");
+}
+
+const heading = (line: string) => /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+
+/** 계획에 없는 필수 섹션 (제목 줄에 섹션 이름이 들어 있으면 있는 것으로 본다) */
+export function missingSections(plan: string): string[] {
+  const titles = plan.split("\n").map(heading).filter((t): t is string => !!t);
+  return PLAN_SECTIONS.filter((s) => !titles.some((t) => t.includes(s)));
+}
+
+/** `## 변경할 파일` 섹션의 목록 항목 경로 (백틱 안 우선, 없으면 첫 단어). "./"는 뗀다 */
+export function expectedFiles(plan: string): string[] {
+  const out: string[] = [];
+  let inSection = false;
+  for (const line of plan.split("\n")) {
+    const t = heading(line);
+    if (t !== undefined) {
+      inSection = t.includes("변경할 파일");
+      continue;
+    }
+    if (!inSection) continue;
+    const item = /^\s*(?:[-*]|\d+\.)\s+(.*)$/.exec(line)?.[1];
+    if (!item) continue;
+    const path = (/`([^`]+)`/.exec(item)?.[1] ?? item.split(/\s+/)[0] ?? "").replace(/^\.\//, "").replace(/\/$/, "");
+    if (path && !out.includes(path)) out.push(path);
+  }
+  return out;
+}
+
+/** 계획 밖 변경인지: 예상 파일 자신·그 아래이거나, 예상 파일의 상위 폴더(새 폴더 생성)면 계획 안 */
+export function isOutOfPlan(path: string, expected: readonly string[]): boolean {
+  return !expected.some((x) => path === x || path.startsWith(`${x}/`) || x.startsWith(`${path}/`));
+}

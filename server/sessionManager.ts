@@ -1,7 +1,14 @@
+import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import type { AgentAdapter, AgentConfig, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionStatus, StoredEvent } from "./types.ts";
+import type { AgentAdapter, AgentConfig, CreateExecutionInput, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionStatus, StoredEvent } from "./types.ts";
+import { approvePlan, transition } from "./execution/approval.ts";
+import type { IntegrityEntry } from "./execution/manifest.ts";
+import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
+import { removeWorkspace } from "./execution/workspace.ts";
+import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isDiscarded, planOf, runImplementation, runPlanning } from "./execution/flow.ts";
+import { DEFAULT_TURN_TIMEOUT_MS } from "./orchestrator/runSession.ts";
 import { THREAD_ID } from "./agents/openaiCompat.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { assignSlots } from "./orchestrator/participants.ts";
@@ -32,6 +39,11 @@ export class NotFoundError extends Error {
 /** 재시도할 수 없는 세션 (실패·중단이 아니거나 재개 위치를 못 찾음) */
 export class RetryNotAllowedError extends Error {}
 
+/** 실행 세션 상태가 그 요청을 받을 수 없다 (승인 대기 아님·이미 승인·이미 폐기·토론용 경로 등) → 409 */
+export class ExecStateError extends Error {}
+
+type Runner = (io: { signal: AbortSignal; emit: (e: SessionEvent) => void; onResume: (slotId: string, resumeId: string) => void }) => Promise<{ status: SessionStatus; result?: string }>;
+
 export class ShuttingDownError extends Error {
   constructor() {
     super("서버가 종료 중입니다");
@@ -55,6 +67,7 @@ interface Running {
   summarizing: boolean; // summary_start를 냈다 → 지시 접수를 닫는다 (emit 시점에 동기로 세운다)
   /** 라운드마다 확인: 라운드 끝에서 선택을 기다리는 중 (round = 멈춘 라운드, 예전 화면의 계속을 가려낸다) */
   paused: { round: number; resolve: (action: "continue" | "conclude") => void } | null;
+  execute?: true; // 실행 모드: 결론 요청·지시·다음 라운드를 받지 않는다
   storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -72,6 +85,11 @@ export class SessionManager {
       threadsDir?: string; // 로컬 LLM 대화 기록 폴더 (삭제 때 함께 지운다)
       turnTimeoutMs?: number;
       maxParallelTurns?: number; // 독립 라운드 동시 실행 상한 (기본 2)
+      /** 실행 모드 외부 저장 루트 (없으면 COMM_EXEC_ROOT·기본값). 원본·comm과 겹치면 시작 거부 */
+      execRoot?: string;
+      /** 세션 기록 폴더: 실행 원본 안에 있으면 거부 (기록 저장이 원본 해시를 바꿔 승인이 항상 무효) */
+      sessionsDir?: string;
+      implementTimeoutMs?: number; // 구현자 턴 (기본 30분)
     },
   ) {}
 
@@ -118,7 +136,7 @@ export class SessionManager {
       this.release(run);
       throw e;
     }
-    this.launch(run, {
+    this.launchDiscussion(run, {
       topic: input.topic, participants, rounds: input.rounds, untilConsensus: input.untilConsensus, confirmEachRound: input.confirmEachRound,
       workspaceDir, referenceDir: input.referenceDir,
       independentFirst: !!input.independentFirst,
@@ -136,12 +154,13 @@ export class SessionManager {
       if (!rec) throw new NotFoundError();
       if (rec.meta.status === "running") throw new BusyError();
       if (rec.meta.deletePending) throw new DeletePendingError();
+      if (rec.meta.mode === "execute") throw new ExecStateError("실행 세션에는 후속 질문을 보낼 수 없습니다");
       const { meta } = rec;
       const history = restoreHistory(rec.events, meta.participants);
       const workspaceDir = join(this.deps.workspaceRoot, id);
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.reopen(id);
-      this.launch(run, {
+      this.launchDiscussion(run, {
         topic: meta.topic, participants: meta.participants, rounds: input.rounds, untilConsensus: input.untilConsensus, confirmEachRound: input.confirmEachRound,
         workspaceDir, referenceDir: meta.referenceDir, independentFirst: !!meta.independentFirst,
         resume: { question: input.question, history, resumeIds: { ...meta.resumeIds } },
@@ -167,6 +186,7 @@ export class SessionManager {
       const { meta } = rec;
       if (meta.status === "running") throw new BusyError();
       if (meta.deletePending) throw new DeletePendingError();
+      if (meta.mode === "execute") throw new ExecStateError("실행 세션은 재시도할 수 없습니다 (구현 재개는 범위 밖)");
       if (meta.status !== "failed" && meta.status !== "interrupted") throw new RetryNotAllowedError("실패하거나 중단된 세션만 재시도할 수 있습니다");
       const plan = planRetry(rec.events, meta.participants);
       if (typeof plan === "string") throw new RetryNotAllowedError(plan);
@@ -174,7 +194,7 @@ export class SessionManager {
       const workspaceDir = join(this.deps.workspaceRoot, id);
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.reopen(id);
-      this.launch(run, {
+      this.launchDiscussion(run, {
         topic: meta.topic, participants: meta.participants, rounds: plan.rounds, untilConsensus: plan.untilConsensus, confirmEachRound: !!plan.confirmEachRound,
         workspaceDir, referenceDir: meta.referenceDir, independentFirst: !!meta.independentFirst,
         retry: { plan, mode, history, resumeIds: { ...meta.resumeIds } },
@@ -186,10 +206,159 @@ export class SessionManager {
     return { id };
   }
 
-  private launch(
+  private adaptersAndConfigs() {
+    return { adapters: this.deps.agents.adapters(), configs: this.deps.agents.configs() };
+  }
+
+  /**
+   * 실행 모드 시작: 계획 단계만 돌리고 awaiting_approval로 끝난다(실행 자리를 놓음).
+   * 저장 루트가 원본·comm과 겹치거나 세션 기록 폴더가 원본 안이면 StorageRootError (HTTP 400).
+   */
+  async startExecution(input: CreateExecutionInput): Promise<{ id: string }> {
+    if (this.closing) throw new ShuttingDownError();
+    if (this.running) throw new BusyError();
+    const projectDir = realpathSync(input.projectDir);
+    const root = resolveStorageRoot({ root: this.deps.execRoot }, projectDir);
+    if (this.deps.sessionsDir && within(projectDir, realish(this.deps.sessionsDir))) {
+      throw new StorageRootError("세션 기록 폴더가 이 폴더 안에 있어 원본으로 쓸 수 없습니다 (comm 저장소 자신 또는 그 상위)");
+    }
+    const { configs } = this.adaptersAndConfigs();
+    const participants = assignSlots([{ agentId: input.implementer, role: "proposer" }, { agentId: input.reviewer, role: "critic" }], configs);
+    const id = nanoid(10);
+    const workspaceDir = join(this.deps.workspaceRoot, id); // 계획 작성자 cwd (원본은 참고 폴더로만 읽음)
+    const topic = input.requirement || "토론 결론 기반 구현";
+    const run = this.occupy(id);
+    run.execute = true;
+    try {
+      await mkdir(workspaceDir, { recursive: true });
+      await this.deps.store.create({
+        id, topic, participants, rounds: 1, status: "running", createdAt: new Date().toISOString(), referenceDir: projectDir,
+        mode: "execute", execution: { projectDir, root, ...(input.fromSessionId ? { fromSessionId: input.fromSessionId } : {}) },
+      });
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+    const { adapters } = this.adaptersAndConfigs();
+    this.launch(run, (io) =>
+      runPlanning({
+        id, root, projectDir, requirement: input.requirement, conclusion: input.conclusion, participants, adapters, configs, topic, workspaceDir,
+        timeoutMs: this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+      }, io),
+    );
+    return { id };
+  }
+
+  /** 실행 세션 요청 공통: 자리를 동기로 잡고(동시 요청 중 최초 하나만), 기록을 읽어 실행 세션인지 확인 */
+  private async occupyExecution(id: string) {
+    if (this.closing) throw new ShuttingDownError();
+    if (this.running || this.deleting.has(id)) throw new BusyError();
+    const run = this.occupy(id);
+    run.execute = true;
+    try {
+      const rec = await this.deps.store.get(id);
+      if (!rec) throw new NotFoundError();
+      if (rec.meta.deletePending) throw new DeletePendingError();
+      if (rec.meta.mode !== "execute" || !rec.meta.execution) throw new ExecStateError("실행 세션이 아닙니다");
+      return { run, rec, exec: rec.meta.execution };
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+  }
+
+  /**
+   * 계획 승인: 해시를 다시 계산해 화면 값과 같을 때만(StaleApprovalError → 409 + 바뀐 경로).
+   * 순서: approvePlan → reopen(running) → approved 저장. 저장이 실패하면 awaiting_approval로 되돌리고 구현자는 띄우지 않는다.
+   */
+  async approve(id: string, shown: { planHash: string; baselineHash: string }): Promise<{ id: string }> {
+    const { run, rec, exec } = await this.occupyExecution(id);
+    try {
+      if (rec.meta.status !== "awaiting_approval") throw new ExecStateError("승인 대기 중인 세션이 아닙니다");
+      const p = planOf(rec.events);
+      if (!p) throw new ExecStateError("승인할 계획이 없습니다");
+      if (p.approved) throw new ExecStateError("이미 승인된 계획입니다");
+      transition("plan_approval", "approve");
+      const planScan = JSON.parse(readFileSync(executionPaths(exec.root, id).integrity, "utf8")) as IntegrityEntry[];
+      const approval = approvePlan({ id, source: exec.projectDir, plan: p.plan, shownPlanHash: shown.planHash, shownBaselineHash: shown.baselineHash, planScan });
+      await this.deps.store.reopen(id);
+      try {
+        await this.record(run, { type: "approved", planHash: approval.planHash, baselineHash: approval.baselineHash });
+      } catch (e) {
+        // 승인 기록이 없으면 구현하지 않는다. 되돌리기도 실패하면 재시작 때 markInterrupted가 interrupted로 정리
+        await this.deps.store.finish(id, "awaiting_approval").catch((err) => console.error("[exec] 승인 대기 복원 실패", err));
+        throw e;
+      }
+      const { adapters, configs } = this.adaptersAndConfigs();
+      this.launch(run, (io) =>
+        runImplementation({
+          id, root: exec.root, projectDir: exec.projectDir, requirement: rec.meta.topic, participants: rec.meta.participants, adapters, configs,
+          timeoutMs: this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS, implementTimeoutMs: this.deps.implementTimeoutMs ?? DEFAULT_IMPLEMENT_TIMEOUT_MS,
+          approval, plan: p.plan,
+        }, io),
+      );
+      return { id };
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+  }
+
+  /** 계획 거부: discarded + stopped (구현자 0회) */
+  async reject(id: string): Promise<void> {
+    const { run, rec } = await this.occupyExecution(id);
+    try {
+      if (rec.meta.status !== "awaiting_approval") throw new ExecStateError("승인 대기 중인 세션이 아닙니다");
+      if (planOf(rec.events)?.approved) throw new ExecStateError("이미 승인된 계획입니다");
+      await this.record(run, { type: "phase", phase: "discarded" });
+      await this.end(run, "stopped");
+    } finally {
+      this.release(run);
+    }
+  }
+
+  /** 끝난 실행의 사본만 지운다 (runs/<id>의 plan·patch·review 보존). 소유 표시가 다르면 WorkspaceOwnershipError (500) */
+  async discard(id: string): Promise<void> {
+    const { run, rec, exec } = await this.occupyExecution(id);
+    try {
+      const status = rec.meta.status;
+      if (status === "running" || status === "awaiting_approval") throw new ExecStateError("진행 중이거나 승인 대기 중인 세션은 폐기할 수 없습니다 (승인 대기면 거부)");
+      if (isDiscarded(rec.events)) throw new ExecStateError("이미 폐기된 세션입니다");
+      removeWorkspace(exec.root, id, CANDIDATE);
+      await this.record(run, { type: "phase", phase: "discarded" });
+      await this.end(run, status); // 마지막 이벤트를 session_end로 (SSE가 끝을 안다)
+    } finally {
+      this.release(run);
+    }
+  }
+
+  private launchDiscussion(
     run: Running,
     opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "confirmEachRound" | "workspaceDir" | "referenceDir" | "resume" | "retry" | "independentFirst">,
   ) {
+    this.launch(run, (io) =>
+      runSession({
+        ...opts, ...io, adapters: this.deps.agents.adapters(), // 시작 시점 스냅숏: 실행 중 수정돼도 이 세션은 같은 어댑터
+        threadScope: run.id, turnTimeoutMs: this.deps.turnTimeoutMs, maxParallel: this.deps.maxParallelTurns,
+        shouldConclude: () => run.concludeRequested,
+        takeDirectives: () => run.directives.splice(0),
+        // 라운드마다 확인: 실행을 살려 둔 채 선택을 기다린다 (중지·종료는 runSession이 abort로 푼다). 이미 결론 요청이 있으면 바로 결론
+        waitAtRoundEnd: (round) =>
+          new Promise((resolve) => {
+            run.paused = {
+              round,
+              resolve: (action) => {
+                run.paused = null;
+                resolve(action);
+              },
+            };
+          }),
+      }),
+    );
+  }
+
+  /** runner를 실행 자리에서 돌린다: 이벤트 저장·전파(pipe), 종료는 store.finish(end) 경유 */
+  private launch(run: Running, runner: Runner) {
     const { id } = run;
     const emit = (e: SessionEvent) => {
       // 종료 이벤트는 결과 저장이 확정된 뒤 finish가 기록·전파한다 (저장 실패인데 화면엔 완료로 보이는 것 방지)
@@ -218,23 +387,7 @@ export class SessionManager {
       run.pipe = run.pipe.then(() => (run.storageFailed ? undefined : this.deps.store.setResumeId(id, slotId, resumeId))).catch((err) => console.error("[session] resumeId 저장 실패", err));
     };
 
-    void runSession({
-      ...opts, adapters: this.deps.agents.adapters(), // 시작 시점 스냅숏: 실행 중 수정돼도 이 세션은 같은 어댑터
-      threadScope: id, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs, maxParallel: this.deps.maxParallelTurns,
-      shouldConclude: () => run.concludeRequested,
-      takeDirectives: () => run.directives.splice(0),
-      // 라운드마다 확인: 실행을 살려 둔 채 선택을 기다린다 (중지·종료는 runSession이 abort로 푼다). 이미 결론 요청이 있으면 바로 결론
-      waitAtRoundEnd: (round) =>
-        new Promise((resolve) => {
-          run.paused = {
-            round,
-            resolve: (action) => {
-              run.paused = null;
-              resolve(action);
-            },
-          };
-        }),
-    })
+    void runner({ signal: run.controller.signal, emit, onResume })
       .then(async (r) => {
         // 서버 종료로 끊긴 세션은 사용자 중지(stopped)와 구분해 interrupted로 남긴다
         await end(run.interrupted && r.status === "stopped" ? "interrupted" : r.status, r.result);
@@ -336,6 +489,16 @@ export class SessionManager {
       // 후속 질문·재시도로 다시 돌리지 않게 (작업 폴더·대화 맥락이 이미 없을 수 있다). 다시 삭제만 허용
       if (!rec.meta.deletePending) await this.deps.store.setDeletePending(id);
       await rm(join(this.deps.workspaceRoot, id), { recursive: true, force: true });
+      const exec = rec.meta.execution;
+      if (exec) {
+        // 사본은 소유 표시가 맞을 때만 지운다. 맞지 않으면 남기고 경고만 (세션 삭제는 막지 않음)
+        try {
+          removeWorkspace(exec.root, id, CANDIDATE);
+        } catch (e) {
+          console.warn("[exec] 작업 사본을 지우지 않음", e instanceof Error ? e.message : e);
+        }
+        await rm(executionPaths(exec.root, id).run, { recursive: true, force: true });
+      }
       const { threadsDir } = this.deps;
       if (threadsDir) {
         // 세션별 대화 기록 폴더 (이어하기 폴백으로 교체된 옛 기록까지 함께)
@@ -361,7 +524,7 @@ export class SessionManager {
 
   /** 진행 중인 그 세션이면 결론 요청 플래그를 세운다 (현재 발언은 끝까지, 다음 턴 대신 결론) */
   conclude(id: string): boolean {
-    if (this.running?.id !== id) return false;
+    if (this.running?.id !== id || this.running.execute) return false;
     this.running.concludeRequested = true;
     this.running.paused?.resolve("conclude"); // 라운드 끝에서 멈춰 있으면 바로 결론으로
     return true;
@@ -374,7 +537,7 @@ export class SessionManager {
    */
   nextRound(id: string, round: number): boolean {
     const run = this.running;
-    if (run?.id !== id || !run.paused || run.paused.round !== round || run.controller.signal.aborted) return false;
+    if (run?.id !== id || run.execute || !run.paused || run.paused.round !== round || run.controller.signal.aborted) return false;
     run.paused.resolve("continue");
     return true;
   }
@@ -383,7 +546,7 @@ export class SessionManager {
   addDirective(id: string, text: string): number | null {
     const run = this.running;
     // 중지(abort) 뒤에도 정리가 끝날 때까지 running이 남는다 → 다음 턴이 없으므로 받지 않는다
-    if (run?.id !== id || run.summarizing || run.controller.signal.aborted) return null;
+    if (run?.id !== id || run.execute || run.summarizing || run.controller.signal.aborted) return null;
     return run.directives.push(text);
   }
 

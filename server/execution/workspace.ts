@@ -3,7 +3,7 @@
  * 순서: planHash 확인 → 저장 루트 겹침 재검사 → 복사 → 소유 표시 → 스냅샷 → 사본·스냅샷을 copyHash와 대조 → 원본을 baselineHash와 대조.
  * 하나라도 어긋나면 이번에 만든 사본·스냅샷을 지우고 예외.
  */
-import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { planHashOf, type Approval } from "./approval.ts";
 import { diffEntries, hashEntries, scanSource, scanTree, StaleApprovalError, WORKSPACE_MARKER, type Entry } from "./manifest.ts";
@@ -87,4 +87,39 @@ export function prepareWorkspace(approval: Approval, plan: string, root: string,
   });
   VERIFIED.add(ws);
   return ws;
+}
+
+/** 소유 표시가 없거나 이 실행의 것이 아니어서 지우지 않았다 (자동 반복 삭제 없음: 사용자에게 경로·이유를 보인다) */
+export class WorkspaceOwnershipError extends Error {
+  constructor(readonly path: string, reason: string) {
+    super(`작업 사본을 지우지 않았다 (${reason}): ${path}`);
+  }
+}
+
+/**
+ * 작업 사본 삭제(폐기·세션 삭제). 링크가 아닌 폴더이고 소유 표시 id·candidate가 맞을 때만 지운다.
+ * 없으면 false (고정 전 실패 등). root는 세션 meta.execution.root (외부 저장 루트).
+ */
+export function removeWorkspace(root: string, id: string, candidate = "a"): boolean {
+  const dir = executionPaths(root, id).workspace(candidate);
+  let isDir: boolean;
+  try {
+    isDir = lstatSync(dir).isDirectory();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+  if (!isDir) throw new WorkspaceOwnershipError(dir, "링크이거나 폴더가 아님");
+  const markerPath = join(dir, WORKSPACE_MARKER);
+  let marker: Partial<WorkspaceMarker>;
+  try {
+    if (!lstatSync(markerPath).isFile()) throw new Error("일반 파일 아님");
+    marker = JSON.parse(readFileSync(markerPath, "utf8"));
+  } catch (e) {
+    throw new WorkspaceOwnershipError(dir, `소유 표시 없음: ${(e as Error).message}`);
+  }
+  if (marker.id !== id || marker.candidate !== candidate) throw new WorkspaceOwnershipError(dir, "소유 표시가 이 실행의 것이 아님");
+  rmSync(dir, { recursive: true, force: true });
+  try { rmdirSync(dirname(dir)); } catch { /* 다른 후보가 남았거나 이미 없음 */ }
+  return true;
 }
