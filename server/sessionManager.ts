@@ -53,7 +53,8 @@ interface Running {
   concludeRequested: boolean; // 사용자 "지금 결론 내기" — runSession이 턴 사이에 확인
   directives: string[]; // 진행 중 사용자 지시 대기열 — runSession이 순차 턴 직전·결론 직전에 꺼낸다
   summarizing: boolean; // summary_start를 냈다 → 지시 접수를 닫는다 (emit 시점에 동기로 세운다)
-  paused: ((action: "continue" | "conclude") => void) | null; // 라운드마다 확인: 라운드 끝에서 선택을 기다리는 중
+  /** 라운드마다 확인: 라운드 끝에서 선택을 기다리는 중 (round = 멈춘 라운드, 예전 화면의 계속을 가려낸다) */
+  paused: { round: number; resolve: (action: "continue" | "conclude") => void } | null;
   storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -223,12 +224,14 @@ export class SessionManager {
       shouldConclude: () => run.concludeRequested,
       takeDirectives: () => run.directives.splice(0),
       // 라운드마다 확인: 실행을 살려 둔 채 선택을 기다린다 (중지·종료는 runSession이 abort로 푼다). 이미 결론 요청이 있으면 바로 결론
-      waitAtRoundEnd: () =>
+      waitAtRoundEnd: (round) =>
         new Promise((resolve) => {
-          if (run.concludeRequested) return resolve("conclude");
-          run.paused = (action) => {
-            run.paused = null;
-            resolve(action);
+          run.paused = {
+            round,
+            resolve: (action) => {
+              run.paused = null;
+              resolve(action);
+            },
           };
         }),
     })
@@ -360,15 +363,19 @@ export class SessionManager {
   conclude(id: string): boolean {
     if (this.running?.id !== id) return false;
     this.running.concludeRequested = true;
-    this.running.paused?.("conclude"); // 라운드 끝에서 멈춰 있으면 바로 결론으로
+    this.running.paused?.resolve("conclude"); // 라운드 끝에서 멈춰 있으면 바로 결론으로
     return true;
   }
 
-  /** 라운드마다 확인: 그 세션이 라운드 끝에서 멈춰 있으면 다음 라운드로 (아니면 false) */
-  nextRound(id: string): boolean {
+  /**
+   * 라운드마다 확인: 그 세션이 round 끝에서 멈춰 있으면 다음 라운드로 (아니면 false).
+   * round = 화면이 본 멈춤 라운드: 연결이 끊긴 탭의 예전 "계속"이 사용자가 보지 않은 다음 멈춤을 풀지 않게 한다.
+   * 중지 요청 뒤(정리 중)에도 false — 기다림은 abort로 이미 풀렸다
+   */
+  nextRound(id: string, round: number): boolean {
     const run = this.running;
-    if (run?.id !== id || !run.paused) return false;
-    run.paused("continue");
+    if (run?.id !== id || !run.paused || run.paused.round !== round || run.controller.signal.aborted) return false;
+    run.paused.resolve("continue");
     return true;
   }
 

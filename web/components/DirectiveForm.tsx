@@ -15,7 +15,7 @@ export function DirectiveForm(props: {
   view: SessionView;
   onSubmit: (text: string) => Promise<{ pending: number }>;
   /** 라운드마다 확인: 멈춤 중 "계속"·"결론 내기" */
-  onContinue?: () => Promise<void>;
+  onContinue?: (round: number) => Promise<void>; // round = 지금 화면이 보는 멈춤 라운드
   onConclude?: () => Promise<void>;
 }) {
   const { view } = props;
@@ -72,7 +72,10 @@ export function DirectiveForm(props: {
       <button type="submit" disabled={busy || !text.trim()}>보내기</button>
       {paused && (
         <>
-          <button type="button" className="primary" disabled={busy} onClick={() => void run(async () => (await sendText()) && props.onContinue!())}>
+          <button type="button" className="primary" disabled={busy} onClick={() => {
+            const round = view.paused!.round; // 누른 시점에 본 라운드 (응답 중 화면이 바뀌어도 이 값으로)
+            void run(async () => (await sendText()) && props.onContinue!(round));
+          }}>
             {text.trim() ? "지시 추가 후 계속" : "계속"}
           </button>
           {props.onConclude && <button type="button" className="conclude" disabled={busy} onClick={() => void run(props.onConclude!)}>결론 내기</button>}

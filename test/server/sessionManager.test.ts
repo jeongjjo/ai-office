@@ -699,9 +699,9 @@ describe("SessionManager 라운드마다 확인", () => {
   it("멈춤 중 nextRound → 다음 라운드, conclude → 결론 후 done. 다른 id·끝난 세션은 false", async () => {
     const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
     const { id } = await manager.start(confirmInput());
-    expect(manager.nextRound("nope")).toBe(false);
+    expect(manager.nextRound("nope", 1)).toBe(false);
     await waitFor(async () => (await pauses(store, id)) === 1);
-    expect(manager.nextRound(id)).toBe(true);
+    expect(manager.nextRound(id, 1)).toBe(true);
     await waitFor(async () => (await pauses(store, id)) === 2);
     expect(manager.conclude(id)).toBe(true);
     await waitFor(() => manager.runningId() === null);
@@ -710,7 +710,20 @@ describe("SessionManager 라운드마다 확인", () => {
     expect(rec.events[0]).toMatchObject({ type: "session_start", rounds: 50, confirmEachRound: true });
     expect(rec.events.filter((e) => e.type === "turn_start")).toHaveLength(4);
     expect(rec.events.find((e) => e.type === "rounds_end")).toMatchObject({ reason: "user", round: 2 });
-    expect(manager.nextRound(id)).toBe(false);
+    expect(manager.nextRound(id, 2)).toBe(false);
+  });
+
+  it("nextRound는 화면이 본 라운드가 지금 멈춘 라운드와 같을 때만 (예전 화면의 계속 거부), 중지 뒤엔 false", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(confirmInput());
+    await waitFor(async () => (await pauses(store, id)) === 1);
+    expect(manager.nextRound(id, 1)).toBe(true);
+    await waitFor(async () => (await pauses(store, id)) === 2);
+    expect(manager.nextRound(id, 1)).toBe(false); // R1을 보던 화면이 R2 멈춤을 풀면 안 된다
+    expect(manager.stop(id)).toBe(true);
+    expect(manager.nextRound(id, 2)).toBe(false); // 중지 요청 뒤 정리 중
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.events.filter((e) => e.type === "turn_start")).toHaveLength(4);
   });
 
   it("멈춤 중 stop → stopped, 실행 자리 해제", async () => {
@@ -728,7 +741,7 @@ describe("SessionManager 라운드마다 확인", () => {
     const { id } = await manager.start(confirmInput());
     await waitFor(async () => (await pauses(store, id)) === 1);
     expect(manager.addDirective(id, "보안 위주로")).toBe(1);
-    manager.nextRound(id);
+    manager.nextRound(id, 1);
     await waitFor(async () => (await pauses(store, id)) === 2);
     expect(claude.calls[1].prompt).toContain("📣 사용자 지시: 보안 위주로");
     manager.stop(id);

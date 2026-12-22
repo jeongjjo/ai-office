@@ -155,7 +155,7 @@ export function App() {
             {/* 진행 중 지시: 결론 정리가 시작되면 받지 않는다 (서버 409와 같은 기준) */}
             {selected && view.status === "running" && view.messages.at(-1)?.round !== "summary" && (
               <DirectiveForm key={`directive-${selected}`} view={view} onSubmit={(text) => sendDirective(selected, text)}
-                onContinue={() => nextRound(selected)} onConclude={() => concludeSession(selected)} />
+                onContinue={(round) => nextRound(selected, round)} onConclude={() => concludeSession(selected)} />
             )}
             {/* 근거 링크: 참고 폴더 세션의 발언·결론 속 `경로:라인`을 클릭하면 조각 패널 */}
             <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={evidenceEnabled(sessions.find((s) => s.id === selected))}>

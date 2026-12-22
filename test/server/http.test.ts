@@ -655,18 +655,22 @@ describe("POST /api/sessions/:id/directive", () => {
 describe("POST /api/sessions/:id/next-round", () => {
   it("없는 세션 409, 멈춤 중 200 → 다음 라운드, 끝난 세션 409", async () => {
     const m = await make();
-    const next = (id: string) => app.inject({ method: "POST", url: `/api/sessions/${id}/next-round` });
+    const next = (id: string, round: unknown = 1) => app.inject({ method: "POST", url: `/api/sessions/${id}/next-round`, payload: { round } });
     expect((await next("nope")).statusCode).toBe(409);
     const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), confirmEachRound: true } })).json();
     const pauses = async () => (await m.store.get(id))!.events.filter((e) => e.type === "round_pause").length;
     await waitFor(async () => (await pauses()) === 1);
-    const ok = await next(id);
+    const noRound = await app.inject({ method: "POST", url: `/api/sessions/${id}/next-round`, payload: {} });
+    expect(noRound.statusCode).toBe(400);
+    for (const bad of [null, "1", 0, 1.5]) expect((await next(id, bad)).statusCode).toBe(400);
+    expect((await next(id, 2)).statusCode).toBe(409); // 화면이 본 라운드와 멈춘 라운드가 다르다
+    const ok = await next(id, 1);
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toEqual({ ok: true });
     await waitFor(async () => (await pauses()) === 2);
     expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/conclude` })).statusCode).toBe(200);
     await waitFor(() => m.manager.runningId() === null);
-    expect((await next(id)).statusCode).toBe(409);
+    expect((await next(id, 2)).statusCode).toBe(409);
   });
 });
 

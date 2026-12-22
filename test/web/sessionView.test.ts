@@ -317,3 +317,29 @@ describe("reduceView 라운드마다 확인", () => {
     }
   });
 });
+
+describe("reduceView 멈춤 구분선 마무리", () => {
+  const pausedView = () => {
+    seq = 0;
+    const v = run(ev({ type: "session_start", topic: "주제", participants: ps, rounds: 50, confirmEachRound: true }));
+    return reduceView(v, ev({ type: "round_pause", round: 2 }));
+  };
+  const last = (v: SessionView) => v.messages.find((m) => m.round === "pause");
+
+  it("멈춤 중 결론 선택(rounds_end) → 구분선 concluded", () => {
+    expect(last(reduceView(pausedView(), ev({ type: "rounds_end", reason: "user", round: 2 })))).toMatchObject({ text: "concluded", ordinal: 2 });
+  });
+
+  it("멈춤 중 중지·끊김(session_end)·재시도(retry_start) → 구분선 ended", () => {
+    expect(last(reduceView(pausedView(), ev({ type: "session_end", status: "stopped" })))).toMatchObject({ text: "ended" });
+    expect(last(reduceView(pausedView(), ev({ type: "retry_start", round: 3, mode: "resume" })))).toMatchObject({ text: "ended" });
+  });
+
+  it("계속한 구분선(continued)은 뒤의 결론·종료로 바뀌지 않는다", () => {
+    let v = reduceView(pausedView(), ev({ type: "round_resume", round: 2 }));
+    v = reduceView(v, ev({ type: "rounds_end", reason: "user", round: 3 }));
+    v = reduceView(v, ev({ type: "session_end", status: "done", result: "r" }));
+    expect(last(v)).toMatchObject({ text: "continued" });
+  });
+});
+

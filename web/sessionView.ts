@@ -14,7 +14,7 @@ export interface ViewMessage {
   slotId: string;
   // followup: 후속 질문 구분선 (slotId "", text = 질문), rounds_end: 결론으로 넘어간 사유 구분선 (text = reason)
   // retry: 재시도 구분선 (text = mode, ordinal = 재개 라운드), directive: 진행 중 사용자 지시 구분선 (text = 지시)
-  // pause: 라운드마다 확인 멈춤 구분선 (text = "waiting" | "continued", ordinal = 멈춘 라운드)
+  // pause: 라운드마다 확인 멈춤 구분선 (text = "waiting" | "continued" | "concluded" | "ended", ordinal = 멈춘 라운드)
   round: number | "summary" | "followup" | "rounds_end" | "retry" | "directive" | "pause";
   text: string;
   done: boolean;
@@ -60,6 +60,15 @@ function patchOpen(v: SessionView, slotId: string, fn: (m: ViewMessage) => ViewM
   if (i < 0) return v.messages;
   const next = v.messages.slice();
   next[i] = fn(next[i]);
+  return next;
+}
+
+/** 아직 기다리는 멈춤 구분선을 마무리한다 (결론 선택 → concluded, 중지·끊김·재시도 → ended). 계속한 구분선은 그대로 */
+function closePause(messages: ViewMessage[], text: "concluded" | "ended"): ViewMessage[] {
+  const i = messages.findLastIndex((m) => m.round === "pause");
+  if (i < 0 || messages[i].text !== "waiting") return messages;
+  const next = messages.slice();
+  next[i] = { ...next[i], text };
   return next;
 }
 
@@ -117,7 +126,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         messages: patchOpen(v, e.slotId, (m) => ({ ...m, text: e.text, done: true, ...(e.agreement ? { agreement: e.agreement } : {}) })),
       };
     case "session_end": {
-      const messages = v.messages.map((m) =>
+      const messages = closePause(v.messages, "ended").map((m) =>
         m.done ? m : { ...m, done: true, text: m.round === "summary" && e.result !== undefined ? e.result : m.text },
       );
       // 오류 슬롯 표시는 유지하고 나머지만 idle
@@ -146,14 +155,14 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         slotStates: e.slotId ? { ...v.slotStates, [e.slotId]: { state: "error" } } : v.slotStates,
       };
     case "rounds_end":
-      return { ...base, messages: [...v.messages, { slotId: "", round: "rounds_end", text: e.reason, done: true }] };
+      return { ...base, messages: [...closePause(v.messages, "concluded"), { slotId: "", round: "rounds_end", text: e.reason, done: true }] };
     case "retry_start":
       return {
         ...base,
         status: "running",
         error: undefined,
         slotStates: allIdle(v.participants),
-        messages: [...v.messages, { slotId: "", round: "retry", text: e.mode, done: true, ordinal: e.round }],
+        messages: [...closePause(v.messages, "ended"), { slotId: "", round: "retry", text: e.mode, done: true, ordinal: e.round }],
       };
     case "round_pause":
       return { ...base, paused: { round: e.round }, messages: [...v.messages, { slotId: "", round: "pause", text: "waiting", done: true, ordinal: e.round }] };

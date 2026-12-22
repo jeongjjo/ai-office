@@ -308,6 +308,13 @@ describe("라운드마다 확인 UI", () => {
     ] }));
     expect(html).toContain("▶ R1 뒤 계속");
     expect(html).toContain("⏸ R2 끝 · 확인 대기");
+    const ended = chat(view({ status: "done", messages: [
+      { slotId: "", round: "pause", text: "concluded", done: true, ordinal: 2 },
+      { slotId: "", round: "pause", text: "ended", done: true, ordinal: 3 },
+    ] }));
+    expect(ended).toContain("⏹ R2 뒤 결론");
+    expect(ended).toContain("⏹ R3 확인 대기 중 종료");
+    expect(ended).not.toContain("확인 대기</");
   });
 });
 

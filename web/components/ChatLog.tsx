@@ -12,6 +12,14 @@ const ROUNDS_END_LABELS: Record<string, string> = {
   user: "⏩ 사용자 요청 — 결론 정리",
 };
 
+/** 멈춤 구분선: 기다리는 중 / 계속 / 결론 선택 / 기다리다 중지·끊김 */
+const PAUSE_LABELS: Record<string, (round: number) => string> = {
+  waiting: (r) => `⏸ R${r} 끝 · 확인 대기`,
+  continued: (r) => `▶ R${r} 뒤 계속`,
+  concluded: (r) => `⏹ R${r} 뒤 결론`,
+  ended: (r) => `⏹ R${r} 확인 대기 중 종료`,
+};
+
 export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
   const { view, agents } = props;
   const ref = useRef<HTMLDivElement>(null);
@@ -67,7 +75,7 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
           if (m.round === "pause") {
             return (
               <div key={i} className={`rounds-end-divider pause-divider ${m.text === "waiting" ? "pause-waiting" : ""}`}>
-                {m.text === "waiting" ? `⏸ R${m.ordinal} 끝 · 확인 대기` : `▶ R${m.ordinal} 뒤 계속`}
+                {PAUSE_LABELS[m.text]?.(m.ordinal ?? 0) ?? `R${m.ordinal}`}
               </div>
             );
           }

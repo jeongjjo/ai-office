@@ -29,8 +29,9 @@ export const followupSession = (id: string, input: WithRounds<FollowupInput>) =>
   );
 export const retrySession = (id: string, mode: "resume" | "conclude") =>
   postJson(`/api/sessions/${id}/retry`, { mode }).then((r) => json<{ id: string }>(r));
-export const nextRound = (id: string) =>
-  fetch(`/api/sessions/${id}/next-round`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
+/** round = 화면이 본 멈춤 라운드 (서버가 지금 멈춘 라운드와 다르면 409) */
+export const nextRound = (id: string, round: number) =>
+  postJson(`/api/sessions/${id}/next-round`, { round }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 export const concludeSession = (id: string) =>
   fetch(`/api/sessions/${id}/conclude`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 export const sendDirective = (id: string, text: string) =>

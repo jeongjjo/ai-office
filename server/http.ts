@@ -273,8 +273,12 @@ export function buildApp(deps: {
     return manager.conclude(req.params.id) ? { ok: true } : reply.code(409).send({ error: "결론을 낼 수 있는 진행 중 세션이 아닙니다" });
   });
 
-  app.post<{ Params: { id: string } }>("/api/sessions/:id/next-round", async (req, reply) => {
-    return manager.nextRound(req.params.id) ? { ok: true } : reply.code(409).send({ error: "라운드 끝에서 멈춘 세션이 아닙니다" });
+  app.post<{ Params: { id: string }; Body: { round?: unknown } }>("/api/sessions/:id/next-round", async (req, reply) => {
+    const round = req.body?.round;
+    if (!Number.isInteger(round) || (round as number) < 1) return reply.code(400).send({ error: "round(화면에서 본 멈춤 라운드)가 필요합니다" });
+    return manager.nextRound(req.params.id, round as number)
+      ? { ok: true }
+      : reply.code(409).send({ error: "그 라운드에서 멈춘 세션이 아닙니다 (화면을 새로고침하세요)" });
   });
 
   app.post<{ Params: { id: string }; Body: { text?: unknown } }>("/api/sessions/:id/directive", async (req, reply) => {
