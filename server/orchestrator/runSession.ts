@@ -235,7 +235,8 @@ export async function runSession(opts: RunSessionOptions): Promise<{ status: Ses
         flushDirectives(round);
         emit({ type: "turn_start", slotId: p.slotId, agentId: p.agentId, round, role: p.role });
         const since = lastSpokeAt.get(p.slotId) ?? 0;
-        const newMessages = interleave(transcript, directives, since).filter((m) => !("slotId" in m) || m.slotId !== p.slotId);
+        // 결론이 난 구간의 지시는 이미 결론에 반영됐다 → 후속 구간에 "우선 반영"으로 다시 보내지 않는다
+        const newMessages = interleave(transcript, directives.filter((d) => !d.concluded), since).filter((m) => !("slotId" in m) || m.slotId !== p.slotId);
         const followup =
           (resume && local === 1) || (retry && needsQuestion(p.slotId))
             ? { question: segmentQuestion!, previousResult, earlier: unseenFollowups(p.slotId) }

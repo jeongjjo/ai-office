@@ -161,6 +161,8 @@ export function buildSummaryPrompt(args: {
 }): string {
   const followups = args.followups ?? [];
   const directives = args.directives ?? [];
+  // 지시 목록은 아직 결론에 반영되지 않은 것만 (결론이 난 구간 지시는 기록 속 구분선으로만 남는다)
+  const pendingDirectives = directives.filter((d) => !d.concluded);
   const cumulative = followups.length > 0;
   return [
     cumulative
@@ -169,7 +171,7 @@ export function buildSummaryPrompt(args: {
     `주제: ${args.topic}`,
     ...(cumulative ? [`후속 질문 (순서대로):\n${followups.map((f, i) => `${i + 1}. ${f.question}`).join("\n")}`] : []),
     ...(cumulative && args.previousResult ? [`직전 결론:\n\n${args.previousResult}`] : []),
-    ...(directives.length ? [`사용자 지시 (순서대로):\n${directives.map((d, i) => `${i + 1}. ${d.text}`).join("\n")}\n결론에 각 지시를 반영해.`] : []),
+    ...(pendingDirectives.length ? [`사용자 지시 (순서대로):\n${pendingDirectives.map((d, i) => `${i + 1}. ${d.text}`).join("\n")}\n결론에 각 지시를 반영해.`] : []),
     `전체 토론:\n\n${formatTranscript(args.transcript, followups, directives)}`,
     `반드시 아래 네 섹션 헤더를 그대로 사용해 마크다운으로 작성해:\n${SUMMARY_SECTIONS.join("\n")}`,
   ].join("\n\n");

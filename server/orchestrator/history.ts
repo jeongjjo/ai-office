@@ -5,14 +5,17 @@ export interface Followup {
   question: string;
   startRound: number;
 }
-/** 진행 중 사용자 지시. position = 지시가 들어온 시점의 transcript 길이 (transcript[position] 앞에 온다) */
+/**
+ * 진행 중 사용자 지시. position = 지시가 들어온 시점의 transcript 길이 (transcript[position] 앞에 온다).
+ * concluded = 뒤에 결론(결과 있는 session_end)이 났다 → 결론에 반영된 것으로 보고 다음 구간에 다시 전달하지 않는다
+ */
 export interface Directive {
   text: string;
   round: number;
   position: number;
+  concluded?: true;
 }
 export type DirectiveEntry = { directive: string; round: number };
-export type Entry = Said | DirectiveEntry;
 export interface History {
   transcript: Said[];
   followups: Followup[];
@@ -41,6 +44,7 @@ export function restoreHistory(events: SessionEvent[], participants: Participant
       directives.push({ text: e.text, round: e.round, position: transcript.length });
     } else if (e.type === "session_end" && e.result !== undefined) {
       previousResult = e.result;
+      for (const d of directives) d.concluded = true;
     }
   }
   return { transcript, followups, directives, ...(previousResult !== undefined ? { previousResult } : {}), nextRound: lastRound + 1 };

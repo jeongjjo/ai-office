@@ -559,4 +559,37 @@ describe("runSession 진행 중 지시", () => {
     expect(b.calls[0].prompt).toContain("이전 대화 세션을 이어갈 수 없어");
     expect(b.calls[0].prompt).toMatch(new RegExp(`s1-1[\\s\\S]*${D} X`));
   });
+
+  it("후속 질문: 결론이 난 구간의 지시는 다시 보내지 않고 결론 지시 목록에도 넣지 않는다", async () => {
+    const q: string[] = [];
+    const a = agent("a", q), b = agent("b", q);
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = {
+      transcript: [said("s1", 1), said("s2", 1)], followups: [], nextRound: 2, previousResult: "직전 결론",
+      directives: [{ text: "결론에 비용표", round: 1, position: 2, concluded: true }],
+    };
+    const { promise } = setup({ a, b }, ps, { rounds: 1, resume: { question: "보안은?", history, resumeIds: { s1: "ra", s2: "rb" } } });
+    await promise;
+    expect(a.calls[0].prompt).not.toContain(D);
+    expect(b.calls[0].prompt).not.toContain(D);
+    expect(a.calls[0].prompt).not.toContain("사용자 지시를 우선 반영해");
+    expect(a.calls[1].prompt).not.toContain("사용자 지시 (순서대로)");
+  });
+
+  it("후속 질문: 결론 없이 끝난 구간의 지시는 못 받은 참가자에게 전달", async () => {
+    const q: string[] = [];
+    const a = agent("a", q), b = agent("b", q);
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = {
+      transcript: [said("s1", 1)], followups: [], nextRound: 2, directives: [{ text: "X", round: 1, position: 1 }],
+    };
+    const { promise } = setup({ a, b }, ps, { rounds: 1, resume: { question: "이어서", history, resumeIds: { s1: "ra", s2: "rb" } } });
+    await promise;
+    expect(a.calls[0].prompt).toContain(`${D} X`);
+    expect(b.calls[0].prompt).toContain(`${D} X`);
+    expect(a.calls[1].prompt).toContain("사용자 지시 (순서대로):\n1. X");
+  });
 });
+

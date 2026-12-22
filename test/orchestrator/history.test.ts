@@ -72,6 +72,19 @@ describe("restoreHistory", () => {
     expect(h.nextRound).toBe(2);
   });
 
+  it("결론(결과 있는 session_end)보다 앞선 지시는 concluded, 결론 없이 끝난 구간 지시는 아님", () => {
+    const d = (text: string): SessionEvent => ({ type: "directive", text, round: 1 });
+    const h = restoreHistory([
+      start, te("s1", 1, "a1"), d("X"), te("s2", 1, "b1"), d("Y"), { type: "summary_start", slotId: "s1" }, { type: "session_end", status: "done", result: "r" },
+      { type: "followup_start", question: "q", rounds: 1, startRound: 2 }, te("s1", 2, "a2"), d("Z"), { type: "session_end", status: "stopped" },
+    ], ps);
+    expect(h.directives).toEqual([
+      { text: "X", round: 1, position: 1, concluded: true },
+      { text: "Y", round: 1, position: 2, concluded: true },
+      { text: "Z", round: 1, position: 3 },
+    ]);
+  });
+
   it("지시가 없으면 directives는 빈 배열", () => {
     expect(restoreHistory([start], ps).directives).toEqual([]);
   });
