@@ -13,8 +13,8 @@ export type SlotState = "idle" | "thinking" | "tool" | "writing" | "error";
 export interface ViewMessage {
   slotId: string;
   // followup: 후속 질문 구분선 (slotId "", text = 질문), rounds_end: 결론으로 넘어간 사유 구분선 (text = reason)
-  // retry: 재시도 구분선 (text = mode, ordinal = 재개 라운드)
-  round: number | "summary" | "followup" | "rounds_end" | "retry";
+  // retry: 재시도 구분선 (text = mode, ordinal = 재개 라운드), directive: 진행 중 사용자 지시 구분선 (text = 지시)
+  round: number | "summary" | "followup" | "rounds_end" | "retry" | "directive";
   text: string;
   done: boolean;
   ordinal?: number; // summary: 몇 번째 결론, followup: 몇 번째 후속 질문
@@ -150,7 +150,8 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         messages: [...v.messages, { slotId: "", round: "retry", text: e.mode, done: true, ordinal: e.round }],
       };
     case "directive":
-      return base; // 화면 표시는 Task 5에서
+      // 열린 발언은 그대로 둔다: patchOpen은 슬롯별 마지막 미완료 메시지를 찾으므로 구분선이 끼어도 델타가 제자리에 붙는다
+      return { ...base, messages: [...v.messages, { slotId: "", round: "directive", text: e.text, done: true }] };
 
   }
 }

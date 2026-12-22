@@ -56,6 +56,14 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
               </div>
             );
           }
+          if (m.round === "directive") {
+            return (
+              <div key={i} className="followup-divider directive-divider">
+                <span>📣 지시</span>
+                <p>{m.text}</p>
+              </div>
+            );
+          }
           if (m.round === "retry") {
             return (
               <div key={i} className="rounds-end-divider retry-divider">

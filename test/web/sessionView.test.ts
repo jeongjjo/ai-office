@@ -266,3 +266,18 @@ describe("reduceView 도구 사용", () => {
     expect(v.messages[1].notice).toBe("못 읽음");
   });
 });
+
+describe("reduceView 진행 중 지시", () => {
+  it("directive: 구분선 메시지 추가, 진행 중 발언·슬롯 상태는 그대로", () => {
+    let v = reduceView(started(), ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }));
+    v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "쓰는 중" }));
+    const before = v.slotStates;
+    v = reduceView(v, ev({ type: "directive", text: "비용은 빼", round: 1 }));
+    expect(v.messages.at(-1)).toEqual({ slotId: "", round: "directive", text: "비용은 빼", done: true });
+    expect(v.messages[0]).toMatchObject({ slotId: "s1", done: false, text: "쓰는 중" });
+    expect(v.slotStates).toBe(before);
+    // 열린 발언의 델타는 지시 구분선이 아니라 그 발언에 계속 붙는다
+    v = reduceView(v, ev({ type: "text_delta", slotId: "s1", text: "!" }));
+    expect(v.messages[0].text).toBe("쓰는 중!");
+  });
+});

@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { archiveSession, concludeSession, createSession, deleteSession, fetchAgents, followupSession, listSessions, refreshAgents, retrySession, stopSession, type AgentInfo } from "./api.ts";
+import { archiveSession, concludeSession, createSession, deleteSession, fetchAgents, followupSession, listSessions, refreshAgents, retrySession, sendDirective, stopSession, type AgentInfo } from "./api.ts";
 import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
 import { AgentManager } from "./components/AgentManager.tsx";
 import { visibleAgents } from "./agentStatus.ts";
@@ -11,6 +11,7 @@ import { ChatLog } from "./components/ChatLog.tsx";
 import { ResultCard } from "./components/ResultCard.tsx";
 import { SessionList } from "./components/SessionList.tsx";
 import { FollowupForm } from "./components/FollowupForm.tsx";
+import { DirectiveForm } from "./components/DirectiveForm.tsx";
 import { roundsChoiceValue } from "./components/RoundsSelect.tsx";
 import { ModeTabs, type Mode } from "./components/ModeTabs.tsx";
 import { DuelForm } from "./components/DuelForm.tsx";
@@ -151,6 +152,10 @@ export function App() {
             <StatusBar key={`status-${selected}`} view={view} agents={agents}
               onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined}
               onConclude={selected ? () => concludeSession(selected) : undefined} />
+            {/* 진행 중 지시: 결론 정리가 시작되면 받지 않는다 (서버 409와 같은 기준) */}
+            {selected && view.status === "running" && view.messages.at(-1)?.round !== "summary" && (
+              <DirectiveForm key={`directive-${selected}`} view={view} onSubmit={(text) => sendDirective(selected, text)} />
+            )}
             {/* 근거 링크: 참고 폴더 세션의 발언·결론 속 `경로:라인`을 클릭하면 조각 패널 */}
             <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={evidenceEnabled(sessions.find((s) => s.id === selected))}>
               <ChatLog key={selected} view={view} agents={agents} />
