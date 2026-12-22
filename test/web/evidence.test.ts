@@ -21,14 +21,21 @@ describe("근거 링크 표시", () => {
   });
 
   it("코드 블록과 속성 접근은 링크로 만들지 않는다", () => {
-    expect(withOpen("```\na.ts:3\n```")).not.toContain("<button");
-    expect(withOpen("```ts\na.ts:3\n```")).not.toContain("<button");
+    expect(withOpen("```\na.ts:3\n```")).not.toContain("evidence-link");
+    expect(withOpen("```ts\na.ts:3\n```")).not.toContain("evidence-link");
     expect(withOpen("`e.topic`")).not.toContain("<button");
   });
 
   it("참고 폴더 없는 세션(enabled=false)은 링크 없음", () => {
     const html = renderToStaticMarkup(createElement(EvidenceProvider, { sessionId: "s", enabled: false, children: md("`a.ts:3`") }));
     expect(html).not.toContain("<button");
+  });
+});
+
+describe("코드 블록 복사", () => {
+  it("블록 코드에만 복사 버튼", () => {
+    expect(renderToStaticMarkup(md("```text\n프롬프트\n```"))).toContain('class="code-copy"');
+    expect(renderToStaticMarkup(md("인라인 `x`"))).not.toContain("code-copy");
   });
 });
 

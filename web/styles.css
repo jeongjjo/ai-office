@@ -90,6 +90,10 @@ main { min-width: 0; overflow: auto; overflow-wrap: anywhere; word-break: keep-a
 .msg-head, .result-head { flex-wrap: wrap; align-items: center; }
 .msg-head span, .img-blocked { color: #606275; }
 pre { overflow: auto; }
+.code-block { position: relative; }
+.code-block pre { background: #f5f5f7; border-radius: 8px; padding: 32px 12px 10px; }
+.code-copy { position: absolute; top: 6px; right: 6px; font-size: 12px; padding: 2px 8px; opacity: .85; }
+.code-copy:hover, .code-copy:focus-visible { opacity: 1; }
 .raw { white-space: pre-wrap; font: inherit; }
 /* 발언 도구 사용 목록 (읽은 파일·명령·웹 검색) */
 .tools { margin: 6px 0 2px; font-size: 12px; line-height: 1.5; color: #6e6e73; }
