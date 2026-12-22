@@ -1,6 +1,6 @@
 import { isUnlimited } from "./consensus.ts";
 import type { Participant, Role } from "../types.ts";
-import type { Followup } from "./history.ts";
+import { interleave, type Directive, type DirectiveEntry, type Followup } from "./history.ts";
 
 export const CONVERGE_MARKER = "[마지막 라운드: 수렴]";
 /** 결론 프롬프트는 항상 이 문장으로 시작한다 (데모 어댑터 등이 결론 요청을 판별하는 기준) */
@@ -24,6 +24,11 @@ const ROUND_INSTRUCTIONS: Record<Role, { first: string; middle: string }> = {
 
 type Msg = { label: string; role: Role; text: string };
 type TranscriptMsg = Msg & { round: number };
+const isDirective = (m: object): m is DirectiveEntry => "directive" in m;
+
+export const DIRECTIVE_PREFIX = "📣 사용자 지시:";
+const DIRECTIVE_INSTRUCTION = "사용자 지시를 우선 반영해. 지시와 네 역할이 충돌하면 지시를 따르되 이유를 밝혀.";
+const directiveLine = (text: string) => `---\n${DIRECTIVE_PREFIX} ${text}`;
 
 export function buildSystemPrompt(p: Participant, topic: string, all: Participant[], referenceDir?: string): string {
   const others = all.filter((o) => o.slotId !== p.slotId).map((o) => `- ${o.label} (${ROLE_NAMES[o.role]})`).join("\n");
@@ -68,19 +73,20 @@ function roundHeader(followup: boolean, round: number, total: number, untilConse
 const divider = (question: string) => `---\n💬 후속 질문: ${question}`;
 
 /** 발언 목록. earlier(내가 못 본 이전 후속 질문)가 있으면 해당 라운드 발언 앞에 구분선으로 끼운다 */
-function formatMessages(msgs: (Msg & { round?: number })[], earlier: Followup[] = []): string {
+function formatMessages(msgs: ((Msg & { round?: number }) | DirectiveEntry)[], earlier: Followup[] = []): string {
   const pending = [...earlier].sort((a, b) => a.startRound - b.startRound);
   const out: string[] = [];
   for (const m of msgs) {
     while (pending.length && m.round !== undefined && pending[0].startRound <= m.round) out.push(divider(pending.shift()!.question));
-    out.push(`### ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`);
+    out.push(isDirective(m) ? directiveLine(m.directive) : `### ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`);
   }
   for (const f of pending) out.push(divider(f.question));
   return out.join("\n\n");
 }
 
 export function buildTurnPrompt(args: {
-  participant: Participant; round: number; totalRounds: number; topic: string; newMessages: (Msg & { round?: number })[];
+  /** 지시 항목은 발언 사이 위치 그대로 (runSession이 interleave로 만든다) */
+  participant: Participant; round: number; totalRounds: number; topic: string; newMessages: ((Msg & { round?: number }) | DirectiveEntry)[];
   /** 합의 모드: totalRounds는 상한 */
   untilConsensus?: boolean;
   /** earlier: 내가 발언하지 못한 사이에 시작된 이전 후속 질문(중지 등으로 못 받은 것) */
@@ -97,6 +103,7 @@ export function buildTurnPrompt(args: {
     parts.push(`직전 내 발언 이후 진행된 내용(다른 참가자 발언${earlier.length ? "과 그사이 있었던 이전 후속 질문" : ""}):\n\n${formatMessages(args.newMessages, earlier)}`);
   }
   else if (args.round === 1 && !followup) parts.push(`주제: ${args.topic}\n네가 첫 발언자다.`);
+  if (args.newMessages.some(isDirective)) parts.push(DIRECTIVE_INSTRUCTION);
   parts.push(`지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args.untilConsensus)}`);
   return parts.join("\n\n");
 }
@@ -123,12 +130,13 @@ export function buildIndependentPrompt(args: { participant: Participant; totalRo
   ].join("\n\n");
 }
 
-function formatTranscript(t: TranscriptMsg[], followups: Followup[] = []): string {
+/** 전체 기록. directives가 있으면 위치(position)대로 발언 사이에 구분선으로 끼운다 */
+function formatTranscript(t: TranscriptMsg[], followups: Followup[] = [], directives: Directive[] = []): string {
   const pending = [...followups].sort((a, b) => a.startRound - b.startRound);
   const out: string[] = [];
-  for (const m of t) {
+  for (const m of interleave(t, directives)) {
     while (pending.length && pending[0].startRound <= m.round) out.push(divider(pending.shift()!.question));
-    out.push(`### R${m.round} · ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`);
+    out.push(isDirective(m) ? directiveLine(m.directive) : `### R${m.round} · ${m.label} (${ROLE_NAMES[m.role]})\n${m.text}`);
   }
   for (const f of pending) out.push(divider(f.question));
   return out.join("\n\n");
@@ -136,22 +144,25 @@ function formatTranscript(t: TranscriptMsg[], followups: Followup[] = []): strin
 
 export function buildFallbackPrompt(args: {
   participant: Participant; round: number; totalRounds: number; topic: string; transcript: TranscriptMsg[];
-  followups?: Followup[]; previousResult?: string; untilConsensus?: boolean;
+  followups?: Followup[]; previousResult?: string; untilConsensus?: boolean; directives?: Directive[];
 }): string {
   const head = roundHeader(!!args.followups?.length, args.round, args.totalRounds, args.untilConsensus);
   return [
     `${head} (이전 대화 세션을 이어갈 수 없어 전체 기록을 다시 전달한다)`,
     `주제: ${args.topic}`,
-    `지금까지의 전체 토론:\n\n${formatTranscript(args.transcript, args.followups)}`,
+    `지금까지의 전체 토론:\n\n${formatTranscript(args.transcript, args.followups, args.directives)}`,
     ...(args.previousResult ? [`직전 결론:\n\n${args.previousResult}`] : []),
     `지시: ${roundInstruction(args.participant.role, args.round, args.totalRounds, args.untilConsensus)}`,
   ].join("\n\n");
 }
 
 export function buildSummaryPrompt(args: {
-  topic: string; transcript: TranscriptMsg[]; followups?: Followup[]; previousResult?: string;
+  topic: string; transcript: TranscriptMsg[]; followups?: Followup[]; previousResult?: string; directives?: Directive[];
 }): string {
   const followups = args.followups ?? [];
+  const directives = args.directives ?? [];
+  // 지시 목록은 아직 결론에 반영되지 않은 것만 (결론이 난 구간 지시는 기록 속 구분선으로만 남는다)
+  const pendingDirectives = directives.filter((d) => !d.concluded);
   const cumulative = followups.length > 0;
   return [
     cumulative
@@ -160,7 +171,8 @@ export function buildSummaryPrompt(args: {
     `주제: ${args.topic}`,
     ...(cumulative ? [`후속 질문 (순서대로):\n${followups.map((f, i) => `${i + 1}. ${f.question}`).join("\n")}`] : []),
     ...(cumulative && args.previousResult ? [`직전 결론:\n\n${args.previousResult}`] : []),
-    `전체 토론:\n\n${formatTranscript(args.transcript, followups)}`,
+    ...(pendingDirectives.length ? [`사용자 지시 (순서대로):\n${pendingDirectives.map((d, i) => `${i + 1}. ${d.text}`).join("\n")}\n결론에 각 지시를 반영해.`] : []),
+    `전체 토론:\n\n${formatTranscript(args.transcript, followups, directives)}`,
     `반드시 아래 네 섹션 헤더를 그대로 사용해 마크다운으로 작성해:\n${SUMMARY_SECTIONS.join("\n")}`,
   ].join("\n\n");
 }

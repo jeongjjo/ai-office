@@ -31,6 +31,8 @@ export const retrySession = (id: string, mode: "resume" | "conclude") =>
   postJson(`/api/sessions/${id}/retry`, { mode }).then((r) => json<{ id: string }>(r));
 export const concludeSession = (id: string) =>
   fetch(`/api/sessions/${id}/conclude`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
+export const sendDirective = (id: string, text: string) =>
+  postJson(`/api/sessions/${id}/directive`, { text }).then((r) => json<{ pending: number }>(r));
 export const stopSession = (id: string) => fetch(`/api/sessions/${id}/stop`, { method: "POST" }).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 /** 보관·꺼내기 */
 export const archiveSession = (id: string, archived: boolean) =>

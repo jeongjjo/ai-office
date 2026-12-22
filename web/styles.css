@@ -146,6 +146,18 @@ dialog aside { height: 100%; overscroll-behavior: contain; }
 .followup-rounds .rounds-warn { flex-basis: 100%; }
 .followup-actions > button { margin-left: auto; }
 
+/* 진행 중 지시: 상태 줄 바로 아래 한 줄 */
+.directive-form { display: flex; align-items: center; gap: 8px; padding: 8px 20px; background: #f1f3f9; border-bottom: 1px solid #dde; flex-wrap: wrap; }
+.directive-form label { font-weight: 600; font-size: 14px; }
+.directive-form input { flex: 1; min-width: 0; }
+.directive-pending { font-size: 12px; color: #3b5bdb; }
+.directive-pending:empty { display: none; }
+.directive-form .form-error { flex-basis: 100%; font-size: 13px; }
+.directive-divider { border-top-color: #e8590c; color: #e8590c; }
+@media (max-width: 760px) {
+  .directive-form { padding: 6px 10px; flex: none; }
+}
+
 /* 토론/대결 탭 */
 .mode-wrap { max-width: 720px; margin: 32px auto 0; width: 100%; }
 .mode-wrap .new-session { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }

@@ -613,3 +613,23 @@ describe("삭제 실패 응답", () => {
     expect(res.json().error).toContain("EACCES");
   });
 });
+
+describe("POST /api/sessions/:id/directive", () => {
+  it("빈 문자열·공백만·2001자 400, 없는 세션 409, 진행 중 200 {pending}", async () => {
+    const gate = new GateAgent("claude");
+    const m = await make({ claude: gate, codex: quick("codex") });
+    const post = (id: string, payload: unknown) => app.inject({ method: "POST", url: `/api/sessions/${id}/directive`, payload: payload as object });
+    expect((await post("nope", { text: "X" })).statusCode).toBe(409);
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: input(1) })).json();
+    for (const bad of [{}, { text: 1 }, { text: "" }, { text: "   " }, { text: "가".repeat(2001) }]) expect((await post(id, bad)).statusCode).toBe(400);
+    const ok = await post(id, { text: "  비용은 빼  " });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ pending: 1 });
+    expect((await post(id, { text: "가".repeat(2000) })).json()).toEqual({ pending: 2 });
+    await waitFor(() => { gate.release(); return m.manager.runningId() === null; });
+    const rec = (await app.inject(`/api/sessions/${id}`)).json();
+    expect(rec.events.find((e: any) => e.type === "directive")).toMatchObject({ text: "비용은 빼" });
+    expect((await post(id, { text: "X" })).statusCode).toBe(409);
+  });
+});
+

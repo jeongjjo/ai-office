@@ -16,6 +16,8 @@ const PING_MS = 15_000;
 
 // 주제는 Claude 시스템 프롬프트(--append-system-prompt 인자)에 들어간다 → argv 한도(E2BIG)에 닿지 않게 상한
 export const MAX_TOPIC_LENGTH = 4000;
+/** 진행 중 지시 1건 상한 (턴 프롬프트 stdin으로만 간다) */
+export const MAX_DIRECTIVE_LENGTH = 2000;
 const ROUNDS_ERROR = "라운드는 1~5 사이 정수여야 합니다";
 const validRounds = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 5;
 
@@ -263,6 +265,15 @@ export function buildApp(deps: {
 
   app.post<{ Params: { id: string } }>("/api/sessions/:id/conclude", async (req, reply) => {
     return manager.conclude(req.params.id) ? { ok: true } : reply.code(409).send({ error: "결론을 낼 수 있는 진행 중 세션이 아닙니다" });
+  });
+
+  app.post<{ Params: { id: string }; Body: { text?: unknown } }>("/api/sessions/:id/directive", async (req, reply) => {
+    const raw = req.body?.text;
+    const text = typeof raw === "string" ? raw.trim() : "";
+    if (!text) return reply.code(400).send({ error: "지시를 입력하세요" });
+    if (text.length > MAX_DIRECTIVE_LENGTH) return reply.code(400).send({ error: `지시는 ${MAX_DIRECTIVE_LENGTH}자 이내로 입력하세요` });
+    const pending = manager.addDirective(req.params.id, text);
+    return pending === null ? reply.code(409).send({ error: "지시를 받을 수 있는 진행 중 세션이 아닙니다 (결론 정리 중이면 끝난 뒤 후속 질문으로)" }) : { pending };
   });
 
   // 근거 링크: 기준 폴더는 요청이 아니라 세션에 저장된 참고 폴더 (server/evidence.ts가 밖 경로 거부)

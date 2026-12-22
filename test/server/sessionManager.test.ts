@@ -631,3 +631,62 @@ describe("SessionManager 보관·삭제", () => {
     await waitFor(() => manager.runningId() === null);
   });
 });
+
+describe("SessionManager.addDirective", () => {
+  /** 게이트가 대기 등록하기 전에 release하면 신호가 사라지므로 조건이 될 때까지 반복한다 */
+  const pumpUntil = (gate: GateAgent, cond: () => boolean | Promise<boolean>) => waitFor(async () => { gate.release(); return cond(); });
+
+  it("진행 중이면 대기 건수를 돌려주고, 다음 턴 직전에 directive 이벤트로 저장해 그 턴에 전달한다", async () => {
+    const gate = new GateAgent("claude");
+    const codex = quick("codex");
+    const { manager, store } = makeManager({ claude: gate, codex });
+    const { id } = await manager.start(input(1));
+    expect(manager.addDirective(id, "X")).toBe(1);
+    expect(manager.addDirective(id, "Y")).toBe(2);
+    await pumpUntil(gate, () => manager.runningId() === null);
+    const ev = (await store.get(id))!.events;
+    const kinds = ev.filter((e) => e.type === "directive" || e.type === "turn_start").map((e) => (e.type === "directive" ? e.text : e.type));
+    expect(kinds).toEqual(["turn_start", "X", "Y", "turn_start"]);
+    expect(codex.calls[0].prompt).toMatch(/📣 사용자 지시: X[\s\S]*📣 사용자 지시: Y/);
+  });
+
+  it("결론 정리가 시작되면 null", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input(1));
+    await pumpUntil(gate, async () => !!(await store.get(id))!.events.some((e) => e.type === "summary_start"));
+    expect(manager.addDirective(id, "늦은 지시")).toBeNull();
+    await pumpUntil(gate, () => manager.runningId() === null);
+    expect((await store.get(id))!.events.some((e) => e.type === "directive")).toBe(false);
+  });
+
+  it("중지 요청 직후(정리 전)에도 null", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input(1));
+    expect(manager.stop(id)).toBe(true);
+    expect(manager.runningId()).toBe(id); // 아직 정리 중
+    expect(manager.addDirective(id, "X")).toBeNull();
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("다른 id·끝난 세션이면 null", async () => {
+    const { manager } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    expect(manager.addDirective("nope", "X")).toBeNull();
+    const { id } = await manager.start(input(1));
+    await waitFor(() => manager.runningId() === null);
+    expect(manager.addDirective(id, "X")).toBeNull();
+  });
+
+  it("중지된 실행의 대기 지시는 다음 실행으로 새지 않는다", async () => {
+    const gate = new GateAgent("claude");
+    const { manager, store } = makeManager({ claude: gate, codex: quick("codex") });
+    const first = await manager.start(input(1));
+    expect(manager.addDirective(first.id, "X")).toBe(1);
+    manager.stop(first.id);
+    await waitFor(() => manager.runningId() === null);
+    const second = await manager.start(input(1));
+    await pumpUntil(gate, () => manager.runningId() === null);
+    for (const id of [first.id, second.id]) expect((await store.get(id))!.events.some((e) => e.type === "directive")).toBe(false);
+  });
+});

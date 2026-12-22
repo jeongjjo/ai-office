@@ -154,7 +154,7 @@ describe("runSession 참고 폴더", () => {
 
 describe("runSession 후속 재개", () => {
   const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
-  const history: History = {
+  const history: History = { directives: [],
     transcript: [
       { slotId: "s1", label: "S1", role: "proposer", round: 2, text: "A2" },
       { slotId: "s2", label: "S2", role: "critic", round: 2, text: "B2" },
@@ -214,7 +214,7 @@ describe("runSession 후속 재개", () => {
 
   it("중단된 이전 후속 질문: 못 본 참가자의 첫 턴에 질문이 그 구간 발언 앞에 들어간다", async () => {
     // 질문 qA(R3)에 s1만 답하고 중지된 뒤 qB로 재개
-    const h: History = {
+    const h: History = { directives: [],
       transcript: [...history.transcript, { slotId: "s1", label: "S1", role: "proposer", round: 3, text: "A3" }],
       followups: [{ question: "qA", startRound: 3 }],
       previousResult: "직전결론본문",
@@ -370,7 +370,7 @@ describe("runSession 합의 모드·결론 요청", () => {
   });
 
   it("후속 합의 모드: 상한은 구간 기준, 라운드 번호는 세션 기준", async () => {
-    const history: History = { transcript: [
+    const history: History = { directives: [], transcript: [
       { slotId: "s1", label: "S1", role: "proposer", round: 3, text: "A3" },
       { slotId: "s2", label: "S2", role: "critic", round: 3, text: "B3" },
     ], followups: [], previousResult: "r", nextRound: 4 };
@@ -392,7 +392,7 @@ describe("runSession 재시도", () => {
   const said = (slotId: string, round: number, text = `${slotId}-${round}`) =>
     ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text }) as const;
   const history = (transcript: History["transcript"], extra: Partial<History> = {}): History => ({
-    transcript, followups: [], nextRound: Math.max(0, ...transcript.map((m) => m.round)) + 1, ...extra,
+    transcript, followups: [], directives: [], nextRound: Math.max(0, ...transcript.map((m) => m.round)) + 1, ...extra,
   });
 
   it("R2 두 번째 참가자부터 이어서 남은 라운드와 결론, 첫 이벤트는 retry_start", async () => {
@@ -470,3 +470,126 @@ describe("runSession 재시도", () => {
     expect(b.calls[0].prompt).toContain("첫발언");
   });
 });
+
+describe("runSession 진행 중 지시", () => {
+  const ps = [P("s1", "a", "proposer"), P("s2", "b", "critic")];
+  const D = "📣 사용자 지시:";
+  const turns = (events: SessionEvent[]) =>
+    events.filter((e) => e.type === "turn_start" || e.type === "directive" || e.type === "summary_start" || e.type === "rounds_end")
+      .map((e) => (e.type === "turn_start" ? `${e.slotId}:${e.round}` : e.type === "directive" ? `d:${e.text}:${e.round}` : e.type));
+  /** 지정한 호출 중에 지시를 대기열에 넣는 가짜 어댑터 */
+  const agent = (id: string, q: string[], inject: Record<number, string[]> = {}) =>
+    new FakeAgent(id, (_i, n) => {
+      q.push(...(inject[n] ?? []));
+      return speak(`${id}${n}`);
+    });
+
+  it("A R1 중 넣은 지시: B R1·A R2 프롬프트에 한 번씩, B R2엔 없음, 결론에도", async () => {
+    const q: string[] = [];
+    const a = agent("a", q, { 0: ["비용은 빼"] }), b = agent("b", q);
+    const { events, promise } = setup({ a, b }, ps, { rounds: 2, takeDirectives: () => q.splice(0) });
+    expect((await promise).status).toBe("done");
+    expect(turns(events)).toEqual(["s1:1", "d:비용은 빼:1", "s2:1", "s1:2", "s2:2", "summary_start"]);
+    expect(b.calls[0].prompt).toContain(`${D} 비용은 빼`);
+    expect(a.calls[1].prompt).toContain(`${D} 비용은 빼`);
+    expect(b.calls[1].prompt).not.toContain(D);
+    expect(a.calls[2].prompt).toContain("사용자 지시 (순서대로):\n1. 비용은 빼");
+  });
+
+  it("턴 사이 지시 2건은 순서대로 둘 다 전달", async () => {
+    const q: string[] = [];
+    const a = agent("a", q, { 0: ["X", "Y"] }), b = agent("b", q);
+    const { events, promise } = setup({ a, b }, ps, { rounds: 2, takeDirectives: () => q.splice(0) });
+    await promise;
+    expect(turns(events).slice(0, 4)).toEqual(["s1:1", "d:X:1", "d:Y:1", "s2:1"]);
+    expect(b.calls[0].prompt).toMatch(new RegExp(`${D} X[\\s\\S]*${D} Y`));
+    expect(b.calls[1].prompt).not.toContain(D);
+  });
+
+  it("마지막 턴 중 넣은 지시: summary_start 직전 directive, 결론 프롬프트에 포함", async () => {
+    const q: string[] = [];
+    const a = agent("a", q), b = agent("b", q, { 0: ["짧게"] });
+    const { events, promise } = setup({ a, b }, ps, { rounds: 1, takeDirectives: () => q.splice(0) });
+    await promise;
+    expect(turns(events)).toEqual(["s1:1", "s2:1", "d:짧게:1", "summary_start"]);
+    expect(a.calls[1].prompt).toContain("사용자 지시 (순서대로):\n1. 짧게");
+  });
+
+  it("지시 후 결론 요청: rounds_end → directive → summary_start, 결론 프롬프트에 지시", async () => {
+    const q: string[] = [];
+    const a = agent("a", q, { 0: ["X"] }), b = agent("b", q);
+    const { events, promise } = setup({ a, b }, ps, {
+      rounds: 3, takeDirectives: () => q.splice(0), shouldConclude: () => a.calls.length > 0, // A R1이 끝난 뒤
+    });
+    await promise;
+    expect(turns(events)).toEqual(["s1:1", "rounds_end", "d:X:1", "summary_start"]);
+    expect(a.calls[1].prompt).toContain("1. X");
+  });
+
+  it("재시도: 기록의 지시 중 각자 아직 못 받은 것만 첫 턴에 전달", async () => {
+    const q: string[] = [];
+    const a = agent("a", q), b = agent("b", q);
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = {
+      transcript: [said("s1", 1), said("s2", 1), said("s1", 2)], followups: [], nextRound: 3,
+      directives: [{ text: "X", round: 2, position: 2 }, { text: "Y", round: 2, position: 3 }],
+    };
+    const plan = { startRound: 1, rounds: 3, untilConsensus: false, from: { round: 2, index: 1, agreed: 0 } };
+    const { events, promise } = setup({ a, b }, ps, {
+      rounds: 3, takeDirectives: () => q.splice(0), retry: { plan, mode: "resume", history, resumeIds: { s1: "ra", s2: "rb" } },
+    });
+    await promise;
+    expect(events.some((e) => e.type === "directive")).toBe(false); // 기록의 지시는 다시 저장하지 않는다
+    expect(b.calls[0].prompt).toMatch(new RegExp(`${D} X[\\s\\S]*s1-2[\\s\\S]*${D} Y`));
+    expect(a.calls[0].prompt).toContain(`${D} Y`); // a는 X 뒤에 발언했으므로 Y만
+    expect(a.calls[0].prompt).not.toContain(`${D} X`);
+    expect(b.calls[1].prompt).not.toContain(D);
+  });
+
+  it("이어갈 세션이 없으면 폴백 프롬프트(전체 기록)에 지시 구분선", async () => {
+    const q: string[] = [];
+    const a = agent("a", q), b = agent("b", q);
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = { transcript: [said("s1", 1)], followups: [], nextRound: 2, directives: [{ text: "X", round: 1, position: 1 }] };
+    const plan = { startRound: 1, rounds: 1, untilConsensus: false, from: { round: 1, index: 1, agreed: 0 } };
+    const { promise } = setup({ a, b }, ps, { rounds: 1, retry: { plan, mode: "resume", history, resumeIds: {} } });
+    await promise;
+    expect(b.calls[0].prompt).toContain("이전 대화 세션을 이어갈 수 없어");
+    expect(b.calls[0].prompt).toMatch(new RegExp(`s1-1[\\s\\S]*${D} X`));
+  });
+
+  it("후속 질문: 결론이 난 구간의 지시는 다시 보내지 않고 결론 지시 목록에도 넣지 않는다", async () => {
+    const q: string[] = [];
+    const a = agent("a", q), b = agent("b", q);
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = {
+      transcript: [said("s1", 1), said("s2", 1)], followups: [], nextRound: 2, previousResult: "직전 결론",
+      directives: [{ text: "결론에 비용표", round: 1, position: 2, concluded: true }],
+    };
+    const { promise } = setup({ a, b }, ps, { rounds: 1, resume: { question: "보안은?", history, resumeIds: { s1: "ra", s2: "rb" } } });
+    await promise;
+    expect(a.calls[0].prompt).not.toContain(D);
+    expect(b.calls[0].prompt).not.toContain(D);
+    expect(a.calls[0].prompt).not.toContain("사용자 지시를 우선 반영해");
+    expect(a.calls[1].prompt).not.toContain("사용자 지시 (순서대로)");
+  });
+
+  it("후속 질문: 결론 없이 끝난 구간의 지시는 못 받은 참가자에게 전달", async () => {
+    const q: string[] = [];
+    const a = agent("a", q), b = agent("b", q);
+    const said = (slotId: string, round: number) =>
+      ({ slotId, label: slotId.toUpperCase(), role: slotId === "s1" ? "proposer" : "critic", round, text: `${slotId}-${round}` }) as const;
+    const history: History = {
+      transcript: [said("s1", 1)], followups: [], nextRound: 2, directives: [{ text: "X", round: 1, position: 1 }],
+    };
+    const { promise } = setup({ a, b }, ps, { rounds: 1, resume: { question: "이어서", history, resumeIds: { s1: "ra", s2: "rb" } } });
+    await promise;
+    expect(a.calls[0].prompt).toContain(`${D} X`);
+    expect(b.calls[0].prompt).toContain(`${D} X`);
+    expect(a.calls[1].prompt).toContain("사용자 지시 (순서대로):\n1. X");
+  });
+});
+

@@ -147,3 +147,54 @@ describe("합의 모드 프롬프트", () => {
     expect(s).toContain("[합의: 예]");
   });
 });
+
+describe("사용자 지시", () => {
+  const a1 = { slotId: "s1", label: "Claude", role: "proposer" as const, round: 1, text: "a1" };
+  const b1 = { slotId: "s2", label: "Codex", role: "critic" as const, round: 1, text: "b1" };
+
+  it("턴 프롬프트: 지시는 발언 사이 구분선, 지시 줄에 우선 반영 문구", () => {
+    const p = buildTurnPrompt({
+      participant: A, round: 2, totalRounds: 3, topic: "주제X",
+      newMessages: [{ directive: "비용은 빼", round: 2 }, { label: "Codex", role: "critic", text: "b1", round: 1 }],
+    });
+    expect(p).toMatch(/📣 사용자 지시: 비용은 빼[\s\S]*### Codex/);
+    expect(p).toContain("사용자 지시를 우선 반영해");
+  });
+
+  it("지시가 없으면 우선 반영 문구도 없다", () => {
+    const p = buildTurnPrompt({ participant: A, round: 2, totalRounds: 3, topic: "주제X", newMessages: [{ label: "Codex", role: "critic", text: "b1" }] });
+    expect(p).not.toContain("사용자 지시");
+  });
+
+  it("지시만 있고 새 발언이 없어도 지시가 들어간다", () => {
+    const p = buildTurnPrompt({ participant: A, round: 2, totalRounds: 3, topic: "주제X", newMessages: [{ directive: "짧게", round: 2 }] });
+    expect(p).toContain("📣 사용자 지시: 짧게");
+  });
+
+  it("결론: 전체 기록의 위치대로 구분선, 지시 목록 섹션", () => {
+    const s = buildSummaryPrompt({ topic: "주제X", transcript: [a1, b1], directives: [{ text: "X", round: 1, position: 1 }] });
+    expect(s).toMatch(/### R1 · Claude[\s\S]*📣 사용자 지시: X[\s\S]*### R1 · Codex/);
+    expect(s).toContain("사용자 지시 (순서대로):\n1. X");
+  });
+
+  it("결론: 지시가 없으면 목록 섹션 없음", () => {
+    expect(buildSummaryPrompt({ topic: "주제X", transcript: [a1, b1] })).not.toContain("사용자 지시");
+  });
+
+  it("폴백: 전체 기록의 위치대로 구분선 (끝 위치 포함)", () => {
+    const s = buildFallbackPrompt({
+      participant: A, round: 2, totalRounds: 2, topic: "주제X", transcript: [a1, b1],
+      directives: [{ text: "X", round: 1, position: 1 }, { text: "Y", round: 2, position: 2 }],
+    });
+    expect(s).toMatch(/### R1 · Claude[\s\S]*📣 사용자 지시: X[\s\S]*### R1 · Codex[\s\S]*📣 사용자 지시: Y/);
+  });
+
+  it("후속 질문 구분선과 지시가 함께 있어도 둘 다 위치대로", () => {
+    const a2 = { ...a1, round: 2, text: "a2" };
+    const s = buildSummaryPrompt({
+      topic: "주제X", transcript: [a1, b1, a2], followups: [{ question: "q1", startRound: 2 }], previousResult: "r",
+      directives: [{ text: "X", round: 2, position: 2 }],
+    });
+    expect(s).toMatch(/### R1 · Codex[\s\S]*후속 질문: q1[\s\S]*📣 사용자 지시: X[\s\S]*### R2 · Claude/);
+  });
+});
