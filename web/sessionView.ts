@@ -198,8 +198,9 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       const text = v.messages.findLast((m) => m.round === 1 && m.done)?.text ?? "";
       return { ...base, exec: { ...v.exec, plan: { ...ready, text } } };
     }
+    // 승인 대기(session_end)로 끝났던 세션이 다시 진행된다 (토론의 followup_start·retry_start 역할)
     case "approved":
-      return { ...base, exec: { ...v.exec, approved: true } };
+      return { ...base, status: "running", error: undefined, exec: { ...v.exec, approved: true } };
     case "workspace_ready":
       return { ...base, exec: { ...v.exec, workspaceFiles: e.fileCount } };
     case "changes_ready": {

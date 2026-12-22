@@ -117,6 +117,8 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
       input: (s) => buildRoleInput({ role: "implementer", agent: cfg(impl.agentId), prompt: buildImplementPrompt(c.requirement, c.plan), systemPrompt: IMPLEMENTER_SYSTEM, signal: s, workspace: ws }),
     });
     // 성공·실패 모두 지금 사본을 고정해 남긴다 (실패·중지면 부분 diff)
+    // shortcut: 중지·타임아웃이면 CLI 종료(SIGTERM→KILL 유예)를 기다리지 않고 고정한다 → 그 몇 초 사이 쓰기는 "변조" 경고로 보인다. 거짓 경고가 문제 되면 runTurn이 어댑터 종료를 기다리게
+
     const frozen = freezeCandidate(ws);
     recordCandidate(c, frozen, expected, emit, r.kind !== "ok");
     if (r.kind === "aborted") return { status: "stopped" };

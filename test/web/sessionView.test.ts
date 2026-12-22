@@ -367,8 +367,9 @@ describe("reduceView 실행 모드", () => {
     expect(v.status).toBe("awaiting_approval");
     expect(v.exec).toMatchObject({ phase: "plan_approval", plan: { ...ready, text: "## 목표\n계획" } });
     expect(v.exec!.approved).toBeUndefined();
+    const approved = reduceView(v, ev({ type: "approved", planHash: "p", baselineHash: "b" }));
+    expect(approved.status).toBe("running"); // 승인 뒤 다시 진행 중 (중지 버튼이 보여야 함)
     v = [
-      ev({ type: "approved", planHash: "p", baselineHash: "b" }),
       ev({ type: "phase", phase: "preparing" }),
       ev({ type: "workspace_ready", candidate: "a", fileCount: 3 }),
       ev({ type: "changes_ready", candidate: "a", changesHash: "c", added: 1, modified: 0, deleted: 0, outOfPlan: [] }),
@@ -376,7 +377,8 @@ describe("reduceView 실행 모드", () => {
       ev({ type: "phase", phase: "apply_approval" }),
       ev({ type: "session_end", status: "done" }),
       ev({ type: "phase", phase: "discarded" }),
-    ].reduce(reduceView, v);
+    ].reduce(reduceView, approved);
+    expect(v.status).toBe("done");
     expect(v.exec).toMatchObject({ approved: true, workspaceFiles: 3, changes: { changesHash: "c", added: 1 }, review: { ok: false }, discarded: true });
   });
 
