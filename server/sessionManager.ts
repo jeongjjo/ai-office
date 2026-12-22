@@ -350,10 +350,11 @@ export class SessionManager {
     return true;
   }
 
-  /** 진행 중인 그 세션이면 지시를 대기열에 넣고 대기 건수를 돌려준다. 아니거나 결론 정리 중이면 null */
+  /** 진행 중인 그 세션이면 지시를 대기열에 넣고 대기 건수를 돌려준다. 아니거나 결론 정리 중·중지 요청됨이면 null */
   addDirective(id: string, text: string): number | null {
     const run = this.running;
-    if (run?.id !== id || run.summarizing) return null;
+    // 중지(abort) 뒤에도 정리가 끝날 때까지 running이 남는다 → 다음 턴이 없으므로 받지 않는다
+    if (run?.id !== id || run.summarizing || run.controller.signal.aborted) return null;
     return run.directives.push(text);
   }
 

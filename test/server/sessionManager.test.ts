@@ -660,6 +660,16 @@ describe("SessionManager.addDirective", () => {
     expect((await store.get(id))!.events.some((e) => e.type === "directive")).toBe(false);
   });
 
+  it("중지 요청 직후(정리 전)에도 null", async () => {
+    const gate = new GateAgent("claude");
+    const { manager } = makeManager({ claude: gate, codex: quick("codex") });
+    const { id } = await manager.start(input(1));
+    expect(manager.stop(id)).toBe(true);
+    expect(manager.runningId()).toBe(id); // 아직 정리 중
+    expect(manager.addDirective(id, "X")).toBeNull();
+    await waitFor(() => manager.runningId() === null);
+  });
+
   it("다른 id·끝난 세션이면 null", async () => {
     const { manager } = makeManager({ claude: quick("claude"), codex: quick("codex") });
     expect(manager.addDirective("nope", "X")).toBeNull();
