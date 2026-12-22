@@ -1,0 +1,90 @@
+/**
+ * 작업 사본 준비. prepareWorkspace만 VerifiedWorkspace를 만든다(등록 WeakSet으로 확인, 위조·복제 객체는 통과 못 함).
+ * 순서: planHash 확인 → 저장 루트 겹침 재검사 → 복사 → 소유 표시 → 스냅샷 → 사본·스냅샷을 copyHash와 대조 → 원본을 baselineHash와 대조.
+ * 하나라도 어긋나면 이번에 만든 사본·스냅샷을 지우고 예외.
+ */
+import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { planHashOf, type Approval } from "./approval.ts";
+import { diffEntries, hashEntries, scanSource, scanTree, StaleApprovalError, WORKSPACE_MARKER, type Entry } from "./manifest.ts";
+import { executionPaths, resolveStorageRoot } from "./storage.ts";
+
+export interface VerifiedWorkspace {
+  readonly id: string;
+  readonly candidate: string;
+  readonly dir: string; // 사본 실경로
+  readonly snapshotDir: string; // 기준 스냅샷 (diff의 변경 전 내용)
+  readonly source: string; // 원본 실경로
+  readonly root: string; // 외부 저장 루트
+  readonly approval: Readonly<Approval>;
+}
+
+const VERIFIED = new WeakSet<object>();
+export const isVerifiedWorkspace = (x: unknown): x is VerifiedWorkspace => typeof x === "object" && x !== null && VERIFIED.has(x);
+
+/** 소유 표시 내용 (정리·정책 검사가 이 표시가 있는 사본만 다룬다) */
+export interface WorkspaceMarker { id: string; candidate: string; createdAt: string }
+
+function copyTree(src: string, dst: string, entries: readonly Entry[]) {
+  const dirs: Entry[] = [];
+  for (const e of entries) {
+    const to = join(dst, e.path);
+    if (e.kind === "dir") {
+      mkdirSync(to);
+      dirs.push(e);
+    } else if (e.kind === "file") {
+      // FICLONE: APFS면 clonefile(copy-on-write), 안 되면 일반 복사. 원본이 그새 링크로 바뀌면 따라가지만 뒤의 해시 대조에서 걸린다
+      copyFileSync(join(src, e.path), to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      chmodSync(to, e.mode);
+    } else {
+      throw new Error(`복사 대상이 될 수 없는 종류: ${e.path} (${e.kind})`);
+    }
+  }
+  // 쓰기 권한 없는 폴더 모드는 안을 다 채운 뒤에 적용한다
+  for (const d of dirs.reverse()) chmodSync(join(dst, d.path), d.mode);
+}
+
+function verifyCopy(dir: string, approval: Approval, what: string) {
+  const entries = scanTree(dir).filter((e) => e.path !== WORKSPACE_MARKER);
+  if (hashEntries(entries) !== approval.copyHash) {
+    throw new StaleApprovalError(`${what}이 승인된 원본과 다르다`, diffEntries(approval.copyEntries, entries));
+  }
+}
+
+export function prepareWorkspace(approval: Approval, plan: string, root: string, candidate = "a"): VerifiedWorkspace {
+  if (planHashOf(plan) !== approval.planHash) throw new StaleApprovalError("승인된 계획과 다르다");
+  const storage = resolveStorageRoot({ root }, approval.source);
+  const paths = executionPaths(storage, approval.id);
+  const dir = paths.workspace(candidate);
+  const snap = paths.baseline;
+  mkdirSync(dirname(dir), { recursive: true });
+  mkdirSync(dir); // 이미 있으면 EEXIST: 남의 사본을 재사용하지 않는다
+  const ownSnap = !existsSync(snap); // 같은 실행의 다른 후보가 만든 스냅샷은 검증만 한다
+  try {
+    copyTree(approval.source, dir, approval.copyEntries);
+    const marker: WorkspaceMarker = { id: approval.id, candidate, createdAt: new Date().toISOString() };
+    writeFileSync(join(dir, WORKSPACE_MARKER), JSON.stringify(marker), { flag: "wx" });
+    if (ownSnap) {
+      mkdirSync(dirname(snap), { recursive: true });
+      mkdirSync(snap);
+      copyTree(approval.source, snap, approval.copyEntries);
+    }
+    verifyCopy(dir, approval, "사본");
+    verifyCopy(snap, approval, "스냅샷");
+    // 복사 중 원본 변경(제외 파일 포함)도 무효: 사본이 맞아도 원본 전체가 승인 때와 같아야 한다
+    const now = scanSource(approval.source);
+    if (now.baselineHash !== approval.baselineHash) {
+      throw new StaleApprovalError("승인 이후 원본이 바뀌었다", diffEntries(approval.integrityEntries, now.integrityEntries));
+    }
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    if (ownSnap) rmSync(snap, { recursive: true, force: true });
+    throw e;
+  }
+  const ws: VerifiedWorkspace = Object.freeze({
+    id: approval.id, candidate, dir: realpathSync(dir), snapshotDir: realpathSync(snap), source: approval.source, root: storage,
+    approval: Object.freeze({ ...approval }),
+  });
+  VERIFIED.add(ws);
+  return ws;
+}

@@ -102,8 +102,6 @@ stateDiagram-v2
     plan_approval --> discarded: 거부
     preparing --> implementing: 작업 사본 생성
     implementing --> reviewing
-    reviewing --> fixing: 지적 있음 (최대 1회)
-    fixing --> reviewing
     reviewing --> apply_approval: Diff 확정
     apply_approval --> applying: 사용자 승인 (Diff 해시 일치)
     apply_approval --> discarded
@@ -139,15 +137,19 @@ stateDiagram-v2
 - 큰 산출물(diff·테스트 로그)은 세션 JSON에 넣지 않는다.
 
 ```text
-data/
-  sessions/<id>.json, <id>.result.md        (그대로)
-  artifacts/<id>/                           [P2~]
+comm/data/
+  sessions/<id>.json, <id>.result.md        토론 기록 (그대로)
+
+<외부 루트>/  기본 ~/Library/Application Support/comm/execution (COMM_EXEC_ROOT)
+  runs/<id>/                                [P2~] 실행 기록 (원본·comm과 겹치면 거부)
     plan.md                                 승인된 계획
-    baseline.json                           기준 파일 목록·해시
-    <candidate>/changes.patch, review.md
-    <candidate>/checks.log                  [P3] 크기 상한
+    integrity.json                          원본 전체 목록·해시 (제외 파일은 경로·해시·모드만)
+    baseline/                               기준 스냅샷 (복사 대상 내용)
+    candidates/<candidate>/changes.patch, review.md
+    candidates/<candidate>/checks.log       [P3] 크기 상한
     apply-journal.json                      [P3] 적용 기록(복구용)
-workspaces/<id>/<candidate>/                작업 사본 (comm 소유 표시 파일 포함)
+  workspaces/<id>/<candidate>/              작업 사본 (comm 소유 표시 파일 포함)
+  probe/                                    실측 픽스처·결과
 ```
 
 새 이벤트 후보(이름은 구현 때 확정): `phase`(단계 전환), `workspace_ready`, `changes_ready`(diff 해시·통계), `checks_end`, `apply_end`. CLAUDE.md 규칙대로 새 종료 경로는 `store.finish`를 거치고, 새 구간 이벤트를 만들면 `planRetry`·`restoreHistory`도 같이 맞춘다.

@@ -3,6 +3,7 @@ import { buildClaudeArgs, createClaudeMapper, mapClaudeLine } from "../../server
 import { loadFixture, replay } from "../helpers/fixtures.ts";
 
 const base = { prompt: "주제", systemPrompt: "SYS", mode: "discuss" as const };
+const impl = { ...base, mode: "execute" as const, writable: true, execution: { role: "implementer" as const, workspaceDir: "/tmp/ws" } };
 
 describe("buildClaudeArgs", () => {
   it("프롬프트는 인자에 넣지 않는다 (stdin으로 전달해 argv 길이 한도 회피)", () => {
@@ -95,12 +96,12 @@ describe("buildClaudeArgs 구현자", () => {
   };
 
   it("writable이면 acceptEdits, 허용 목록 없음(경로 없는 Edit/Write 허용은 cwd 밖까지 열 수 있음), 명령·네트워크·하위 에이전트 차단", () => {
-    const args = buildClaudeArgs({ ...base, writable: true });
+    const args = buildClaudeArgs(impl);
     expect(span(args, "--permission-mode")).toEqual(["acceptEdits"]);
     expect(args).not.toContain("--allowedTools");
     const denied = span(args, "--disallowedTools");
     for (const t of ["Bash", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]) expect(denied).toContain(t);
-    expect(args).not.toContain("Read");
+    expect(span(args, "--tools")).toEqual(["Read,Glob,Grep,Edit,Write"]);
   });
 
   it("writable이 없으면 기존 토론 인자 그대로", () => {
@@ -111,14 +112,14 @@ describe("buildClaudeArgs 구현자", () => {
   });
 
   it("writable + resumeId면 구현자 플래그와 --resume이 공존", () => {
-    const args = buildClaudeArgs({ ...base, writable: true, resumeId: "abc" });
+    const args = buildClaudeArgs({ ...impl, resumeId: "abc" });
     expect(span(args, "--permission-mode")).toEqual(["acceptEdits"]);
     expect(args).not.toContain("--allowedTools");
     expect(span(args, "--resume")).toEqual(["abc"]);
   });
 
   it("writable + referenceDir는 거부한다 (acceptEdits가 --add-dir 폴더 편집까지 자동 승인 → 원본 쓰기)", () => {
-    expect(() => buildClaudeArgs({ ...base, writable: true, referenceDir: "/r" })).toThrow(/참고 폴더/);
+    expect(() => buildClaudeArgs({ ...impl, referenceDir: "/r" })).toThrow(/참고 폴더/);
     expect(buildClaudeArgs({ ...base, referenceDir: "/r" })).toContain("--add-dir");
   });
 });
