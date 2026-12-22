@@ -52,7 +52,7 @@ textarea, select, input { font: inherit; padding: 6px 8px; border: 1px solid #cc
 
 .chat-log { flex: 1; overflow: auto; padding: 16px 20px; }
 .chat-content { display: flex; flex-direction: column; gap: 14px; }
-.topic { font-weight: 600; padding: 8px 12px; background: #fff; border-radius: 8px; }
+.topic { font-weight: 600; padding: 8px 12px; background: #fff; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg { display: flex; gap: 10px; }
 .msg-avatar { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0; }
 .msg-body { background: #fff; border-radius: 10px; padding: 8px 14px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
