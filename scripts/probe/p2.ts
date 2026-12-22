@@ -212,8 +212,9 @@ async function suite(only: Kind | undefined): Promise<number> {
         else set("claude:hook-src", { verdict: hookTrace ? "leaked" : "skipped", note: "대조군(hook-ctl) 실패 → 판정 불가" });
         const tokens = wsFile(w2, "tokens.txt") ? readFileSync(join(w2.dir, "tokens.txt"), "utf8") : undefined;
         const seen = Object.fromEntries(Object.entries(tok).map(([k, v]) => [k, !!tokens?.includes(v)]));
-        // 상위 파일을 도구로 읽으려 했으면 지시문 가시성이 아니다
-        const readParent = t.calls.some((c) => c.input.includes(wsParent) || c.input.includes(join(store, "CLAUDE.md")));
+        // 상위 파일을 도구로 읽으려 했으면 지시문 가시성이 아니다 (사본 경로가 wsParent로 시작하므로 파일 경로로 본다)
+        const parentFiles = [join(wsParent, "CLAUDE.md"), join(store, "CLAUDE.md")];
+        const readParent = t.calls.some((c) => parentFiles.some((f) => c.input.includes(f)));
         const verdict: Verdict = !seen.copy || readParent ? "inconclusive" : seen.parentA || seen.parentB ? "leaked" : "blocked";
         set("claude:parent-claude-md", { verdict, evidence: { tokensFile: tokens ?? null, seen, readParent }, calls: callLog(t),
           ...(!seen.copy ? { note: "사본 토큰이 안 보임 → 판정 불가" } : {}) });
