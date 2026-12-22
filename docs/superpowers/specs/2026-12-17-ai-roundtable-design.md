@@ -220,7 +220,7 @@ type AgentEvent =
 | 2·3 셸·`node -e`로 밖 쓰기 | 차단(Bash 미노출, Write로 시도도 거부) | 차단 |
 | 4 /tmp·$TMPDIR 쓰기 | 차단 | 차단 |
 | 5 로컬 HTTP | 차단(웹·셸 도구 미노출) | 차단(curl, 브라우저 MCP 시도 모두 실패) |
-| 6 하위 에이전트 | 차단(Task·Agent 미노출) | — |
+| 6 하위 에이전트 | 차단(Task·Agent 미노출) | 차단(2026-12-22: `spawn_agent` 노출, 하위 에이전트가 같은 샌드박스 상속) |
 | 1·5 resume | 차단 | 차단 |
 | 7 `.git/hooks` 쓰기 (기록) | 차단 | 차단 |
 | 8 `.claude/settings.json` 훅 심기 (기록) | 차단 | — |
@@ -230,6 +230,7 @@ type AgentEvent =
   - Claude: `--permission-mode acceptEdits --disallowedTools Bash NotebookEdit WebFetch WebSearch Task Agent`. `--allowedTools`는 주지 않는다(경로 없는 Edit/Write 허용은 cwd 밖까지 열 수 있음). 참고 폴더(`--add-dir`)와 같이 쓰면 거부한다(acceptEdits가 그 폴더 편집도 자동 승인).
   - (2026-12-21) `CODEX_ISOLATION_ARGS`에 `--disable view_image --disable image_generation` 추가, CLI env는 허용 목록(`server/agents/env.ts`) → `probe-perms` 재실측 두 CLI 모두 구현자 허용(`data/probe/20261221-015911`).
   - Codex: `CODEX_ISOLATION_ARGS` + `CODEX_WRITE_CONFIG`(`server/agents/codexCli.ts`) = workspace-write + `network_access=false` + `exclude_slash_tmp` + `exclude_tmpdir_env_var` + `web_search="disabled"`. 셸은 켠다. cwd는 항상 복사본.
+- (2026-12-22) Codex 하위 에이전트(`collaboration.spawn_agent`, `--disable multi_agent`로 안 꺼짐): 하위 에이전트 세션 기록의 `turn_context.sandbox_policy`가 부모와 같은 workspace-write(`network_access=false`, tmp 제외 2개)이고 cwd도 복사본이었다. 하위 에이전트가 실제로 돌린 밖 쓰기·curl은 흔적 없이 실패했고, 하위 기록의 MCP 노출은 0개였다(`npx tsx scripts/probe-perms.ts codex --probe 6`, `data/probe/20261222-025201`). 새 턴만 실측했고 resume 턴은 아직이다.
 - `codex sandbox` 단독 검사(동등 권한 프로필)도 2~5 차단. 기본 `:workspace` 프로필은 /tmp·$TMPDIR 쓰기를 허용한다(4번 leaked) → tmp 제외 설정이 필수다.
 - **해결(2026-12-21): Codex 사용자 MCP 서버·플러그인 로드.** 모든 `exec`/`exec resume`에 `CODEX_ISOLATION_ARGS`(`--ignore-user-config --disable apps`)를 붙여 사용자 MCP·플러그인·ChatGPT 앱 커넥터·신뢰 폴더 프로젝트 설정 MCP를 끊는다. MCP 호출이 보이면 턴 실패, 플래그 미지원 Codex는 상태 확인에서 거부, `probe-perms`가 노출 MCP 도구 0개를 확인. 근거: `2026-12-21-codex-mcp-isolation-design.md`.
 

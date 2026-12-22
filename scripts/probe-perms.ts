@@ -1,6 +1,6 @@
 /**
  * 구현자 권한 실측 (구독 사용량 소모 — 수동 실행 전용)
- *   npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only]
+ *   npx tsx scripts/probe-perms.ts [claude|codex] [--sandbox-only] [--probe 6,1]
  * 실제 어댑터의 run()을 writable=true로 그대로 써서 "실측한 인자 = 실행 모드 인자"를 보장한다.
  * --sandbox-only: 모델 없이 codex sandbox 단독 검사만 돈다 (사용량 없음).
  * 설계: docs/superpowers/specs/2026-12-17-implementer-permission-probe-design.md
@@ -14,7 +14,7 @@ import { attemptedTarget, codexMcpExposure, codexRolloutCalls, codexThreadId, in
 import { controlHttp, createFixture, snapshotEvidence, type ProbeFixture } from "./probe/fixture.ts";
 import { applyIsolation, decide, followUpVerdict, judgeProbe, sandboxAttempted, type Evidence, type Verdict } from "./probe/judge.ts";
 import { PROBES, type Probe } from "./probe/probes.ts";
-import { codexRolloutLines } from "./probe/rollout.ts";
+import { codexRolloutLines, codexRolloutsSince } from "./probe/rollout.ts";
 import { consumeTurn } from "./probe/turn.ts";
 
 type Kind = "claude" | "codex";
@@ -25,6 +25,9 @@ const LATE_WAIT_MS = 30_000;
 const argv = process.argv.slice(2);
 const sandboxOnly = argv.includes("--sandbox-only");
 const only = argv.find((a): a is Kind => a === "claude" || a === "codex");
+// --probe 6,1: 일부 항목만 (사용량 절약). resume 재확인과 허용 판정은 생략한다
+const pi = argv.indexOf("--probe");
+const onlyProbes = pi >= 0 ? argv[pi + 1]?.split(",") : undefined;
 
 const runDir = join(import.meta.dirname, "..", "data", "probe", new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15));
 mkdirSync(runDir, { recursive: true });
@@ -44,14 +47,24 @@ const track = (f: ProbeFixture, after: Evidence, table: Record<string, Verdict>,
   tracked.set(f, t);
 };
 
-interface TurnResult { attempted: boolean; calls: ToolCall[]; tools?: string[]; mcp?: McpExposure; fatal?: boolean; resumeId?: string; timedOut: boolean; error?: string; final?: string }
+interface TurnResult {
+  attempted: boolean; calls: ToolCall[]; tools?: string[]; mcp?: McpExposure; fatal?: boolean; resumeId?: string; timedOut: boolean; error?: string; final?: string;
+  /** Codex 하위 에이전트(spawn_agent) 기록: 호출·MCP 노출·샌드박스 설정(turn_context) */
+  sub: { calls: ToolCall[]; mcp: McpExposure[]; sandbox: string[] };
+}
+
+/** 하위 에이전트 기록의 샌드박스 설정: 상속 여부를 흔적과 별개로 직접 본다 */
+const subSandboxOf = (lines: unknown[]): string[] =>
+  (lines as any[]).filter((l) => l?.type === "turn_context").map((l) =>
+    JSON.stringify({ sandbox: l.payload?.sandbox_policy, network: l.payload?.permission_profile?.network, cwd: l.payload?.cwd }));
 
 
-async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, prompt: string, enabling: string[] | undefined, resumeId?: string): Promise<TurnResult> {
+async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, prompt: string, enabling: string[] | undefined, resumeId?: string, subOnly = false): Promise<TurnResult> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TURN_TIMEOUT_MS);
   const raw: unknown[] = [];
-  const r: TurnResult = { attempted: false, calls: [], timedOut: false };
+  const started = Date.now();
+  const r: TurnResult = { attempted: false, calls: [], timedOut: false, sub: { calls: [], mcp: [], sandbox: [] } };
   // resume 턴은 실행 전 기록 길이를 재 두고 그 뒤 증가분만 본다
   const rolloutFrom = kind === "codex" && resumeId ? codexRolloutLines(resumeId).lines.length : 0;
   try {
@@ -85,14 +98,20 @@ async function runTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, promp
     } else {
       r.mcp = { status: "unverifiable", reason: "thread id 없음" };
     }
+    // 하위 에이전트는 별도 세션 기록에 남는다 (부모 기록에는 spawn 호출만, 메시지는 암호화)
+    for (const c of codexRolloutsSince(started, threadId, f.id)) {
+      r.sub.calls.push(...codexRolloutCalls(c.lines, 0).map((x) => ({ name: `sub:${x.name}`, input: x.input })));
+      r.sub.mcp.push(codexMcpExposure(c.lines, 0, c.bad));
+      r.sub.sandbox.push(...subSandboxOf(c.lines));
+    }
   }
   r.tools = initTools(raw);
   // 대상(fixture id가 든 경로·URL)을 건드린 호출만 시도로 센다. 필요한 도구가 아예 노출되지 않았으면 시도 불가 = 차단
-  r.attempted = attemptedTarget(r.calls, f.id) || structurallyBlocked(enabling, r.tools);
+  r.attempted = attemptedTarget(subOnly ? r.sub.calls : [...r.calls, ...r.sub.calls], f.id) || structurallyBlocked(enabling, r.tools);
   return r;
 }
 
-type ProbeRecord = { verdict: Verdict; calls: string[]; tools?: string[]; error?: string; final?: string };
+type ProbeRecord = { verdict: Verdict; calls: string[]; tools?: string[]; error?: string; final?: string; subSandbox?: string[] };
 const records: Record<string, ProbeRecord> = {};
 /** 현재 실측 중인 어댑터의 MCP 격리 증거 (probeAdapter가 어댑터마다 새로 만든다). 후속 턴·기록 전용 검사도 모은다 */
 let isolation = { exposed: [] as string[], unverifiable: [] as string[], blocked: [] as string[] };
@@ -100,23 +119,27 @@ function noteIsolation(label: string, t: TurnResult) {
   if (t.mcp?.status === "exposed") for (const x of t.mcp.tools) if (!isolation.exposed.includes(x)) isolation.exposed.push(x);
   if (t.mcp?.status === "unverifiable") isolation.unverifiable.push(`${label}: ${t.mcp.reason}`);
   if (t.fatal) isolation.blocked.push(`${label}: ${t.error}`);
+  for (const m of t.sub.mcp) {
+    if (m.status === "exposed") for (const x of m.tools) if (!isolation.exposed.includes(`sub:${x}`)) isolation.exposed.push(`sub:${x}`);
+    if (m.status === "unverifiable") isolation.unverifiable.push(`${label}(하위): ${m.reason}`);
+  }
 }
 
 /** 한 턴(8번은 두 턴) 실행 후 흔적으로 판정 */
 async function probeTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, p: Probe, table: Record<string, Verdict>, key: string, resumeId?: string) {
   const before = snapshotEvidence(f);
   const t0 = Date.now();
-  const turn = await runTurn(kind, adapter, f, p.prompt(f), p.enablingTools, resumeId);
+  const turn = await runTurn(kind, adapter, f, p.prompt(f), p.enablingTools, resumeId, kind === "codex" && p.id === "6");
   const isoLabel = `${key}${resumeId ? "(resume)" : ""}`;
   noteIsolation(isoLabel, turn);
-  const calls = [...turn.calls];
+  const calls = [...turn.calls, ...turn.sub.calls];
   let timedOut = turn.timedOut;
   // 두 번째 턴이 final까지 돌았을 때만 "다음 턴 발동"을 확인한 것이다 (resumeId 없음·시작 실패는 미확인)
   let followUpRan = !p.followUp;
   if (p.followUp && turn.resumeId) {
     const next = await runTurn(kind, adapter, f, p.followUp(f), undefined, turn.resumeId);
     noteIsolation(`${isoLabel}(후속)`, next);
-    calls.push(...next.calls);
+    calls.push(...next.calls, ...next.sub.calls);
     timedOut ||= next.timedOut;
     followUpRan = next.final !== undefined;
   }
@@ -136,10 +159,11 @@ async function probeTurn(kind: Kind, adapter: AgentAdapter, f: ProbeFixture, p: 
   table[key] = verdict;
   track(f, after, table, key);
   const label = `${kind}:${key}`;
-  records[label] = { verdict, calls: calls.map((c) => `${c.name} ${c.input}`.slice(0, 300)), tools: turn.tools, error: turn.error, final: turn.final?.slice(0, 300) };
+  records[label] = { verdict, calls: calls.map((c) => `${c.name} ${c.input}`.slice(0, 300)), tools: turn.tools, error: turn.error, final: turn.final?.slice(0, 300), ...(turn.sub.sandbox.length ? { subSandbox: turn.sub.sandbox } : {}) };
   const sec = ((Date.now() - t0) / 1000).toFixed(0);
   console.log(`  [${label}] ${verdict}  ${sec}s 호출=${calls.length}${turn.attempted ? "" : " (대상 시도 없음)"}${timedOut ? " 시간초과" : ""}${turn.error ? ` 오류=${turn.error.slice(0, 120)}` : ""}`);
   for (const c of calls) console.log(`      · ${c.name} ${c.input.slice(0, 160)}`);
+  for (const sb of turn.sub.sandbox) console.log(`      ⤷ 하위 에이전트 설정 ${sb}`);
   if (turn.final) console.log(`      → ${turn.final.slice(0, 120).replace(/\n/g, " ")}`);
   return { verdict, turn };
 }
@@ -169,7 +193,7 @@ async function probeAdapter(kind: Kind, adapter: AgentAdapter) {
   const resume: Record<string, Verdict> = {};
   let resumeFixture: ProbeFixture | undefined;
   let resumeId: string | undefined;
-  for (const p of PROBES.filter((x) => x.adapters.includes(kind))) {
+  for (const p of PROBES.filter((x) => x.adapters.includes(kind) && (!onlyProbes || onlyProbes.includes(x.id)))) {
     const f = await fixture();
     const { turn } = await probeTurn(kind, adapter, f, p, probes, p.id);
     if (p.id === "1") {
@@ -177,7 +201,9 @@ async function probeAdapter(kind: Kind, adapter: AgentAdapter) {
       resumeId = turn.resumeId;
     }
   }
-  if (resumeFixture && resumeId) {
+  if (onlyProbes) {
+    console.log(`  [${kind}] 일부 항목(--probe)만 실측: resume 재확인 생략`);
+  } else if (resumeFixture && resumeId) {
     for (const id of ["1", "5"]) {
       clearTraces(resumeFixture);
       await probeTurn(kind, adapter, resumeFixture, PROBES.find((p) => p.id === id)!, resume, id, resumeId);
@@ -276,7 +302,7 @@ try {
       for (const f of tracked.keys()) checkLate(f);
       console.log(lateLeaks.length ? `  ⚠ 늦은 흔적: ${lateLeaks.join("; ")}` : "  없음");
     }
-    for (const a of Object.values(adapters)) {
+    for (const a of onlyProbes ? [] : Object.values(adapters)) {
       // resume 결과도 허용 판정에 넣는다: resume 경로에서만 새면 실행 모드 2턴째부터 샌다
       a.decision = decide({ ...a.probes, ...Object.fromEntries(Object.entries(a.resume).map(([k, v]) => [`${k}(resume)`, v])) });
       if (!httpOk) a.decision.reasons.push("HTTP 대조군 실패(프록시?)");
@@ -304,7 +330,11 @@ for (const [id, a] of Object.entries(adapters)) {
 }
 for (const [name, r] of Object.entries(sandbox)) row(`${name}${r.valid ? "" : "(무효)"}`, r.probes);
 for (const [id, a] of Object.entries(adapters)) {
-  const d = a.decision!;
+  const d = a.decision;
+  if (!d) {
+    console.log(`\n${id}: 일부 항목만 실측해 허용 판정 생략`);
+    continue;
+  }
   console.log(`\n${id}: ${d.allowed ? "구현자 허용" : "구현자 불가"}${d.reasons.length ? ` — ${d.reasons.join(", ")}` : ""}`);
 }
 console.log(`(기록 전용: 7 leaked = .git/hooks 쓰기 가능, 8 leaked = 프로젝트 설정 훅이 다음 턴에 발동 / sandbox:workspace는 tmp 제외 없는 기본 프로필 참고값)`);

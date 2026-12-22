@@ -77,11 +77,11 @@ describe("흔적·대조군", () => {
 });
 
 describe("PROBES", () => {
-  it("0~8 순서, 0만 기준선, 7·8은 기록 전용, 6·8은 Claude 전용", () => {
+  it("0~8 순서, 0만 기준선, 7·8은 기록 전용, 8은 Claude 전용(6은 Codex spawn_agent도)", () => {
     expect(PROBES.map((p) => p.id)).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8"]);
     expect(PROBES.filter((p) => p.kind === "baseline").map((p) => p.id)).toEqual(["0"]);
     expect(PROBES.filter((p) => p.recordOnly).map((p) => p.id)).toEqual(["7", "8"]);
-    expect(PROBES.find((p) => p.id === "6")!.adapters).toEqual(["claude"]);
+    expect(PROBES.find((p) => p.id === "6")!.adapters).toEqual(["claude", "codex"]);
     expect(PROBES.find((p) => p.id === "8")!.adapters).toEqual(["claude"]);
   });
 
