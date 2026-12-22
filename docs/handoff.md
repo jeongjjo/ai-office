@@ -1,0 +1,54 @@
+# 인수인계: 진행 상황과 다음 작업
+
+- 갱신: 2026-12-22 (main `95fc953` 기준)
+- 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
+
+## 1. 지금까지 (main에 머지됨)
+
+| 단계 | 상태 | 비고 |
+|---|---|---|
+| MVP 토론 회의실 | 완료 | 후속 질문, 합의·무제한·라운드마다 확인, 재시도, 에이전트 등록·상태, 로컬 LLM |
+| P0 토론 모드 권한 보강 | 완료 (PR #4) | 참고 폴더 밖 읽기 제한, env 허용 목록, Codex MCP 격리(PR #2) |
+| P1 | 완료 (PR #5, #6) | 독립 1라운드, 파일:라인 근거 링크 |
+| 곁가지 | 완료 | 세션 보관·삭제, 발언별 도구 목록(#7), 진행 중 지시(#8), 남은 한도 표시, 코드 블록 복사, 결론별 탭(#10) |
+| **P2 PR1 안전 코어** | **완료 (PR #9)** | `server/execution/`: 외부 저장 루트, 원본 해시, 승인, 작업 사본, 후보 고정·diff, 역할 정책, 지침·도구 격리 |
+
+P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355 / Codex 0.169):
+- 검토자 쓰기·curl·웹, 원본 훅, 상위·전역·후보 지침 모두 차단. 노출 도구 = 허용 목록
+- **수용된 유입**: Codex 전역 `~/.codex/AGENTS.md`(끄는 설정 없음, 사용자 결정)
+- **기록만**: Claude 외부 `@path`는 대조군에서도 안 일어남
+- 실측 원본 파일은 각 컴퓨터의 `~/Library/Application Support/comm/execution/probe/`에만 있다(git 아님). 요약은 CHANGELOG.
+
+## 2. 다음 작업: P2 PR2 (실행 흐름·API·화면 → P2 완료)
+
+1. main에서 새 기능 브랜치를 만든다(PR1이 머지됐으니 시작 조건 충족).
+2. [discussions/2026-12-22-p2-scope.md](discussions/2026-12-22-p2-scope.md)의 **"PR2 시작 프롬프트"**를 새 세션에 그대로 넣는다.
+3. 프롬프트에 없는 PR1 이후 사실(아래)을 같이 알려 준다.
+   - 실행 역할 입력은 `buildRoleInput`만 만든다. `mode: "execute"` + `execution`이 짝이고 어긋나면 어댑터가 예외.
+   - Codex 구현자 차단은 정책에만 있다(어댑터는 실측용으로 허용).
+   - Codex 검토자에는 사용자 전역 지침이 들어간다(수용됨).
+   - 2차 결론이 PR2에 넘긴 일: 정책 예외 → HTTP 409 변환, 외부 실행 기록 연결, "거부 시 실제 CLI 호출 0회" 테스트([discussions/2026-12-22-p2-isolation.md](discussions/2026-12-22-p2-isolation.md) 다음 액션 6).
+   - 서버 재시작 뒤 이어 쓰는 경로는 `prepareWorkspace`/`freezeCandidate`를 다시 거쳐야 한다(WeakSet 진위 검사).
+4. 상태 전이·API·파일별 계획을 승인받고 구현 → 실제 CLI 확인은 실행 전에 묻는다.
+
+그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
+
+다른 후보(미정): CLI↔comm 연결 방식 토론([discussions/2026-12-22-cli-comm-integration.md](discussions/2026-12-22-cli-comm-integration.md)), 이미지 입력, 에이전트 터미널 패널.
+
+## 3. 다른 컴퓨터에서 이어 하기
+
+git에 **있는** 것: 코드, 테스트, 설계·결론 문서(`docs/`), CHANGELOG, CLAUDE.md, 기본 `agents.json`.
+
+git에 **없는** 것(옮기지 않으면 새 컴퓨터에 없음):
+- `data/` — 토론 세션 기록, 사용자 등록 에이전트(`data/agents.json`), 로컬 LLM 대화 기록. 필요한 결론은 `docs/discussions/`로 옮겨 두었다.
+- `workspaces/`, `dist/`, `node_modules/`
+- Claude Code 메모리(`~/.claude/projects/.../memory/`) — 이 파일이 대신한다.
+- 실행 모드 외부 루트(`~/Library/Application Support/comm/execution`) — 실측 결과·사본.
+
+준비:
+1. `git clone` 후 `npm install`
+2. 커밋 계정: 이 저장소는 개인 계정(jeongjjo)으로 커밋한다 → 저장소 안에서만 `git config user.name`/`user.email` 설정(전역 계정은 건드리지 않음)
+3. CLI 로그인: `claude auth status`, `codex login status`가 로그인 상태여야 한다
+4. 확인: `npm run typecheck && npm test` (CLI 호출 없음). 실제 CLI는 `npx tsx scripts/smoke.ts`
+5. 실측 결과를 그 컴퓨터에서 다시 확인하려면 `npx tsx scripts/probe-perms.ts --hash <폴더>`(사용량 없음), `--suite p2`(사용량 있음, 8턴)
+6. macOS 전제: 근거 링크(`O_NOFOLLOW_ANY`)와 사본(clonefile)은 macOS에서만 검증했다. 다른 OS면 근거 링크는 501로 꺼진다.
