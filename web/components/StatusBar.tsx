@@ -14,8 +14,11 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
   const total = seg ? seg.rounds : view.rounds;
   const progress = total ? Math.min(done / total, 1) : 0;
   const untilConsensus = seg ? !!seg.untilConsensus : view.untilConsensus;
+  // 라운드마다 확인은 숨은 상한(50)을 보여주지 않는다
+  const confirm = seg ? !!seg.confirmEachRound : !!view.confirmEachRound;
   const limit = isUnlimited(untilConsensus, total) ? "무제한" : `${untilConsensus ? "최대 " : ""}${total}`;
-  const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}R${done || 0} / ${limit}`;
+  const counter = view.paused ? `R${done || 0} · 확인 대기` : confirm ? `R${done || 0} · 라운드마다 확인` : `R${done || 0} / ${limit}`;
+  const roundLabel = `${seg ? `후속 ${seg.index} · ` : ""}${counter}`;
   // 종료된 세션은 마지막 메시지가 summary로 남아도 정리 중이 아니다
   const summarizing = view.status === "running" && view.messages.at(-1)?.round === "summary";
   // 결론 요청 상태는 다음 구간(후속 질문)에서 다시 쓸 수 있게 running이 끝나면 풀린다
@@ -40,7 +43,7 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
       })}
       <div className="round">
         <span>{summarizing ? "결론 정리" : roundLabel}</span>
-        <div className="progress"><div style={{ width: `${progress * 100}%` }} /></div>
+        {!confirm && <div className="progress"><div style={{ width: `${progress * 100}%` }} /></div>}
       </div>
       {view.status === "running" && !summarizing && props.onConclude && (
         <button className="conclude" disabled={concluding}

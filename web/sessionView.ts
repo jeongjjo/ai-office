@@ -14,7 +14,8 @@ export interface ViewMessage {
   slotId: string;
   // followup: 후속 질문 구분선 (slotId "", text = 질문), rounds_end: 결론으로 넘어간 사유 구분선 (text = reason)
   // retry: 재시도 구분선 (text = mode, ordinal = 재개 라운드), directive: 진행 중 사용자 지시 구분선 (text = 지시)
-  round: number | "summary" | "followup" | "rounds_end" | "retry" | "directive";
+  // pause: 라운드마다 확인 멈춤 구분선 (text = "waiting" | "continued", ordinal = 멈춘 라운드)
+  round: number | "summary" | "followup" | "rounds_end" | "retry" | "directive" | "pause";
   text: string;
   done: boolean;
   ordinal?: number; // summary: 몇 번째 결론, followup: 몇 번째 후속 질문
@@ -30,9 +31,11 @@ export interface SessionView {
   participants: Participant[];
   rounds: number; // 합의 모드면 상한
   untilConsensus: boolean;
+  confirmEachRound?: true; // 라운드마다 확인 세션 (첫 구간)
+  paused?: { round: number }; // 라운드 끝에서 사용자 선택을 기다리는 중 (세션 상태는 running)
   independentFirst?: true; // 1라운드 독립 답변 세션
   currentRound: number;
-  segment?: { index: number; startRound: number; rounds: number; untilConsensus?: true }; // 진행 중/마지막 후속 구간
+  segment?: { index: number; startRound: number; rounds: number; untilConsensus?: true; confirmEachRound?: true }; // 진행 중/마지막 후속 구간
   slotStates: Record<string, { state: SlotState; detail?: string }>;
   messages: ViewMessage[];
   status: SessionStatus | "idle";
@@ -60,12 +63,15 @@ function patchOpen(v: SessionView, slotId: string, fn: (m: ViewMessage) => ViewM
   return next;
 }
 
+const CLEARS_PAUSE = new Set<StoredEvent["type"]>(["round_resume", "turn_start", "rounds_end", "summary_start", "session_end", "retry_start", "followup_start", "session_start"]);
+
 export function reduceView(v: SessionView, e: StoredEvent): SessionView {
   if (e.seq <= v.lastSeq) return v;
-  const base = { ...v, lastSeq: e.seq };
+  // 멈춤은 마지막 round_pause 뒤에 진행·종료 이벤트가 없을 때만 (리플레이로 재구성해도 같은 판정)
+  const base = { ...v, lastSeq: e.seq, paused: CLEARS_PAUSE.has(e.type) ? undefined : v.paused };
   switch (e.type) {
     case "session_start":
-      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, untilConsensus: !!e.untilConsensus, ...(e.independentFirst ? { independentFirst: true as const } : {}), status: "running", slotStates: allIdle(e.participants) };
+      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, untilConsensus: !!e.untilConsensus, ...(e.confirmEachRound ? { confirmEachRound: true as const } : {}), ...(e.independentFirst ? { independentFirst: true as const } : {}), status: "running", slotStates: allIdle(e.participants) };
     case "turn_start":
       return {
         ...base,
@@ -128,7 +134,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         status: "running",
         error: undefined,
         resultStale: v.result !== undefined ? true : undefined,
-        segment: { index, startRound: e.startRound, rounds: e.rounds, ...(e.untilConsensus ? { untilConsensus: true as const } : {}) },
+        segment: { index, startRound: e.startRound, rounds: e.rounds, ...(e.untilConsensus ? { untilConsensus: true as const } : {}), ...(e.confirmEachRound ? { confirmEachRound: true as const } : {}) },
         slotStates: allIdle(v.participants),
         messages: [...v.messages, { slotId: "", round: "followup", text: e.question, done: true, ordinal: index }],
       };
@@ -150,8 +156,14 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         messages: [...v.messages, { slotId: "", round: "retry", text: e.mode, done: true, ordinal: e.round }],
       };
     case "round_pause":
-    case "round_resume":
-      return base; // 화면 표시는 Task 4에서
+      return { ...base, paused: { round: e.round }, messages: [...v.messages, { slotId: "", round: "pause", text: "waiting", done: true, ordinal: e.round }] };
+    case "round_resume": {
+      const i = v.messages.findLastIndex((m) => m.round === "pause" && m.ordinal === e.round);
+      if (i < 0) return base;
+      const messages = v.messages.slice();
+      messages[i] = { ...messages[i], text: "continued" };
+      return { ...base, messages };
+    }
     case "directive":
       // 열린 발언은 그대로 둔다: patchOpen은 슬롯별 마지막 미완료 메시지를 찾으므로 구분선이 끼어도 델타가 제자리에 붙는다
       return { ...base, messages: [...v.messages, { slotId: "", round: "directive", text: e.text, done: true }] };

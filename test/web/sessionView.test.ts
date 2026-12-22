@@ -281,3 +281,39 @@ describe("reduceView 진행 중 지시", () => {
     expect(v.messages[0].text).toBe("쓰는 중!");
   });
 });
+
+describe("reduceView 라운드마다 확인", () => {
+  const confirmStarted = () => {
+    seq = 0;
+    return run(ev({ type: "session_start", topic: "주제", participants: ps, rounds: 50, confirmEachRound: true }));
+  };
+
+  it("session_start·followup_start의 confirmEachRound 반영", () => {
+    const v = confirmStarted();
+    expect(v.confirmEachRound).toBe(true);
+    const f = reduceView(started(), ev({ type: "followup_start", question: "q", rounds: 50, startRound: 2, confirmEachRound: true }));
+    expect(f.segment).toMatchObject({ confirmEachRound: true });
+  });
+
+  it("round_pause: paused·구분선(waiting), round_resume: paused 해제·구분선 continued", () => {
+    let v = reduceView(confirmStarted(), ev({ type: "round_pause", round: 1 }));
+    expect(v.paused).toEqual({ round: 1 });
+    expect(v.messages.at(-1)).toEqual({ slotId: "", round: "pause", text: "waiting", done: true, ordinal: 1 });
+    v = reduceView(v, ev({ type: "round_resume", round: 1 }));
+    expect(v.paused).toBeUndefined();
+    expect(v.messages.at(-1)).toMatchObject({ round: "pause", text: "continued", ordinal: 1 });
+  });
+
+  it("rounds_end·turn_start·session_end·retry_start도 paused 해제", () => {
+    const clears: SessionEvent[] = [
+      { type: "rounds_end", reason: "user", round: 1 },
+      { type: "turn_start", slotId: "s1", agentId: "claude", round: 2, role: "proposer" },
+      { type: "session_end", status: "stopped" },
+      { type: "retry_start", round: 2, mode: "resume" },
+    ];
+    for (const e of clears) {
+      const v = reduceView(reduceView(confirmStarted(), ev({ type: "round_pause", round: 1 })), ev(e));
+      expect(v.paused).toBeUndefined();
+    }
+  });
+});

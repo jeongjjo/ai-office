@@ -64,6 +64,13 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
               </div>
             );
           }
+          if (m.round === "pause") {
+            return (
+              <div key={i} className={`rounds-end-divider pause-divider ${m.text === "waiting" ? "pause-waiting" : ""}`}>
+                {m.text === "waiting" ? `⏸ R${m.ordinal} 끝 · 확인 대기` : `▶ R${m.ordinal} 뒤 계속`}
+              </div>
+            );
+          }
           if (m.round === "retry") {
             return (
               <div key={i} className="rounds-end-divider retry-divider">

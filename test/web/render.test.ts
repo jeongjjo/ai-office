@@ -268,3 +268,46 @@ describe("발언 도구 사용 목록", () => {
     expect(toolSummary([{ callId: "w", kind: "web", target: "q", state: "running" }, { callId: "o", kind: "other", target: "x", state: "ok" }])).toBe("도구 2건 · 웹 1");
   });
 });
+
+import { DirectiveForm } from "../../web/components/DirectiveForm.tsx";
+
+describe("라운드마다 확인 UI", () => {
+  it("라운드 선택지·요청 값·저장값→선택값·라벨", () => {
+    const html = renderToStaticMarkup(createElement(RoundsSelect, { value: "confirm", onChange: () => {} }));
+    expect(html).toContain('<option value="confirm"');
+    expect(html).toContain("라운드마다 확인");
+    expect(html).toContain("멈춘 동안 다른 세션은 시작할 수 없습니다");
+    expect(parseRoundsChoice("confirm")).toEqual({ confirmEachRound: true });
+    expect(roundsChoiceValue(false, 50, true)).toBe("confirm");
+    expect(roundsChoiceValue(false, 3)).toBe("3");
+    expect(roundsChoiceLabel("confirm")).toBe("라운드마다 확인");
+  });
+
+  it("멈춤 중이면 지시 입력칸에 '계속'·'결론 내기' 버튼, 아니면 없음", () => {
+    const props = { onSubmit: async () => ({ pending: 0 }), onContinue: async () => {}, onConclude: async () => {} };
+    const paused = renderToStaticMarkup(createElement(DirectiveForm, { ...props, view: view({ status: "running", confirmEachRound: true, paused: { round: 2 } }) }));
+    expect(paused).toContain("계속");
+    expect(paused).toContain("결론 내기");
+    const running = renderToStaticMarkup(createElement(DirectiveForm, { ...props, view: view({ status: "running", confirmEachRound: true }) }));
+    expect(running).not.toContain("결론 내기");
+  });
+
+  it("상태 줄: 라운드마다 확인은 상한 없이, 멈춤 중이면 확인 대기", () => {
+    const base = { status: "running" as const, rounds: 50, currentRound: 2, confirmEachRound: true as const };
+    const html = renderToStaticMarkup(createElement(StatusBar, { view: view(base), agents: [] }));
+    expect(html).toContain("R2 · 라운드마다 확인");
+    expect(html).not.toContain("50");
+    const p = renderToStaticMarkup(createElement(StatusBar, { view: view({ ...base, paused: { round: 2 } }), agents: [] }));
+    expect(p).toContain("R2 · 확인 대기");
+  });
+
+  it("채팅 구분선: 멈춤 대기·계속", () => {
+    const html = chat(view({ status: "running", messages: [
+      { slotId: "", round: "pause", text: "continued", done: true, ordinal: 1 },
+      { slotId: "", round: "pause", text: "waiting", done: true, ordinal: 2 },
+    ] }));
+    expect(html).toContain("▶ R1 뒤 계속");
+    expect(html).toContain("⏸ R2 끝 · 확인 대기");
+  });
+});
+

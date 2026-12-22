@@ -154,6 +154,7 @@ dialog aside { height: 100%; overscroll-behavior: contain; }
 .directive-pending:empty { display: none; }
 .directive-form .form-error { flex-basis: 100%; font-size: 13px; }
 .directive-divider { border-top-color: #e8590c; color: #e8590c; }
+.pause-waiting { color: #e8590c; font-weight: 600; }
 @media (max-width: 760px) {
   .directive-form { padding: 6px 10px; flex: none; }
 }
