@@ -5,7 +5,7 @@ import type { SessionView } from "../sessionView.ts";
 
 const TYPE_MARK = { added: "A", modified: "M", deleted: "D" } as const;
 const REVIEW_LABEL: Record<ChangesView["review"]["status"], string> = {
-  ok: "리뷰", none: "리뷰 없음 (검토 실패 또는 검토 전 종료)", invalid: "리뷰 무효 (리뷰 뒤 사본이 바뀜)", unstructured: "구조화 실패 (원문 그대로)",
+  ok: "리뷰", partial: "부분 리뷰 (diff가 길어 일부만 검토, 삭제 내역 미확인 가능)", none: "리뷰 없음 (검토 실패 또는 검토 전 종료)", invalid: "리뷰 무효 (리뷰 뒤 사본이 바뀜)", unstructured: "구조화 실패 (원문 그대로)",
 };
 
 /** 파일별 diff·계획 밖 변경·리뷰·경고·폐기. 리뷰·diff는 텍스트로만 보인다(마크다운 렌더링 없음) */
@@ -35,8 +35,8 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
         {review.findings.length > 0 && (
           <ul>{review.findings.map((f, i) => <li key={i}><b className={`sev-${f.severity}`}>[{f.severity}]</b> <code>{f.file}:{f.line}</code> — {f.issue}</li>)}</ul>
         )}
-        {review.unparsed.length > 0 && review.status === "ok" && <pre className="review-raw">{review.unparsed.join("\n")}</pre>}
-        {review.text && review.status !== "ok" && <pre className="review-raw">{review.text}</pre>}
+        {review.unparsed.length > 0 && (review.status === "ok" || review.status === "partial") && <pre className="review-raw">{review.unparsed.join("\n")}</pre>}
+        {review.text && review.status !== "ok" && review.status !== "partial" && <pre className="review-raw">{review.text}</pre>}
       </div>
       <ul className="file-list">
         {data.files.map((f) => (

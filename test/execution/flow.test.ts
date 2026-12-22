@@ -345,3 +345,50 @@ describe("실행 흐름 (FakeAgent)", () => {
     expect(rec.events.some((e) => e.type === "plan_ready")).toBe(false);
   });
 });
+
+describe("적대적 리뷰 회귀", () => {
+  it("계획 뒤 원본이 바뀌면 바뀐 원본의 최신 해시를 보내도 409", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    writeFileSync(join(env.src, ".env"), "SECRET=7\n");
+    const fresh = scanSource(env.src).baselineHash;
+    await expect(s.manager.approve(id, { ...hashes, baselineHash: fresh })).rejects.toBeInstanceOf(StaleApprovalError);
+    expect(s.implCalls()).toBe(0);
+  });
+
+  it("거부 기록만 남고 종료 저장 전에 죽은 세션(디스크: awaiting_approval + discarded)은 승인 불가", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await s.store.append(id, { type: "phase", phase: "discarded" }); // 옛 비원자 거부의 중단 흔적
+    await expect(s.manager.approve(id, hashes)).rejects.toBeInstanceOf(ExecStateError);
+    expect(s.implCalls()).toBe(0);
+  });
+
+  it("거부·폐기는 discarded와 session_end를 한 번에 저장한다", async () => {
+    const s = setup();
+    const { id } = await planned(s);
+    const spy = vi.spyOn(s.store, "append");
+    await s.manager.reject(id);
+    expect(spy.mock.calls.some(([, e]) => e.type === "phase")).toBe(false);
+    const last2 = (await s.store.get(id))!.events.slice(-2);
+    expect(last2).toMatchObject([{ type: "phase", phase: "discarded" }, { type: "session_end", status: "stopped" }]);
+    spy.mockRestore();
+  });
+
+  it("diff가 검토 상한을 넘으면 전체 변경 목록을 주고 리뷰는 부분 리뷰(지적 없음으로 표시 안 함)", async () => {
+    const s = setup({
+      impl: (input) => {
+        writeFileSync(join(input.cwd, "big.ts"), "x".repeat(80).concat("\n").repeat(1000));
+        return [{ type: "final", text: "구현함" }];
+      },
+    });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const reviewCall = s.codex.calls.find((c) => c.execution?.role === "reviewer")!;
+    expect(reviewCall.prompt).toContain("A big.ts");
+    const rec = (await s.store.get(id))!;
+    expect((await ev(s, id, "review_end"))[0]).toMatchObject({ ok: true, partial: true });
+    expect(changesView(rec.meta, rec.events)!.review.status).toBe("partial");
+  });
+});

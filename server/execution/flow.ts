@@ -11,7 +11,7 @@ import { planHashOf, type Approval } from "./approval.ts";
 import { freezeCandidate, rescanChangesHash, sourceWarning, type FrozenCandidate } from "./changes.ts";
 import { scanSource } from "./manifest.ts";
 import { buildRoleInput, parseReview } from "./policy.ts";
-import { buildImplementPrompt, buildPlanPrompt, buildReviewPrompt, expectedFiles, IMPLEMENTER_SYSTEM, isOutOfPlan, missingSections, PLANNER_SYSTEM, REVIEWER_SYSTEM } from "./prompts.ts";
+import { buildImplementPrompt, buildPlanPrompt, buildReviewPrompt, reviewTruncated, expectedFiles, IMPLEMENTER_SYSTEM, isOutOfPlan, missingSections, PLANNER_SYSTEM, REVIEWER_SYSTEM } from "./prompts.ts";
 import { executionPaths } from "./storage.ts";
 import { prepareWorkspace } from "./workspace.ts";
 
@@ -132,13 +132,14 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     emit({ type: "turn_start", slotId: reviewer.slotId, agentId: reviewer.agentId, round: ROUND.review, role: reviewer.role });
     const rv = await runTurn({
       adapter: c.adapters[reviewer.agentId], agentId: reviewer.agentId, slotId: reviewer.slotId, signal, timeoutMs: c.timeoutMs, emit,
-      input: (s) => buildRoleInput({ role: "reviewer", agent: cfg(reviewer.agentId), prompt: buildReviewPrompt(c.requirement, c.plan, frozen.diff), systemPrompt: REVIEWER_SYSTEM, signal: s, candidate: frozen }),
+      input: (s) => buildRoleInput({ role: "reviewer", agent: cfg(reviewer.agentId), prompt: buildReviewPrompt(c.requirement, c.plan, frozen.diff, frozen.files), systemPrompt: REVIEWER_SYSTEM, signal: s, candidate: frozen }),
     }).catch((e): TurnResult => ({ kind: "error", message: msg(e) }));
     if (rv.kind === "aborted") return { status: "stopped" };
     if (rv.kind === "ok" && rv.text.trim()) {
       writeFileSync(join(executionPaths(c.root, c.id).candidate(CANDIDATE), "review.md"), rv.text);
       emit({ type: "turn_end", slotId: reviewer.slotId, round: ROUND.review, text: rv.text });
-      emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: true, text: rv.text });
+      // diff가 잘렸으면 전체를 본 리뷰가 아니다 → 부분 리뷰 ("지적 없음"으로 보이지 않게)
+      emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: true, text: rv.text, ...(reviewTruncated(frozen.diff) ? { partial: true as const } : {}) });
     } else {
       emit({ type: "error", slotId: reviewer.slotId, message: `${reviewer.label}: 검토 실패 — ${rv.kind === "ok" ? "빈 응답" : failText(rv, c.timeoutMs)} (리뷰 없음)` });
       emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: false });
@@ -181,7 +182,7 @@ export function changesView(meta: SessionMeta, events: readonly StoredEvent[]): 
   let rv: ChangesView["review"] = { status: "none", findings: [], unparsed: [] };
   if (review?.type === "review_end" && review.ok && review.text !== undefined) {
     const parsed = parseReview(review.text);
-    const status = review.changesHash !== (currentHash ?? saved.changesHash) ? "invalid" : parsed.formatOk ? "ok" : "unstructured";
+    const status = review.changesHash !== (currentHash ?? saved.changesHash) ? "invalid" : !parsed.formatOk ? "unstructured" : review.partial ? "partial" : "ok";
     rv = { status, text: review.text, findings: parsed.findings, unparsed: parsed.unparsed };
   }
   return {

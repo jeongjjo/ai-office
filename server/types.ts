@@ -99,8 +99,8 @@ export type SessionEvent =
   | { type: "approved"; planHash: string; baselineHash: string }
   | { type: "workspace_ready"; candidate: string; fileCount: number }
   | { type: "changes_ready"; candidate: string; changesHash: string; added: number; modified: number; deleted: number; outOfPlan: string[]; partial?: true; sourceWarning?: string }
-  /** ok false = 검토 실패 ("리뷰 없음"으로 표시) */
-  | { type: "review_end"; candidate: string; changesHash: string; ok: boolean; text?: string }
+  /** ok false = 검토 실패 ("리뷰 없음"으로 표시). partial = diff가 검토 상한에서 잘려 전체를 못 봄 */
+  | { type: "review_end"; candidate: string; changesHash: string; ok: boolean; text?: string; partial?: true }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }
@@ -203,7 +203,7 @@ export interface ChangesView {
   tampered: boolean;
   partial: boolean;
   files: ExecFile[];
-  review: { status: "ok" | "none" | "invalid" | "unstructured"; text?: string; findings: { severity: string; file: string; line: number; issue: string }[]; unparsed: string[] };
+  review: { status: "ok" | "partial" | "none" | "invalid" | "unstructured"; text?: string; findings: { severity: string; file: string; line: number; issue: string }[]; unparsed: string[] };
   sourceWarning?: string;
   discarded: boolean;
 }

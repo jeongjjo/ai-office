@@ -16,8 +16,9 @@ describe("실행 프롬프트 파싱", () => {
     expect(isOutOfPlan("webx", ex)).toBe(true);
   });
   it("검토 프롬프트 diff 상한", () => {
-    const p = buildReviewPrompt("r", "p", "+".repeat(MAX_REVIEW_DIFF + 10));
-    expect(p).toContain("직접 읽어라");
+    const p = buildReviewPrompt("r", "p", "+".repeat(MAX_REVIEW_DIFF + 10), [{ path: "gone.ts", type: "deleted" }]);
+    expect(p).toContain("삭제 파일과 수정 전 내용은 볼 수 없다");
+    expect(p).toContain("- D gone.ts"); // 잘려도 전체 변경 목록은 준다
     expect(p.length).toBeLessThan(MAX_REVIEW_DIFF + 500);
   });
 });

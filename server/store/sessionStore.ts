@@ -79,12 +79,16 @@ export class SessionStore {
    * 저장에 성공한 뒤에만 캐시에 반영하므로, 실패하면 reject되고 상태는 그대로다(결과 없이 다시 finish 가능).
    * 결과 파일은 임시 파일 → rename으로 교체해 쓰다 실패해도 기존 결론이 보존된다.
    */
-  async finish(id: string, status: SessionStatus, result?: string): Promise<StoredEvent> {
+  async finish(id: string, status: SessionStatus, result?: string, before: SessionEvent[] = []): Promise<StoredEvent> {
     const rec = await this.load(id);
     if (!rec) throw new Error(`세션 없음: ${id}`);
     return this.enqueue(id, async () => {
-      const seq = (this.seqs.get(id) ?? 0) + 1;
-      const end: StoredEvent = { type: "session_end", status, ...(result !== undefined ? { result } : {}), seq, ts: new Date().toISOString() };
+      // before: 종료와 함께 확정해야 하는 이벤트(실행 모드 discarded 등). 같은 쓰기로 저장해 중간 상태가 디스크에 남지 않게 한다
+      const ts = new Date().toISOString();
+      const base = this.seqs.get(id) ?? 0;
+      const extra: StoredEvent[] = before.map((e, i) => ({ ...e, seq: base + i + 1, ts }));
+      const seq = base + extra.length + 1;
+      const end: StoredEvent = { type: "session_end", status, ...(result !== undefined ? { result } : {}), seq, ts };
       const meta: SessionMeta = { ...rec.meta, status, endedAt: end.ts };
       const target = join(this.dir, `${id}.result.md`);
       // 세션 JSON 저장까지 성공해야 확정이다. 실패하면 직전 결론 파일로 되돌린다(null = 원래 없었음)
@@ -94,7 +98,7 @@ export class SessionStore {
         await this.replaceFile(target, result);
       }
       try {
-        await this.write({ meta, events: [...rec.events, end] });
+        await this.write({ meta, events: [...rec.events, ...extra, end] });
       } catch (e) {
         if (previous !== undefined) {
           await (previous === null ? rm(target, { force: true }) : this.replaceFile(target, previous)).catch((err) =>
@@ -105,7 +109,7 @@ export class SessionStore {
       }
       this.seqs.set(id, seq);
       rec.meta = meta;
-      rec.events.push(end);
+      rec.events.push(...extra, end);
       return end;
     });
   }

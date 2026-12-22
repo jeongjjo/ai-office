@@ -85,3 +85,4 @@
 - `SessionManager.launch(run, runner)`는 저장·전파·종료(finish)만 맡는다. 토론은 `launchDiscussion`, 실행은 `runPlanning`/`runImplementation`(server/execution/flow.ts)을 runner로 넘긴다. 발언 한 번은 `runTurn`(orchestrator/turn.ts) 공용이고, input은 턴 signal을 받아 만든다(정책 함수가 signal까지 넣어야 해서).
 - comm 저장소 자신(세션 기록 폴더가 든 폴더)을 실행 원본으로 쓰면 시작할 때 400(`startExecution`, `deps.sessionsDir`)이다. 기록 저장이 원본 `baselineHash`를 바꿔 승인이 항상 무효가 된다(사용자 결정 2026-12-22). 테스트 매니저는 `sessionsDir`을 임시 `data`로 준다.
 - 실행 세션 `Running.execute`: 결론 요청·지시·다음 라운드는 false/null, 후속 질문·재시도는 `ExecStateError`(409, HTTP는 매니저 전에도 거부). 실행 세션 화면은 `view.exec`(session_start.mode)로 분기한다. 변조·리뷰 무효 판정(`changesView`)은 기준 스냅샷과 사본 재스캔이라 재시작 뒤에도 되지만 정책 관문(WeakSet)이 아니다.
+- 실행 승인은 요청 해시를 **저장된 `plan_ready` 값과 먼저** 대조한다(요청값과 현재 원본만 비교하면 바뀐 원본의 최신 해시로 우회된다). 종료와 함께 확정할 이벤트(거부·폐기의 `discarded`)는 `store.finish(id, status, result, before)`로 같은 쓰기에 넣는다. 따로 append하면 사이에서 죽었을 때 "승인 대기 + 거부" 같은 중간 상태가 남는다.

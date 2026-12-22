@@ -3,7 +3,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
 import type { AgentAdapter, AgentConfig, CreateExecutionInput, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionStatus, StoredEvent } from "./types.ts";
-import { approvePlan, transition } from "./execution/approval.ts";
+import { approvePlan, StaleApprovalError, transition } from "./execution/approval.ts";
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
 import { removeWorkspace } from "./execution/workspace.ts";
@@ -278,9 +278,14 @@ export class SessionManager {
       const p = planOf(rec.events);
       if (!p) throw new ExecStateError("승인할 계획이 없습니다");
       if (p.approved) throw new ExecStateError("이미 승인된 계획입니다");
+      if (isDiscarded(rec.events)) throw new ExecStateError("거부된 계획입니다");
+      // 화면 값은 계획 때 저장한 값과 같아야 한다: 바뀐 원본의 최신 해시를 보내 우회하지 못하게 저장값으로 재검증
+      if (shown.planHash !== p.ready.planHash || shown.baselineHash !== p.ready.baselineHash) {
+        throw new StaleApprovalError("승인하려는 계획·원본이 계획 때 기록과 다르다 (화면을 새로고침하세요)");
+      }
       transition("plan_approval", "approve");
       const planScan = JSON.parse(readFileSync(executionPaths(exec.root, id).integrity, "utf8")) as IntegrityEntry[];
-      const approval = approvePlan({ id, source: exec.projectDir, plan: p.plan, shownPlanHash: shown.planHash, shownBaselineHash: shown.baselineHash, planScan });
+      const approval = approvePlan({ id, source: exec.projectDir, plan: p.plan, shownPlanHash: p.ready.planHash, shownBaselineHash: p.ready.baselineHash, planScan });
       await this.deps.store.reopen(id);
       try {
         await this.record(run, { type: "approved", planHash: approval.planHash, baselineHash: approval.baselineHash });
@@ -310,8 +315,9 @@ export class SessionManager {
     try {
       if (rec.meta.status !== "awaiting_approval") throw new ExecStateError("승인 대기 중인 세션이 아닙니다");
       if (planOf(rec.events)?.approved) throw new ExecStateError("이미 승인된 계획입니다");
-      await this.record(run, { type: "phase", phase: "discarded" });
-      await this.end(run, "stopped");
+      if (isDiscarded(rec.events)) throw new ExecStateError("이미 거부된 계획입니다");
+      // discarded와 종료를 한 번에 저장: 사이에서 죽으면 "승인 대기 + 거부 기록"이 남아 다시 승인될 수 있었다
+      await this.end(run, "stopped", undefined, [{ type: "phase", phase: "discarded" }]);
     } finally {
       this.release(run);
     }
@@ -325,8 +331,8 @@ export class SessionManager {
       if (status === "running" || status === "awaiting_approval") throw new ExecStateError("진행 중이거나 승인 대기 중인 세션은 폐기할 수 없습니다 (승인 대기면 거부)");
       if (isDiscarded(rec.events)) throw new ExecStateError("이미 폐기된 세션입니다");
       removeWorkspace(exec.root, id, CANDIDATE);
-      await this.record(run, { type: "phase", phase: "discarded" });
-      await this.end(run, status); // 마지막 이벤트를 session_end로 (SSE가 끝을 안다)
+      // 마지막 이벤트를 session_end로 (SSE가 끝을 안다). discarded와 같은 쓰기로 저장
+      await this.end(run, status, undefined, [{ type: "phase", phase: "discarded" }]);
     } finally {
       this.release(run);
     }
@@ -417,9 +423,12 @@ export class SessionManager {
    * failed로 바꾸고 구독자에게 종료를 알린다 — running으로 남으면 후속 질문·새 세션이 막히고 SSE가 재접속을 반복한다.
    * 디스크엔 running으로 남을 수 있지만 재시작 시 markInterrupted가 정리한다.
    */
-  private async end(run: Running, status: SessionStatus, result?: string) {
+  private async end(run: Running, status: SessionStatus, result?: string, before: SessionEvent[] = []) {
     try {
-      this.broadcast(run, await this.deps.store.finish(run.id, status, result));
+      const end = await this.deps.store.finish(run.id, status, result, before);
+      // 같은 쓰기로 저장된 앞 이벤트도 전파한다 (seq = 종료 직전 번호들)
+      before.forEach((e, i) => this.broadcast(run, { ...e, seq: end.seq - before.length + i, ts: end.ts }));
+      this.broadcast(run, end);
       return;
     } catch (err) {
       console.error("[session] 종료 저장 실패", err);
