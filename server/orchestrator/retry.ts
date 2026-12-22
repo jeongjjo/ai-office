@@ -7,6 +7,7 @@ export interface RetryPlan {
   startRound: number;
   rounds: number; // 이벤트에 기록된 값 (합의 모드면 상한)
   untilConsensus: boolean;
+  confirmEachRound?: true; // 라운드마다 확인 구간 (재시도도 라운드마다 멈춘다)
   question?: string; // 후속 구간이면 그 질문
   independent?: true; // 새 세션 구간이고 1라운드 독립 답변 세션
   /** pending: 독립 1라운드에서 아직 끝나지 않은 참가자 (그 참가자들만 다시 돈다. index는 첫 미완료) */
@@ -23,11 +24,12 @@ export function planRetry(events: SessionEvent[], participants: Participant[]): 
   if (startIdx < 0) return "재시도할 구간을 찾을 수 없습니다";
   const head = events[startIdx];
   const segment = events.slice(startIdx + 1);
+  const confirm = (head.type === "session_start" || head.type === "followup_start") && head.confirmEachRound ? { confirmEachRound: true as const } : {};
   const base: Omit<RetryPlan, "from"> | null =
     head.type === "session_start"
-      ? { startRound: 1, rounds: head.rounds, untilConsensus: !!head.untilConsensus, ...(head.independentFirst ? { independent: true as const } : {}) }
+      ? { startRound: 1, rounds: head.rounds, untilConsensus: !!head.untilConsensus, ...confirm, ...(head.independentFirst ? { independent: true as const } : {}) }
       : head.type === "followup_start"
-        ? { startRound: head.startRound, rounds: head.rounds, untilConsensus: !!head.untilConsensus, question: head.question }
+        ? { startRound: head.startRound, rounds: head.rounds, untilConsensus: !!head.untilConsensus, ...confirm, question: head.question }
         : null;
   if (!base) return "재시도할 구간을 찾을 수 없습니다";
 

@@ -652,3 +652,21 @@ describe("POST /api/sessions/:id/directive", () => {
   });
 });
 
+describe("POST /api/sessions/:id/next-round", () => {
+  it("없는 세션 409, 멈춤 중 200 → 다음 라운드, 끝난 세션 409", async () => {
+    const m = await make();
+    const next = (id: string) => app.inject({ method: "POST", url: `/api/sessions/${id}/next-round` });
+    expect((await next("nope")).statusCode).toBe(409);
+    const { id } = (await app.inject({ method: "POST", url: "/api/sessions", payload: { ...input(), confirmEachRound: true } })).json();
+    const pauses = async () => (await m.store.get(id))!.events.filter((e) => e.type === "round_pause").length;
+    await waitFor(async () => (await pauses()) === 1);
+    const ok = await next(id);
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ ok: true });
+    await waitFor(async () => (await pauses()) === 2);
+    expect((await app.inject({ method: "POST", url: `/api/sessions/${id}/conclude` })).statusCode).toBe(200);
+    await waitFor(() => m.manager.runningId() === null);
+    expect((await next(id)).statusCode).toBe(409);
+  });
+});
+

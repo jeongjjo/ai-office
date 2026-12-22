@@ -53,6 +53,7 @@ interface Running {
   concludeRequested: boolean; // 사용자 "지금 결론 내기" — runSession이 턴 사이에 확인
   directives: string[]; // 진행 중 사용자 지시 대기열 — runSession이 순차 턴 직전·결론 직전에 꺼낸다
   summarizing: boolean; // summary_start를 냈다 → 지시 접수를 닫는다 (emit 시점에 동기로 세운다)
+  paused: ((action: "continue" | "conclude") => void) | null; // 라운드마다 확인: 라운드 끝에서 선택을 기다리는 중
   storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -89,7 +90,7 @@ export class SessionManager {
     const run: Running = {
       id, controller: new AbortController(), listeners: new Set(), pipe: Promise.resolve(),
       lastSeq: 0, partial: new Map(), done, settle, interrupted: false, storageFailed: false, concludeRequested: false,
-      directives: [], summarizing: false,
+      directives: [], summarizing: false, paused: null,
     };
     this.running = run;
     return run;
@@ -117,7 +118,8 @@ export class SessionManager {
       throw e;
     }
     this.launch(run, {
-      topic: input.topic, participants, rounds: input.rounds, untilConsensus: input.untilConsensus, workspaceDir, referenceDir: input.referenceDir,
+      topic: input.topic, participants, rounds: input.rounds, untilConsensus: input.untilConsensus, confirmEachRound: input.confirmEachRound,
+      workspaceDir, referenceDir: input.referenceDir,
       independentFirst: !!input.independentFirst,
     });
     return { id };
@@ -139,7 +141,7 @@ export class SessionManager {
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.reopen(id);
       this.launch(run, {
-        topic: meta.topic, participants: meta.participants, rounds: input.rounds, untilConsensus: input.untilConsensus,
+        topic: meta.topic, participants: meta.participants, rounds: input.rounds, untilConsensus: input.untilConsensus, confirmEachRound: input.confirmEachRound,
         workspaceDir, referenceDir: meta.referenceDir, independentFirst: !!meta.independentFirst,
         resume: { question: input.question, history, resumeIds: { ...meta.resumeIds } },
       });
@@ -172,7 +174,7 @@ export class SessionManager {
       await mkdir(workspaceDir, { recursive: true });
       await this.deps.store.reopen(id);
       this.launch(run, {
-        topic: meta.topic, participants: meta.participants, rounds: plan.rounds, untilConsensus: plan.untilConsensus,
+        topic: meta.topic, participants: meta.participants, rounds: plan.rounds, untilConsensus: plan.untilConsensus, confirmEachRound: !!plan.confirmEachRound,
         workspaceDir, referenceDir: meta.referenceDir, independentFirst: !!meta.independentFirst,
         retry: { plan, mode, history, resumeIds: { ...meta.resumeIds } },
       });
@@ -185,7 +187,7 @@ export class SessionManager {
 
   private launch(
     run: Running,
-    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "workspaceDir" | "referenceDir" | "resume" | "retry" | "independentFirst">,
+    opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "confirmEachRound" | "workspaceDir" | "referenceDir" | "resume" | "retry" | "independentFirst">,
   ) {
     const { id } = run;
     const emit = (e: SessionEvent) => {
@@ -220,6 +222,15 @@ export class SessionManager {
       threadScope: id, signal: run.controller.signal, emit, onResume, turnTimeoutMs: this.deps.turnTimeoutMs, maxParallel: this.deps.maxParallelTurns,
       shouldConclude: () => run.concludeRequested,
       takeDirectives: () => run.directives.splice(0),
+      // 라운드마다 확인: 실행을 살려 둔 채 선택을 기다린다 (중지·종료는 runSession이 abort로 푼다). 이미 결론 요청이 있으면 바로 결론
+      waitAtRoundEnd: () =>
+        new Promise((resolve) => {
+          if (run.concludeRequested) return resolve("conclude");
+          run.paused = (action) => {
+            run.paused = null;
+            resolve(action);
+          };
+        }),
     })
       .then(async (r) => {
         // 서버 종료로 끊긴 세션은 사용자 중지(stopped)와 구분해 interrupted로 남긴다
@@ -238,6 +249,7 @@ export class SessionManager {
    */
   private release(run: Running) {
     if (this.running === run) this.running = null;
+    run.paused = null;
     for (const l of run.listeners) l.onEnd?.();
     run.listeners.clear();
     run.settle();
@@ -348,6 +360,15 @@ export class SessionManager {
   conclude(id: string): boolean {
     if (this.running?.id !== id) return false;
     this.running.concludeRequested = true;
+    this.running.paused?.("conclude"); // 라운드 끝에서 멈춰 있으면 바로 결론으로
+    return true;
+  }
+
+  /** 라운드마다 확인: 그 세션이 라운드 끝에서 멈춰 있으면 다음 라운드로 (아니면 false) */
+  nextRound(id: string): boolean {
+    const run = this.running;
+    if (run?.id !== id || !run.paused) return false;
+    run.paused("continue");
     return true;
   }
 

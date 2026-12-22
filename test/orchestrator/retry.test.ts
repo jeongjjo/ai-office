@@ -99,5 +99,20 @@ describe("restoreHistory + retry_start", () => {
     const withD = [start(), said("s1", 1), d(1), said("s2", 1), d(2), said("s1", 2), d(2), ...fail];
     expect(planRetry(withD, ps)).toEqual(planRetry(plain, ps));
   });
+
+  it("라운드마다 확인 구간: 라운드 경계에서 끊기면 다음 라운드 첫 참가자부터, plan에 confirmEachRound", () => {
+    const head: SessionEvent = { type: "session_start", topic: "t", participants: ps, rounds: 50, confirmEachRound: true };
+    const ev: SessionEvent[] = [head, said("s1", 1), said("s2", 1), { type: "round_pause", round: 1 }, { type: "session_end", status: "interrupted" }];
+    expect(planRetry(ev, ps)).toEqual({ startRound: 1, rounds: 50, untilConsensus: false, confirmEachRound: true, from: { round: 2, index: 0, agreed: 0 } });
+  });
+
+  it("라운드마다 확인 후속 구간도 플래그를 싣고, 결론 선택(rounds_end user) 뒤 끊기면 결론만", () => {
+    const ev: SessionEvent[] = [
+      start(1), said("s1", 1), said("s2", 1), { type: "summary_start", slotId: "s1" }, { type: "session_end", status: "done", result: "r" },
+      { type: "followup_start", question: "q", rounds: 50, startRound: 2, confirmEachRound: true },
+      said("s1", 2), said("s2", 2), { type: "round_pause", round: 2 }, { type: "rounds_end", reason: "user", round: 2 }, ...fail,
+    ];
+    expect(planRetry(ev, ps)).toEqual({ startRound: 2, rounds: 50, untilConsensus: false, confirmEachRound: true, question: "q", from: "summary" });
+  });
 });
 

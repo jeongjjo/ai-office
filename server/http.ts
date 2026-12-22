@@ -273,6 +273,10 @@ export function buildApp(deps: {
     return manager.conclude(req.params.id) ? { ok: true } : reply.code(409).send({ error: "결론을 낼 수 있는 진행 중 세션이 아닙니다" });
   });
 
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/next-round", async (req, reply) => {
+    return manager.nextRound(req.params.id) ? { ok: true } : reply.code(409).send({ error: "라운드 끝에서 멈춘 세션이 아닙니다" });
+  });
+
   app.post<{ Params: { id: string }; Body: { text?: unknown } }>("/api/sessions/:id/directive", async (req, reply) => {
     const raw = req.body?.text;
     const text = typeof raw === "string" ? raw.trim() : "";

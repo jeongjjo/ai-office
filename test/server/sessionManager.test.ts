@@ -690,3 +690,66 @@ describe("SessionManager.addDirective", () => {
     for (const id of [first.id, second.id]) expect((await store.get(id))!.events.some((e) => e.type === "directive")).toBe(false);
   });
 });
+
+describe("SessionManager 라운드마다 확인", () => {
+  const confirmInput = () => ({ ...input(), rounds: 50, confirmEachRound: true });
+  const pauses = async (store: ReturnType<typeof makeManager>["store"], id: string) =>
+    (await store.get(id))!.events.filter((e) => e.type === "round_pause").length;
+
+  it("멈춤 중 nextRound → 다음 라운드, conclude → 결론 후 done. 다른 id·끝난 세션은 false", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(confirmInput());
+    expect(manager.nextRound("nope")).toBe(false);
+    await waitFor(async () => (await pauses(store, id)) === 1);
+    expect(manager.nextRound(id)).toBe(true);
+    await waitFor(async () => (await pauses(store, id)) === 2);
+    expect(manager.conclude(id)).toBe(true);
+    await waitFor(() => manager.runningId() === null);
+    const rec = (await store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect(rec.events[0]).toMatchObject({ type: "session_start", rounds: 50, confirmEachRound: true });
+    expect(rec.events.filter((e) => e.type === "turn_start")).toHaveLength(4);
+    expect(rec.events.find((e) => e.type === "rounds_end")).toMatchObject({ reason: "user", round: 2 });
+    expect(manager.nextRound(id)).toBe(false);
+  });
+
+  it("멈춤 중 stop → stopped, 실행 자리 해제", async () => {
+    const { manager, store } = makeManager({ claude: quick("claude"), codex: quick("codex") });
+    const { id } = await manager.start(confirmInput());
+    await waitFor(async () => (await pauses(store, id)) === 1);
+    expect(manager.stop(id)).toBe(true);
+    await waitFor(() => manager.runningId() === null);
+    expect((await store.get(id))!.meta.status).toBe("stopped");
+  });
+
+  it("멈춤 중 지시 접수, 계속하면 다음 라운드 첫 턴에 전달", async () => {
+    const claude = quick("claude");
+    const { manager, store } = makeManager({ claude, codex: quick("codex") });
+    const { id } = await manager.start(confirmInput());
+    await waitFor(async () => (await pauses(store, id)) === 1);
+    expect(manager.addDirective(id, "보안 위주로")).toBe(1);
+    manager.nextRound(id);
+    await waitFor(async () => (await pauses(store, id)) === 2);
+    expect(claude.calls[1].prompt).toContain("📣 사용자 지시: 보안 위주로");
+    manager.stop(id);
+    await waitFor(() => manager.runningId() === null);
+  });
+
+  it("멈춤 중 서버 종료 → interrupted, 재시작 후 재시도는 R2부터 다시 멈춘다", async () => {
+    const agents = { claude: quick("claude"), codex: quick("codex") };
+    const { manager, store, root } = makeManager(agents);
+    const { id } = await manager.start(confirmInput());
+    await waitFor(async () => (await pauses(store, id)) === 1);
+    await manager.shutdown();
+    expect((await store.get(id))!.meta.status).toBe("interrupted");
+    const restarted = makeManager(agents, root);
+    await restarted.manager.retry(id, "resume");
+    await waitFor(async () => (await pauses(restarted.store, id)) === 2);
+    const ev = (await restarted.store.get(id))!.events;
+    const after = ev.slice(ev.findIndex((e) => e.type === "retry_start"));
+    expect(after.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && e.round)).toEqual([2, 2]);
+    expect(after.at(-1)).toEqual(expect.objectContaining({ type: "round_pause", round: 2 }));
+    restarted.manager.stop(id);
+    await waitFor(() => restarted.manager.runningId() === null);
+  });
+});
