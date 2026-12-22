@@ -92,6 +92,7 @@ function readNoFollow(abs: string): Buffer {
 const textOf = (buf: Buffer): string[] | null => {
   if (buf.includes(0) || !isUtf8(buf)) return null;
   const s = buf.toString("utf8");
+  if (!s) return []; // 빈 파일(추가·삭제의 반대쪽)은 줄 0개: [""]로 읽으면 빈 줄 삭제가 diff에 낀다
   const lines = s.split("\n");
   if (s.endsWith("\n")) lines.pop();
   return lines;

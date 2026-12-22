@@ -1,0 +1,72 @@
+import { useEffect, useState } from "react";
+import type { ChangesView } from "../../server/types.ts";
+import { fetchChanges } from "../api.ts";
+import type { SessionView } from "../sessionView.ts";
+
+const TYPE_MARK = { added: "A", modified: "M", deleted: "D" } as const;
+const REVIEW_LABEL: Record<ChangesView["review"]["status"], string> = {
+  ok: "리뷰", none: "리뷰 없음 (검토 실패 또는 검토 전 종료)", invalid: "리뷰 무효 (리뷰 뒤 사본이 바뀜)", unstructured: "구조화 실패 (원문 그대로)",
+};
+
+/** 파일별 diff·계획 밖 변경·리뷰·경고·폐기. 리뷰·diff는 텍스트로만 보인다(마크다운 렌더링 없음) */
+export function ChangesPanel(props: { sessionId: string; view: SessionView; onDiscard: () => Promise<void> }) {
+  const { view } = props;
+  const changesSeq = view.exec?.changes?.seq;
+  const [data, setData] = useState<ChangesView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // 고정·리뷰·폐기 때마다 다시 읽는다 (변조 판정은 서버가 지금 사본을 재스캔)
+  useEffect(() => {
+    if (changesSeq === undefined) return;
+    fetchChanges(props.sessionId).then(setData, (e) => setError(e instanceof Error ? e.message : String(e)));
+  }, [props.sessionId, changesSeq, view.exec?.review, view.exec?.discarded, view.status]);
+  if (changesSeq === undefined) return null;
+  if (!data) return <section className="changes-panel"><p>{error ?? "변경 내용을 불러오는 중…"}</p></section>;
+  const ended = view.status !== "running" && view.status !== "awaiting_approval";
+  const { review } = data;
+  const noFindings = review.status === "ok" && review.findings.length === 0;
+  return (
+    <section className="changes-panel" aria-labelledby="changes-title">
+      <h2 id="changes-title">🧾 변경 {data.files.length}개{data.partial ? " · 부분 diff (구현이 끝나지 않음)" : ""}{data.discarded ? " · 사본 폐기됨" : ""}</h2>
+      {data.sourceWarning && <p className="warn">⚠️ {data.sourceWarning} — 원본 적용은 하지 않으니 참고만.</p>}
+      {data.tampered && <p className="warn">⚠️ 고정 이후 사본이 바뀌었다. 아래 diff는 고정 시점 기준이다.</p>}
+      <div className={`review review-${review.status}`}>
+        <h3>{noFindings ? "리뷰 · 지적 없음" : REVIEW_LABEL[review.status]}</h3>
+        {review.findings.length > 0 && (
+          <ul>{review.findings.map((f, i) => <li key={i}><b className={`sev-${f.severity}`}>[{f.severity}]</b> <code>{f.file}:{f.line}</code> — {f.issue}</li>)}</ul>
+        )}
+        {review.unparsed.length > 0 && review.status === "ok" && <pre className="review-raw">{review.unparsed.join("\n")}</pre>}
+        {review.text && review.status !== "ok" && <pre className="review-raw">{review.text}</pre>}
+      </div>
+      <ul className="file-list">
+        {data.files.map((f) => (
+          <li key={f.path}>
+            <details>
+              <summary>
+                <span className={`file-type file-${f.type}`} title={f.type}>{TYPE_MARK[f.type]}</span> <code>{f.path}</code>
+                {f.outOfPlan && <span className="out-of-plan">계획 밖</span>}
+              </summary>
+              <pre className="diff">{f.diff}</pre>
+            </details>
+          </li>
+        ))}
+        {data.files.length === 0 && <li>변경 없음</li>}
+      </ul>
+      {ended && !data.discarded && (
+        <button disabled={busy} onClick={async () => {
+          if (!confirm("작업 사본을 지운다. 계획·patch·리뷰 기록은 남는다. 계속할까?")) return;
+          setBusy(true);
+          setError(null);
+          try {
+            await props.onDiscard();
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+          } finally {
+            setBusy(false);
+          }
+        }}>사본 폐기</button>
+      )}
+      <p className="form-error" aria-live="polite">{error}</p>
+    </section>
+  );
+}

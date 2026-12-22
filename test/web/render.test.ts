@@ -141,10 +141,11 @@ describe("토론/대결 탭 (UI만)", () => {
     { id: "claude", displayName: "Claude", avatar: "🧑‍💻", color: "#d97757", available: true, status: { state: "ok" }, capabilities: { readFiles: true } },
     { id: "codex", displayName: "Codex", avatar: "🧑‍🔧", color: "#10a37f", available: true, status: { state: "ok" }, capabilities: { readFiles: true } },
   ] as never;
-  it("탭 두 개, 선택된 탭만 aria-selected", () => {
+  it("탭 세 개(토론·실행·대결), 선택된 탭만 aria-selected", () => {
     const html = renderToStaticMarkup(createElement(ModeTabs, { mode: "duel", onChange: () => {} }));
     expect(html).toContain('role="tablist"');
-    expect(html.match(/role="tab"/g)).toHaveLength(2);
+    expect(html.match(/role="tab"/g)).toHaveLength(3);
+    expect(html).toContain("실행");
     expect(html).toMatch(/aria-selected="true"[^>]*>대결|>대결<\/button>/);
     expect(html).toContain("토론");
   });
@@ -327,3 +328,43 @@ describe("라운드마다 확인 UI", () => {
   });
 });
 
+
+describe("실행 모드 화면", () => {
+  it("단계 표시와 계획 카드: 승인 대기면 승인·거부 버튼, 누락 섹션·제외 파일", async () => {
+    const { ExecPhases } = await import("../../web/components/ExecPhases.tsx");
+    const { PlanCard } = await import("../../web/components/PlanCard.tsx");
+    const view: SessionView = {
+      ...initialView, status: "awaiting_approval", participants: [],
+      exec: { phase: "plan_approval", plan: { planHash: "p", baselineHash: "b", fileCount: 2, byteCount: 2048, excluded: [{ path: ".env", reason: "비밀 파일 이름" }], missingSections: ["위험"], expectedFiles: ["a.ts"], text: "x" } },
+    };
+    const phases = renderToStaticMarkup(createElement(ExecPhases, { view }));
+    expect(phases).toContain('aria-current="step"');
+    expect(phases).toMatch(/aria-current="step"[^>]*>승인/);
+    const noop = async () => {};
+    const card = renderToStaticMarkup(createElement(PlanCard, { view, disabled: false, onApprove: noop, onReject: noop, onReplan: noop }));
+    expect(card).toContain("승인하고 구현");
+    expect(card).toContain("거부");
+    expect(card).toContain("빠진 섹션: 위험");
+    expect(card).toContain(".env");
+    const approved = renderToStaticMarkup(createElement(PlanCard, { view: { ...view, status: "running", exec: { ...view.exec, approved: true } }, disabled: false, onApprove: noop, onReject: noop, onReplan: noop }));
+    expect(approved).not.toContain("승인하고 구현");
+  });
+});
+
+describe("실행 폼", () => {
+  it("구현자는 Claude만, 코드 전송·Bash 없음·comm 원본 불가 안내, 결론 난 토론이 없으면 결론 선택 비활성", async () => {
+    const { ExecuteForm } = await import("../../web/components/ExecuteForm.tsx");
+    const agents = [
+      { id: "claude", displayName: "Claude", adapter: "claude-cli", avatar: "c", color: "#000", available: true, status: { state: "ok" }, capabilities: { readFiles: true } },
+      { id: "codex", displayName: "Codex", adapter: "codex-cli", avatar: "x", color: "#000", available: true, status: { state: "ok" }, capabilities: { readFiles: true } },
+    ] as never;
+    const html = renderToStaticMarkup(createElement(ExecuteForm, { agents, sessions: [], disabled: false, onSubmit: async () => {} }));
+    const impl = html.match(/<select id="[^"]*-impl"[\s\S]*?<\/select>/)?.[0] ?? "";
+    expect(impl).toContain("Claude");
+    expect(impl).not.toContain("Codex");
+    expect(html).toContain("Anthropic·OpenAI로 전송");
+    expect(html).toContain("셸(Bash) 없이");
+    expect(html).toContain("comm 저장소 자신");
+    expect(html).toMatch(/<input[^>]*type="radio"[^>]*disabled[^>]*>/);
+  });
+});

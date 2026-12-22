@@ -350,3 +350,37 @@ describe("reduceView 멈춤 구분선 마무리", () => {
   });
 });
 
+
+describe("reduceView 실행 모드", () => {
+  it("계획 → 승인 대기 → 승인 → 변경·리뷰 → 폐기", () => {
+    seq = 0;
+    const ready = { planHash: "p", baselineHash: "b", fileCount: 3, byteCount: 10, excluded: [{ path: ".env", reason: "비밀 파일 이름" }], missingSections: ["위험"], expectedFiles: ["a.ts"] };
+    let v = run(
+      ev({ type: "session_start", topic: "요구", participants: ps, rounds: 1, referenceDir: "/src", mode: "execute" }),
+      ev({ type: "phase", phase: "planning" }),
+      ev({ type: "turn_start", slotId: "s1", agentId: "claude", round: 1, role: "proposer" }),
+      ev({ type: "turn_end", slotId: "s1", round: 1, text: "## 목표\n계획" }),
+      ev({ type: "plan_ready", ...ready }),
+      ev({ type: "phase", phase: "plan_approval" }),
+      ev({ type: "session_end", status: "awaiting_approval" }),
+    );
+    expect(v.status).toBe("awaiting_approval");
+    expect(v.exec).toMatchObject({ phase: "plan_approval", plan: { ...ready, text: "## 목표\n계획" } });
+    expect(v.exec!.approved).toBeUndefined();
+    v = [
+      ev({ type: "approved", planHash: "p", baselineHash: "b" }),
+      ev({ type: "phase", phase: "preparing" }),
+      ev({ type: "workspace_ready", candidate: "a", fileCount: 3 }),
+      ev({ type: "changes_ready", candidate: "a", changesHash: "c", added: 1, modified: 0, deleted: 0, outOfPlan: [] }),
+      ev({ type: "review_end", candidate: "a", changesHash: "c", ok: false }),
+      ev({ type: "phase", phase: "apply_approval" }),
+      ev({ type: "session_end", status: "done" }),
+      ev({ type: "phase", phase: "discarded" }),
+    ].reduce(reduceView, v);
+    expect(v.exec).toMatchObject({ approved: true, workspaceFiles: 3, changes: { changesHash: "c", added: 1 }, review: { ok: false }, discarded: true });
+  });
+
+  it("mode 없는 세션은 exec 없음 (기존 토론)", () => {
+    expect(started().exec).toBeUndefined();
+  });
+});

@@ -50,6 +50,7 @@ describe("rescanChangesHash", () => {
     expect(f.files.map((x) => `${x.type} ${x.path}`)).toEqual(["modified a.ts", "added new.ts"]);
     expect(f.files[0]!.diff).toContain("+export const a = 2;");
     expect(f.files[1]!.diff).not.toContain("a.ts");
+    expect(f.files[1]!.diff).toBe("--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1,1 @@\n+x"); // 빈 줄 삭제(-)가 끼지 않는다
     expect(rescanChangesHash(ws.snapshotDir, ws.dir)).toBe(f.changesHash);
     writeFileSync(join(ws.dir, "new.ts"), "y\n");
     expect(rescanChangesHash(ws.snapshotDir, ws.dir)).not.toBe(f.changesHash);

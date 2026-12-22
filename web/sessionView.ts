@@ -1,4 +1,16 @@
-import type { Agreement, Participant, SessionStatus, StoredEvent, ToolKind } from "../server/types.ts";
+import type { Agreement, ExecPhase, Participant, SessionStatus, StoredEvent, ToolKind } from "../server/types.ts";
+
+type Ev<T extends StoredEvent["type"]> = Omit<Extract<StoredEvent, { type: T }>, "type" | "seq" | "ts">;
+/** 실행 모드 세션 상태 (session_start.mode === "execute"일 때만 있다) */
+export interface ExecView {
+  phase?: ExecPhase;
+  plan?: Ev<"plan_ready"> & { text: string };
+  approved?: true;
+  workspaceFiles?: number;
+  changes?: Ev<"changes_ready"> & { seq: number };
+  review?: Ev<"review_end">;
+  discarded?: true;
+}
 
 /** 발언 중 도구 사용 한 건 (읽은 파일·실행한 명령·웹 검색) */
 export interface ViewTool {
@@ -45,6 +57,7 @@ export interface SessionView {
   error?: string;
   loadError?: string; // 세션 스트림 연결이 거부됨 (삭제된 세션·잘못된 링크)
   lastSeq: number;
+  exec?: ExecView;
 }
 
 export const initialView: SessionView = {
@@ -81,7 +94,7 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
   const base = { ...v, lastSeq: e.seq, paused: CLEARS_PAUSE.has(e.type) ? undefined : v.paused };
   switch (e.type) {
     case "session_start":
-      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, untilConsensus: !!e.untilConsensus, ...(e.confirmEachRound ? { confirmEachRound: true as const } : {}), ...(e.independentFirst ? { independentFirst: true as const } : {}), status: "running", slotStates: allIdle(e.participants) };
+      return { ...base, topic: e.topic, referenceDir: e.referenceDir, participants: e.participants, rounds: e.rounds, untilConsensus: !!e.untilConsensus, ...(e.confirmEachRound ? { confirmEachRound: true as const } : {}), ...(e.independentFirst ? { independentFirst: true as const } : {}), ...(e.mode === "execute" ? { exec: {} } : {}), status: "running", slotStates: allIdle(e.participants) };
     case "turn_start":
       return {
         ...base,
@@ -177,6 +190,25 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
     case "directive":
       // 열린 발언은 그대로 둔다: patchOpen은 슬롯별 마지막 미완료 메시지를 찾으므로 구분선이 끼어도 델타가 제자리에 붙는다
       return { ...base, messages: [...v.messages, { slotId: "", round: "directive", text: e.text, done: true }] };
-
+    // ---- 실행 모드: 발언은 turn_* 그대로, 단계·계획·변경·리뷰는 exec에 ----
+    case "phase":
+      return { ...base, exec: { ...v.exec, phase: e.phase, ...(e.phase === "discarded" ? { discarded: true as const } : {}) } };
+    case "plan_ready": {
+      const { type: _t, seq: _s, ts: _ts, ...ready } = e;
+      const text = v.messages.findLast((m) => m.round === 1 && m.done)?.text ?? "";
+      return { ...base, exec: { ...v.exec, plan: { ...ready, text } } };
+    }
+    case "approved":
+      return { ...base, exec: { ...v.exec, approved: true } };
+    case "workspace_ready":
+      return { ...base, exec: { ...v.exec, workspaceFiles: e.fileCount } };
+    case "changes_ready": {
+      const { type: _t, ts: _ts, ...changes } = e;
+      return { ...base, exec: { ...v.exec, changes } };
+    }
+    case "review_end": {
+      const { type: _t, seq: _s, ts: _ts, ...review } = e;
+      return { ...base, exec: { ...v.exec, review } };
+    }
   }
 }
