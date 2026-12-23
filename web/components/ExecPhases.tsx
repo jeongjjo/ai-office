@@ -20,7 +20,8 @@ export function ExecPhases({ view }: { view: SessionView }) {
   return (
     <ol className="exec-phases" aria-label="실행 단계">
       {STEPS.map((s, i) => {
-        const state = i < at ? "done" : i > at ? "todo" : failed && at < 5 ? "failed" : ended ? "done" : "current";
+        // 끝났어도 멈춘 단계(거부·구현 중 중지)는 완료가 아니다: 정상 완료이거나 diff까지 간 경우만 체크
+        const state = i < at ? "done" : i > at ? "todo" : failed && at < 5 ? "failed" : ended ? (view.status === "done" || at === 5 ? "done" : "stopped") : "current";
         return (
           <li key={s} className={`step-${state}`} aria-current={i === at && !ended ? "step" : undefined}>
             {state === "done" ? "✓ " : state === "failed" ? "✕ " : ""}{s}

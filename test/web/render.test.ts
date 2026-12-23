@@ -351,6 +351,19 @@ describe("실행 모드 화면", () => {
   });
 });
 
+describe("단계 표시: 멈춘 단계는 완료로 안 보인다", () => {
+  it("거부된 계획은 승인에 체크 없음, 구현 중 중지는 구현에 체크 없음, diff까지 간 건 체크", async () => {
+    const { ExecPhases } = await import("../../web/components/ExecPhases.tsx");
+    const r = (status: SessionView["status"], exec: object) =>
+      renderToStaticMarkup(createElement(ExecPhases, { view: { ...initialView, participants: [], status, exec: exec as never } }));
+    const rejected = r("stopped", { phase: "discarded", discarded: true });
+    expect(rejected).not.toContain("✓ 승인");
+    expect(rejected).toContain("✓ 계획");
+    expect(r("stopped", { phase: "implementing", approved: true })).not.toContain("✓ 구현");
+    expect(r("done", { phase: "apply_approval", approved: true, changes: { seq: 1 } })).toContain("✓ diff");
+  });
+});
+
 describe("변경 패널", () => {
   it("사본은 있는데 변경 고정 전에 끝난 세션도 사본 폐기 버튼을 보인다 (진행 중이면 숨김)", async () => {
     const { ChangesPanel } = await import("../../web/components/ChangesPanel.tsx");
