@@ -149,6 +149,8 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 작업 사본에 코드를 쓰는 권한보다 그 코드를 **실행**하는 권한이 더 위험하다. `npm test`는 수정된 스크립트·의존성 스크립트를 그대로 실행한다.
 
 - **선행 조건: 격리 실측.** 임시 실험 프로젝트에서 `sandbox-exec` 프로필로 외부망·ai-office 포트(4317)·사본 밖 쓰기·홈 비밀 파일 읽기가 막히고, 다른 localhost 포트·자손 프로세스 상속·정상 `typecheck`/`test`가 되는지 잰다(명령은 [토론 결론](discussions/2026-12-23-p3-scope.md) "다음 액션" 3). **실측이 실패하면 서버 테스트 실행은 보류한다**(사용자 결정).
+  - **실측 결과(2026-12-24, macOS 27.2.1 / Node 24.15, `npx tsx scripts/probe-sandbox.ts`)**: 외부망(fetch·직접 TCP·DNS), 4317·저장소 잠금 포트, 사본 밖 쓰기(실제 HOME·`/tmp`·원래 `$TMPDIR`·사본 옆 폴더), 홈 비밀 파일(`~/.ssh`·`~/.codex/auth.json`·`~/.claude/settings.json`·`~/.zsh_history`) 열기가 모두 EPERM이고, 자식(node)·손자(sh→node)까지 같다. 다른 localhost 포트와 사본·임시 HOME·TMPDIR 쓰기는 된다. 사본이 HOME 아래(저장 루트)여도 "HOME 내용 읽기 차단 → 사본·Node 경로만 허용"이 뒤 규칙 우선으로 동작해서 저장 루트를 옮길 필요는 없다. comm 사본(공백 경로, 임시 HOME·TMPDIR)에서 `typecheck`는 통과했다. `test`는 913개 통과, 2개 실패였다. 실패한 2개는 `test/probe/fixture.test.ts`가 일부러 `/tmp`에 직접 쓰는 테스트라 차단 정책대로 막힌 것이다. `node_modules` clonefile 복사는 1.7초에 공간이 거의 들지 않았고, 사본을 고쳐도 원본 해시는 그대로였다. 판정 기준(정상 test 통과)상 결과는 `hold`이고, `/tmp` 직접 쓰기를 어떻게 다룰지는 사용자 결정 대기다.
+  - 프로필 요점: `(allow default)` 위에 쓰기 `deny "/"` 후 사본·임시 HOME·TMPDIR·`/dev/null`·`/dev/fd` allow, HOME `file-read-data` deny 후 사본·Node 접두사 allow(nvm이면 Node가 HOME 아래), 원격 IP·mDNSResponder deny 후 localhost allow, 4317·잠금 포트만 다시 deny. 메타데이터(`file-read-metadata`)는 막지 않아 HOME 아래 파일 존재 여부는 보인다(realpath가 상위 폴더를 lstat해야 해서).
 - 테스트는 AI가 아니라 서버가 돌린다. 구현이 끝난 뒤 사용자가 따로 승인하고, 승인은 `changesHash`와 명령에 묶는다(계획 승인 뒤 scripts가 바뀔 수 있음).
 - 명령은 루트 npm `typecheck`·`test`만 감지한다. 후보의 실제 스크립트 본문과 `pre`·`post` 훅을 화면에 보여 준다. 자유 명령 입력과 npm 외 도구는 뺀다.
 - 후보와 분리된 일회용 테스트 사본에서 돌린다(생성물이 후보를 오염시키면 변조로 잡힘).

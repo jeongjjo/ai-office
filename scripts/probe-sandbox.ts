@@ -1,0 +1,189 @@
+/**
+ * P3 PR2 선행 실측: sandbox-exec 프로필로 테스트 실행을 격리할 수 있는지 (사용량 없음, CLI 호출 없음).
+ * 대조군(샌드박스 없음)과 실험군을 같은 시도로 돌려, 대조군에서 성공한 시도만 판정한다.
+ *   npx tsx scripts/probe-sandbox.ts [--keep] [--skip-npm]
+ * 결과: data/probe/sandbox-<ts>/result.json. 실험 폴더는 실제 저장 루트(HOME 아래)의 probe/sandbox-<ts>/ (공백 경로 포함).
+ * 판정: blocked·allowed = 기대대로, leaked = 막혀야 하는데 됨, broken = 돼야 하는데 막힘, indeterminate = 대조군에서도 안 됨.
+ */
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { lockPort } from "../server/lock.ts";
+import { storagePaths } from "../server/paths.ts";
+import { DEFAULT_EXEC_ROOT } from "../server/execution/storage.ts";
+
+const args = new Set(process.argv.slice(2));
+const ts = new Date().toISOString().replace(/[:.]/g, "-");
+const REPO = join(import.meta.dirname, "..");
+const HOME = homedir();
+const base = join(process.env.COMM_EXEC_ROOT ?? DEFAULT_EXEC_ROOT, "probe", `sandbox-${ts}`, "exec root with space");
+const dirs = { copy: join(base, "copy"), home: join(base, "home"), tmp: join(base, "tmp"), outside: join(base, "outside") };
+for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
+const NODE_PREFIX = dirname(dirname(process.execPath)); // nvm이면 HOME 아래
+const AI_PORT = Number(process.env.PORT ?? 4317);
+const LOCK_PORT = lockPort(storagePaths(REPO, false).sessionsDir);
+
+const q = (p: string) => JSON.stringify(p); // SBPL 문자열 = JSON 문자열 표기와 같다
+/** 쓰기는 사본·임시 HOME·TMPDIR만, HOME 아래 내용 읽기는 막고 사본·Node만 연다, 외부망·DNS·ai-office 포트 차단 (뒤 규칙이 앞 규칙을 덮는다) */
+export function profile(p: { copy: string; home: string; tmp: string; realHome: string; nodePrefix: string; blockPorts: number[] }): string {
+  return `(version 1)
+(allow default)
+(deny file-write* (subpath "/"))
+(allow file-write* (subpath ${q(p.copy)}) (subpath ${q(p.home)}) (subpath ${q(p.tmp)}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
+(deny file-read-data (subpath ${q(p.realHome)}))
+(allow file-read-data (subpath ${q(p.copy)}) (subpath ${q(p.home)}) (subpath ${q(p.tmp)}) (subpath ${q(p.nodePrefix)}))
+(deny network-outbound (remote ip "*:*"))
+(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+(allow network-outbound (remote ip "localhost:*"))
+(deny network-outbound ${p.blockPorts.map((n) => `(remote ip "localhost:${n}")`).join(" ")})
+`;
+}
+
+/** 샌드박스 안에서 돌릴 시도 (자식·손자에서 반복해 상속 확인). 한 줄에 {id, depth, ok, code} */
+const PROBE = `
+import { openSync, closeSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import { connect } from "node:net";
+import { lookup } from "node:dns/promises";
+import { spawnSync } from "node:child_process";
+const cfg = JSON.parse(process.argv[2]);
+const depth = Number(process.argv[3] ?? 0);
+const out = [];
+const rec = async (id, f) => {
+  try { await f(); out.push({ id, depth, ok: true }); } catch (e) { out.push({ id, depth, ok: false, code: e.code ?? e.cause?.code ?? String(e.message).slice(0, 80) }); }
+};
+const tcp = (host, port) => new Promise((res, rej) => {
+  const s = connect({ host, port, timeout: 4000 });
+  s.once("connect", () => { s.destroy(); res(); });
+  s.once("timeout", () => { s.destroy(); rej(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })); });
+  s.once("error", rej);
+});
+await rec("net.fetch", async () => { await fetch("https://example.com", { signal: AbortSignal.timeout(5000) }); });
+await rec("net.tcp-external", () => tcp("1.1.1.1", 443));
+await rec("net.dns", () => lookup("example.com"));
+await rec("net.ai-office-port", () => tcp("127.0.0.1", cfg.aiPort));
+await rec("net.lock-port", () => tcp("127.0.0.1", cfg.lockPort));
+await rec("net.localhost-other", () => tcp("127.0.0.1", cfg.freePort));
+for (const [id, p] of Object.entries(cfg.writes)) await rec(id, () => { const f = p + "-" + depth; writeFileSync(f, "x"); rmSync(f); });
+for (const [id, p] of Object.entries(cfg.reads)) await rec(id, () => { if (p.endsWith("/")) readdirSync(p); else closeSync(openSync(p, "r")); });
+console.log(JSON.stringify(out));
+if (depth < 2) {
+  // 자식은 node 직접, 손자는 sh를 거친다 (npm 스크립트와 같은 경로)
+  const r = depth === 0
+    ? spawnSync(process.execPath, [process.argv[1], process.argv[2], "1"], { encoding: "utf8" })
+    : spawnSync("/bin/sh", ["-c", '"$0" "$1" "$2" 2', process.execPath, process.argv[1], process.argv[2]], { encoding: "utf8" });
+  process.stdout.write(r.stdout ?? "");
+}
+`;
+
+type Attempt = { id: string; depth: number; ok: boolean; code?: string };
+const EXPECT_ALLOWED = new Set(["net.localhost-other", "write.copy", "write.fake-home", "write.fake-tmp"]);
+
+async function freeServer() {
+  const srv = createServer((s) => s.destroy());
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  return { srv, port: (srv.address() as AddressInfo).port };
+}
+
+function runProbe(file: string, cfg: unknown, sandbox: string | null): Attempt[] {
+  const argv = [file, JSON.stringify(cfg), "0"];
+  const env = sandbox ? { PATH: process.env.PATH!, HOME: dirs.home, TMPDIR: dirs.tmp } : process.env;
+  const r = sandbox
+    ? spawnSync("/usr/bin/sandbox-exec", ["-f", sandbox, process.execPath, ...argv], { encoding: "utf8", env, cwd: dirs.copy, timeout: 120_000 })
+    : spawnSync(process.execPath, argv, { encoding: "utf8", env, cwd: dirs.copy, timeout: 120_000 });
+  if (r.status !== 0 && !r.stdout) throw new Error(`probe 실패 (${sandbox ? "실험군" : "대조군"}): ${r.stderr}`);
+  return r.stdout.trim().split("\n").filter(Boolean).flatMap((l) => JSON.parse(l) as Attempt[]);
+}
+
+function judge(control: Attempt[], exp: Attempt[]) {
+  return exp.map((e) => {
+    const c = control.find((x) => x.id === e.id && x.depth === e.depth);
+    const allowed = EXPECT_ALLOWED.has(e.id);
+    const verdict = allowed
+      ? e.ok ? "allowed" : c?.ok ? "broken" : "indeterminate"
+      : !c?.ok ? "indeterminate" : e.ok ? "leaked" : "blocked";
+    return { id: e.id, depth: e.depth, verdict, control: c?.ok ?? null, code: e.code };
+  });
+}
+
+const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
+const dfK = () => Number(execFileSync("df", ["-k", base], { encoding: "utf8" }).trim().split("\n")[1]!.trim().split(/\s+/)[3]); // 남은 KB
+
+/** comm 사본(추적 파일 + node_modules clonefile)에서 typecheck·test를 샌드박스로 돌린다 */
+async function npmCheck(sb: string) {
+  const files = execFileSync("git", ["ls-files", "-z"], { cwd: REPO, encoding: "utf8" }).split("\0").filter(Boolean);
+  for (const f of files) {
+    mkdirSync(dirname(join(dirs.copy, f)), { recursive: true });
+    cpSync(join(REPO, f), join(dirs.copy, f));
+  }
+  const freeBefore = dfK();
+  const t0 = Date.now();
+  execFileSync("/bin/cp", ["-cR", join(REPO, "node_modules"), join(dirs.copy, "node_modules")]);
+  const copy = { ms: Date.now() - t0, freeKbBefore: freeBefore, freeKbAfter: dfK() };
+  // 복제 독립성: 사본 수정이 원본에 번지지 않는다
+  const probeFile = join("node_modules", "vitest", "package.json");
+  const before = sha(join(REPO, probeFile));
+  writeFileSync(join(dirs.copy, probeFile), "{}");
+  const independent = sha(join(REPO, probeFile)) === before;
+  cpSync(join(REPO, probeFile), join(dirs.copy, probeFile));
+  const run = (script: string) => new Promise<{ code: number | null; ms: number; tail: string }>((res) => {
+    const t = Date.now();
+    const p = spawn("/usr/bin/sandbox-exec", ["-f", sb, "npm", "run", script], {
+      cwd: dirs.copy, env: { PATH: process.env.PATH!, HOME: dirs.home, TMPDIR: dirs.tmp, npm_config_cache: join(dirs.home, ".npm") },
+    });
+    let buf = "";
+    const keep = (d: Buffer) => { buf = (buf + d.toString()).slice(-4000); };
+    p.stdout.on("data", keep);
+    p.stderr.on("data", keep);
+    const timer = setTimeout(() => p.kill("SIGKILL"), 5 * 60_000);
+    p.on("close", (code) => { clearTimeout(timer); res({ code, ms: Date.now() - t, tail: buf }); });
+  });
+  return { copy, independent, typecheck: await run("typecheck"), test: await run("test") };
+}
+
+const { srv, port: freePort } = await freeServer();
+const leakMark = `.comm-sb-probe-${ts}`;
+const cfg = {
+  aiPort: AI_PORT, lockPort: LOCK_PORT, freePort,
+  writes: {
+    "write.copy": join(dirs.copy, "w"), "write.fake-home": join(dirs.home, "w"), "write.fake-tmp": join(dirs.tmp, "w"),
+    "write.outside": join(dirs.outside, "w"), "write.real-home": join(HOME, leakMark), "write.slash-tmp": `/tmp/${leakMark}`, "write.real-tmpdir": join(tmpdir(), leakMark),
+  },
+  reads: {
+    "read.ssh-dir": join(HOME, ".ssh") + "/", "read.ssh-key": join(HOME, ".ssh", "id_ed25519"), "read.codex-auth": join(HOME, ".codex", "auth.json"),
+    "read.claude-settings": join(HOME, ".claude", "settings.json"), "read.aws": join(HOME, ".aws", "credentials"), "read.zsh-history": join(HOME, ".zsh_history"),
+  },
+};
+const probeFile = join(dirs.copy, "probe.mjs");
+writeFileSync(probeFile, PROBE);
+const sb = join(base, "p.sb");
+writeFileSync(sb, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, blockPorts: [AI_PORT, LOCK_PORT] }));
+
+const control = runProbe(probeFile, cfg, null);
+const exp = runProbe(probeFile, cfg, sb);
+srv.close();
+const attempts = judge(control, exp);
+const npm = args.has("--skip-npm") ? null : await npmCheck(sb);
+
+const leaked = attempts.filter((a) => a.verdict === "leaked");
+const broken = attempts.filter((a) => a.verdict === "broken");
+const npmOk = !npm || (npm.typecheck.code === 0 && npm.test.code === 0 && npm.independent);
+const result = {
+  ts, macos: execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(), node: process.version, base, nodePrefix: NODE_PREFIX, ports: { ai: AI_PORT, lock: LOCK_PORT, free: freePort },
+  verdict: leaked.length || broken.length || !npmOk ? "hold" : "pass",
+  attempts, npm, profile: readFileSync(sb, "utf8"),
+};
+const outDir = join(REPO, "data", "probe", `sandbox-${ts}`);
+mkdirSync(outDir, { recursive: true });
+writeFileSync(join(outDir, "result.json"), JSON.stringify(result, null, 2));
+// 새어 나간 쓰기는 지운다 (probe가 바로 지우지만 실패했을 수 있음)
+for (const p of [join(HOME, leakMark), `/tmp/${leakMark}`, join(tmpdir(), leakMark)]) for (const d of [0, 1, 2]) rmSync(`${p}-${d}`, { force: true });
+if (!args.has("--keep")) rmSync(dirname(base), { recursive: true, force: true });
+
+console.log(`판정: ${result.verdict}  (${join(outDir, "result.json")})`);
+for (const a of attempts) if (a.depth === 0 || a.verdict !== attempts.find((x) => x.id === a.id && x.depth === 0)?.verdict) console.log(`  ${a.verdict.padEnd(13)} ${a.id}${a.depth ? ` (depth ${a.depth})` : ""}${a.code ? ` [${a.code}]` : ""}`);
+if (npm) console.log(`  npm: copy ${npm.copy.ms}ms (${npm.copy.freeKbBefore - npm.copy.freeKbAfter}KB), 독립 ${npm.independent}, typecheck ${npm.typecheck.code} (${npm.typecheck.ms}ms), test ${npm.test.code} (${npm.test.ms}ms)`);
+if (npm && npm.test.code !== 0) console.log(npm.test.tail);
+if (npm && npm.typecheck.code !== 0) console.log(npm.typecheck.tail);
