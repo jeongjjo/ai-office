@@ -44,7 +44,7 @@ const CHUNK = 1 << 20;
 const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 /** 파일 내용 해시를 핸들 하나로 읽는다. 일반 파일이 아니면 예외 (스캔 중 바뀜) */
-function hashFile(abs: string): { hash: string; size: number; mode: number } {
+export function hashFile(abs: string): { hash: string; size: number; mode: number } {
   const fd = openSync(abs, OPEN_FLAGS);
   try {
     const st = fstatSync(fd);
@@ -116,12 +116,17 @@ export function excludedReason(e: Pick<Entry, "path" | "kind">, commRel?: string
   return undefined;
 }
 
+/** 원본(실경로) 기준 comm 저장소 상대경로. comm이 원본 안에 있을 때만 (excludedReason의 commRel) */
+export function commRelOf(src: string, commRepo = COMM_REPO): string | undefined {
+  let comm: string | undefined;
+  try { comm = realpathSync(commRepo); } catch { /* 없음 */ }
+  return comm && within(src, comm) ? relative(src, comm) : undefined;
+}
+
 /** 원본 전체를 스캔한다. 제외 폴더 안도 끝까지 들어가 baselineHash에 넣는다 */
 export function scanSource(source: string, opts: { commRepo?: string } = {}): ScanResult {
   const src = realpathSync(source);
-  let comm: string | undefined;
-  try { comm = realpathSync(opts.commRepo ?? COMM_REPO); } catch { /* 없음 */ }
-  const commRel = comm && within(src, comm) ? relative(src, comm) : undefined;
+  const commRel = commRelOf(src, opts.commRepo);
   const excluded: Excluded[] = [];
   const excludedPaths = new Set<string>();
   let fileCount = 0;

@@ -3,7 +3,7 @@
  * 원본 안에 두면 사본이 원본 해시를 바꾸고, comm 안에 두면 comm이 원본일 때 같은 문제가 생긴다.
  * (토론 기록은 지금처럼 comm `data/`에 둔다. 실행 기록 연결은 PR2)
  */
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -68,6 +68,24 @@ export function executionPaths(root: string, id: string) {
     baseline: join(run, "baseline"), // 기준 스냅샷 (복사 대상 내용)
     candidate: (c: string) => join(run, "candidates", safe(c, "후보")), // changes.patch·review.md
     workspace: (c: string) => join(root, "workspaces", safe(id, "실행"), safe(c, "후보")),
+    applyJournal: join(run, "apply-journal.json"), // 원본 적용 기록 (P3, 쓰기 전에 남긴다)
     probe: join(root, "probe"),
   };
 }
+
+/** 실행 기록 파일(runs/<id>의 JSON)을 읽지 못함 → HTTP 500 + 파일 이름 (다른 저장 실패와 구분) */
+export class RunRecordError extends Error {}
+
+/** 실행 기록 JSON 읽기: 없음·손상·구조 불일치(check 실패)를 파일 이름이 든 RunRecordError로 */
+export function readRunJson<T>(file: string, check: (v: unknown) => boolean): T {
+  const fail = (why: string) => new RunRecordError(`실행 기록 ${basename(file)}을 읽지 못했습니다 (${why}) — 다시 계획하세요`);
+  let v: unknown;
+  try {
+    v = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    throw fail(e instanceof Error ? e.message : String(e));
+  }
+  if (!check(v)) throw fail("형식이 맞지 않음");
+  return v as T;
+}
+
