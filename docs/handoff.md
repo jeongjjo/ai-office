@@ -43,7 +43,7 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **P3 PR1 구현(2026-12-23, `feat/p3-apply`)**: 계획 [superpowers/plans/2026-12-23-p3-pr1-apply.md](superpowers/plans/2026-12-23-p3-pr1-apply.md), API는 implementation-mode §8. 미리보기·적용·journal·되돌리기·삭제 거부·화면 완료. 실제 프로젝트 적용은 데모로만 확인. 다음 작업은 PR2 선행 실측(`sandbox-exec`).
 
-**PR2 선행 실측(2026-12-24, `probe/sandbox-exec`)**: `scripts/probe-sandbox.ts`. 격리 항목은 전부 의도대로 나왔고(자손 상속 포함, HOME 아래 사본 가능), comm 사본 `typecheck`도 통과했다. `test`는 `/tmp`에 직접 쓰는 테스트 2개만 정책대로 실패해서 판정은 `hold`다. `/tmp` 처리 방식을 사용자가 정한 뒤 PR2 계획을 쓴다(implementation-mode §6).
+**PR2 선행 실측(2026-12-24, `probe/sandbox-exec`)**: `scripts/probe-sandbox.ts`. 격리 항목은 전부 의도대로 나왔고(자손 상속 포함, HOME 아래 사본 가능), comm 사본 `typecheck`도 통과했다. `test`는 `/tmp`에 직접 쓰는 테스트 2개만 정책대로 실패했다. 사용자 결정(2026-12-24)으로 `/tmp` 차단은 유지하고 정책 실패를 합격으로 본다 → 판정 **pass**. 다음 작업은 PR2 계획 작성이다(implementation-mode §6).
 
 다른 후보(미정): CLI↔comm 연결 방식 토론([discussions/2026-12-22-cli-comm-integration.md](discussions/2026-12-22-cli-comm-integration.md)), 이미지 입력, 에이전트 터미널 패널.
 

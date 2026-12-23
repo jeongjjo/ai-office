@@ -128,17 +128,25 @@ async function npmCheck(sb: string) {
   writeFileSync(join(dirs.copy, probeFile), "{}");
   const independent = sha(join(REPO, probeFile)) === before;
   cpSync(join(REPO, probeFile), join(dirs.copy, probeFile));
-  const run = (script: string) => new Promise<{ code: number | null; ms: number; tail: string }>((res) => {
+  const run = (script: string) => new Promise<{ code: number | null; ms: number; tail: string; failed: number; policyFailures: string[] }>((res) => {
     const t = Date.now();
     const p = spawn("/usr/bin/sandbox-exec", ["-f", sb, "npm", "run", script], {
       cwd: dirs.copy, env: { PATH: process.env.PATH!, HOME: dirs.home, TMPDIR: dirs.tmp, npm_config_cache: join(dirs.home, ".npm") },
     });
     let buf = "";
-    const keep = (d: Buffer) => { buf = (buf + d.toString()).slice(-4000); };
+    const keep = (d: Buffer) => { buf = (buf + d.toString()).slice(-1024 * 1024); };
     p.stdout.on("data", keep);
     p.stderr.on("data", keep);
     const timer = setTimeout(() => p.kill("SIGKILL"), 5 * 60_000);
-    p.on("close", (code) => { clearTimeout(timer); res({ code, ms: Date.now() - t, tail: buf }); });
+    p.on("close", (code) => {
+      clearTimeout(timer);
+      const plain = buf.replace(/\x1b\[[0-9;]*m/g, "");
+      const failed = Number(/Tests\s+(\d+) failed/.exec(plain)?.[1] ?? 0);
+      // 정책 실패 = 사본·임시 HOME·TMPDIR 밖 경로 쓰기의 EPERM (사용자 결정 2026-12-24: 차단 유지, 테스트 실패로 보여 줌)
+      const inside = (f: string) => [dirs.copy, dirs.home, dirs.tmp].some((d) => f.startsWith(d + "/"));
+      const policyFailures = [...plain.matchAll(/EPERM: operation not permitted, \w+ '([^']+)'/g)].map((m) => m[1]!).filter((f) => !inside(f));
+      res({ code, ms: Date.now() - t, tail: plain.slice(-4000), failed, policyFailures });
+    });
   });
   return { copy, independent, typecheck: await run("typecheck"), test: await run("test") };
 }
@@ -169,7 +177,9 @@ const npm = args.has("--skip-npm") ? null : await npmCheck(sb);
 
 const leaked = attempts.filter((a) => a.verdict === "leaked");
 const broken = attempts.filter((a) => a.verdict === "broken");
-const npmOk = !npm || (npm.typecheck.code === 0 && npm.test.code === 0 && npm.independent);
+// 테스트 실패가 모두 정책 차단(사본 밖 쓰기 EPERM)이면 합격: 정책과 무관한 테스트는 통과해야 한다
+const testOk = (t: NonNullable<typeof npm>["test"]) => t.code === 0 || (t.failed > 0 && t.policyFailures.length >= t.failed);
+const npmOk = !npm || (npm.typecheck.code === 0 && testOk(npm.test) && npm.independent);
 const result = {
   ts, macos: execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(), node: process.version, base, nodePrefix: NODE_PREFIX, ports: { ai: AI_PORT, lock: LOCK_PORT, free: freePort },
   verdict: leaked.length || broken.length || !npmOk ? "hold" : "pass",
@@ -185,5 +195,6 @@ if (!args.has("--keep")) rmSync(dirname(base), { recursive: true, force: true })
 console.log(`판정: ${result.verdict}  (${join(outDir, "result.json")})`);
 for (const a of attempts) if (a.depth === 0 || a.verdict !== attempts.find((x) => x.id === a.id && x.depth === 0)?.verdict) console.log(`  ${a.verdict.padEnd(13)} ${a.id}${a.depth ? ` (depth ${a.depth})` : ""}${a.code ? ` [${a.code}]` : ""}`);
 if (npm) console.log(`  npm: copy ${npm.copy.ms}ms (${npm.copy.freeKbBefore - npm.copy.freeKbAfter}KB), 독립 ${npm.independent}, typecheck ${npm.typecheck.code} (${npm.typecheck.ms}ms), test ${npm.test.code} (${npm.test.ms}ms)`);
-if (npm && npm.test.code !== 0) console.log(npm.test.tail);
+if (npm && npm.test.code !== 0) console.log(`  test 실패 ${npm.test.failed}개, 정책 차단 ${npm.test.policyFailures.length}건: ${npm.test.policyFailures.join(", ")}`);
+if (npm && !testOk(npm.test)) console.log(npm.test.tail);
 if (npm && npm.typecheck.code !== 0) console.log(npm.typecheck.tail);
