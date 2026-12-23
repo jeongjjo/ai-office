@@ -173,6 +173,6 @@ SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_en
 - `review_end { candidate, changesHash, ok, text?, partial? }`
 - `checks_end`·`apply_end` (P3)
 
-외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`를 지운다.
+외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
 
 종료는 기존처럼 `session_end`를 `store.finish`가 저장하고, SessionManager가 저장 성공 뒤 전파한다. `planRetry`·`restoreHistory`는 실행 세션에 쓰지 않는다(재시도·후속 질문 거부).

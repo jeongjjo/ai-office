@@ -299,18 +299,27 @@ describe("실행 흐름 (FakeAgent)", () => {
     expect(await s.store.get(id)).toBeNull();
   });
 
-  it("소유 표시가 다르면 폐기는 실패(사본 남김), 세션 삭제는 진행하되 사본은 남긴다", async () => {
+  it("소유 표시가 다르면 폐기·세션 삭제 모두 실패(사본·기록 보존, 경로 안내), 사용자가 치우면 다시 삭제된다", async () => {
+    const { rmSync } = await import("node:fs");
     const s = setup();
     const { id, hashes } = await planned(s);
     await s.manager.approve(id, hashes);
     await idle(s);
-    const ws = executionPaths(env.root, id).workspace("a");
+    const p = executionPaths(env.root, id);
+    const ws = p.workspace("a");
     writeFileSync(join(ws, WORKSPACE_MARKER), JSON.stringify({ id: "someone-else", candidate: "a" }));
     await expect(s.manager.discard(id)).rejects.toBeInstanceOf(WorkspaceOwnershipError);
     expect(existsSync(ws)).toBe(true);
-    await s.manager.delete(id);
+    const err = await s.manager.delete(id).catch((e) => e);
+    expect(err).toBeInstanceOf(WorkspaceOwnershipError);
+    expect(err.message).toContain(ws);
     expect(existsSync(ws)).toBe(true);
-    expect(existsSync(executionPaths(env.root, id).run)).toBe(false);
+    expect(existsSync(p.run)).toBe(true); // 실행 기록도 남긴다
+    expect((await s.store.get(id))!.meta.deletePending).toBe(true); // 다시 삭제만 허용
+    rmSync(ws, { recursive: true, force: true }); // 사용자가 확인하고 치움
+    await s.manager.delete(id);
+    expect(await s.store.get(id)).toBeNull();
+    expect(existsSync(p.run)).toBe(false);
   });
 
   it("정책 거부: Codex 구현자 → failed, 구현자 CLI 0회", async () => {

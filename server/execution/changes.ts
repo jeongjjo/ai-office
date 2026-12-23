@@ -38,9 +38,13 @@ export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
   const bad = now.filter((e) => e.kind === "link" || e.kind === "other").map((e) => e.path);
   if (bad.length) throw new CandidateRejectedError("후보에 링크·특수 파일이 생겼다(초기 버전은 거부)", bad);
   const { changes, changesHash } = computeChanges(ws.approval.copyEntries, now);
+  let total = 0;
   const files = changes.map((c) => {
-    const d = fileDiff(ws, c);
-    return { path: c.path, type: c.type, diff: d.lines.join("\n"), ...(d.omitted ? { omitted: true as const } : {}) };
+    // 누적 한도를 넘은 뒤엔 읽지 않는다 (changes.json·화면·메모리 크기를 묶는다)
+    const d = total > MAX_TOTAL_DIFF_BYTES ? { lines: [`=== ${c.path}`, "diff 생략: 전체 diff 한도 초과"], omitted: true as const } : fileDiff(ws, c);
+    const diff = d.lines.join("\n");
+    total += diff.length;
+    return { path: c.path, type: c.type, diff, ...(d.omitted ? { omitted: true as const } : {}) };
   });
   const frozen: FrozenCandidate = Object.freeze({ ws, changesHash, changes: Object.freeze(changes), diff: files.map((f) => f.diff).join("\n"), files: Object.freeze(files) });
   FROZEN.add(frozen);
@@ -106,6 +110,10 @@ type Op = [" " | "-" | "+", string];
 const MAX_CELLS = 4_000_000;
 /** 파일 하나의 변경 전후 줄 수 합 상한: 통째 추가·삭제는 LCS 칸 수가 0이라 위 한도로 못 거른다 (표시·저장·검토 프롬프트 크기) */
 const MAX_DIFF_LINES = 20_000;
+/** 파일 하나의 변경 전·후 크기 상한(바이트): 넘으면 내용을 읽지 않는다 (한 줄짜리 큰 JSON·압축 JS·큰 바이너리로 메모리 소진 방지) */
+const MAX_DIFF_FILE_BYTES = 1024 * 1024;
+/** 후보 전체 diff 누적 상한: 넘으면 나머지 파일은 읽지 않고 생략 */
+const MAX_TOTAL_DIFF_BYTES = 5 * 1024 * 1024;
 
 export function lineOps(a: string[], b: string[]): Op[] | null {
   let p = 0;
@@ -183,6 +191,8 @@ function fileDiffLines(ws: VerifiedWorkspace, c: Change): string[] | { lines: st
     if (c.before?.kind !== "file" && c.after?.kind !== "file") return [`=== ${c.path}`, ...out];
   }
   if (c.before?.kind === "file" && c.after?.kind === "file" && c.before.hash === c.after.hash) return [`=== ${c.path}`, ...out];
+  const sizes = [c.before?.kind === "file" ? c.before.size : 0, c.after?.kind === "file" ? c.after.size : 0];
+  if (Math.max(...sizes) > MAX_DIFF_FILE_BYTES) return { lines: [...head, ...out, `diff 생략: 파일이 큼 (${sizes[0]} → ${sizes[1]} 바이트)`], omitted: true };
   const a = c.before?.kind === "file" ? readNoFollow(join(ws.snapshotDir, c.path)) : Buffer.alloc(0);
   const b = c.after?.kind === "file" ? readNoFollow(join(ws.dir, c.path)) : Buffer.alloc(0);
   const at = textOf(a);

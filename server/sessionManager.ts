@@ -507,12 +507,9 @@ export class SessionManager {
       await rm(join(this.deps.workspaceRoot, id), { recursive: true, force: true });
       const exec = rec.meta.execution;
       if (exec) {
-        // 사본은 소유 표시가 맞을 때만 지운다. 맞지 않으면 남기고 경고만 (세션 삭제는 막지 않음)
-        try {
-          removeWorkspace(exec.root, id, CANDIDATE);
-        } catch (e) {
-          console.warn("[exec] 작업 사본을 지우지 않음", e instanceof Error ? e.message : e);
-        }
+        // 사본은 소유 표시가 맞을 때만 지운다. 못 지우면(불일치·권한 등) 예외를 그대로 올린다: 세션·실행 기록·deletePending을
+        // 남겨 경로·이유를 보이고 다시 삭제할 수 있게 (예전엔 경고만 하고 성공 → 사본이 고아로 남았다)
+        removeWorkspace(exec.root, id, CANDIDATE);
         await rm(executionPaths(exec.root, id).run, { recursive: true, force: true });
       }
       const { threadsDir } = this.deps;

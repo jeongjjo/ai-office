@@ -81,6 +81,33 @@ describe("diff 생략 (적대적 리뷰 회귀 3)", () => {
   });
 });
 
+describe("diff 바이트 한도 (적대적 리뷰 회귀 4)", () => {
+  it("한 줄짜리 큰 텍스트·큰 바이너리 삭제는 읽기 전에 크기로 생략", () => {
+    writeFileSync(join(env.src, "big.bin"), Buffer.alloc(3 * 1024 * 1024, 0));
+    const ws = workspace(env);
+    writeFileSync(join(ws.dir, "min.js"), "x".repeat(3 * 1024 * 1024)); // 줄 1개
+    unlinkSync(join(ws.dir, "big.bin"));
+    const f = freezeCandidate(ws);
+    for (const path of ["big.bin", "min.js"]) {
+      const x = f.files.find((y) => y.path === path)!;
+      expect(x.omitted).toBe(true);
+      expect(x.diff).toMatch(/파일이 큼 \(\d+ → \d+ 바이트\)/); // 크기 분기 (읽었다면 바이너리·줄 수 문구)
+      expect(x.diff.length).toBeLessThan(500);
+    }
+  });
+
+  it("후보 전체 diff 누적 한도를 넘으면 그 뒤 파일은 생략", () => {
+    const ws = workspace(env);
+    const body = ("y".repeat(99) + "\n").repeat(9000); // 900KB, 9000줄
+    for (let i = 0; i < 8; i++) writeFileSync(join(ws.dir, `f${i}.txt`), body);
+    const f = freezeCandidate(ws);
+    const total = f.files.reduce((n, x) => n + x.diff.length, 0);
+    expect(total).toBeLessThan(6 * 1024 * 1024);
+    expect(f.files.some((x) => x.omitted && /전체 diff 한도/.test(x.diff))).toBe(true);
+    expect(f.files.filter((x) => !x.omitted).length).toBeGreaterThan(0);
+  });
+});
+
 describe("sourceWarning", () => {
   it("고정 후 원본이 바뀌면 경고", () => {
     const ws = workspace(env);
