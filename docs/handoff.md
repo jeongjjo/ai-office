@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-23 (P2 PR2 PR #11 main 머지 기준)
+- 갱신: 2026-12-23 (P2 PR2 후속 수정 PR #13 main 머지 기준)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -12,6 +12,8 @@
 | P1 | 완료 (PR #5, #6) | 독립 1라운드, 파일:라인 근거 링크 |
 | 곁가지 | 완료 | 세션 보관·삭제, 발언별 도구 목록(#7), 진행 중 지시(#8), 남은 한도 표시, 코드 블록 복사, 결론별 탭(#10) |
 | P2 PR1 안전 코어 | 완료 (PR #9) | `server/execution/`: 외부 저장 루트, 원본 해시, 승인, 작업 사본, 후보 고정·diff, 역할 정책, 지침·도구 격리 |
+| P2 PR2 실행 흐름 | 완료 (PR #11) | 계획 승인 → 외부 사본 구현 → 검토 → diff·폐기 (§2) |
+| P2 후속 수정 | 완료 (PR #12, #13) | 미룬 minor 5건, 그 수정에 대한 적대적 리뷰 3건 (§2) |
 
 P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355 / Codex 0.169):
 - 검토자 쓰기·curl·웹, 원본 훅, 상위·전역·후보 지침 모두 차단. 노출 도구 = 허용 목록
@@ -21,10 +23,19 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 ## 2. P2 PR2 (실행 흐름·API·화면 → P2 완료)
 
-**완료 (PR #11 머지, 적대적 리뷰 5회 반영).** 계획: [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md), 확정 API: [implementation-mode.md](implementation-mode.md) §8, 변경 이유: CHANGELOG 2026-12-23.
+**완료 (PR #11 머지, 적대적 리뷰 5회 반영. 후속 수정 PR #12·#13 머지).** 계획: [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md), 확정 API: [implementation-mode.md](implementation-mode.md) §8, 변경 이유: CHANGELOG 2026-12-23.
 
 - FakeAgent 통합 테스트(`test/execution/flow.test.ts`)·HTTP·화면 테스트 통과, 데모(`COMM_FAKE=1`, 실행 기록은 `<COMM_EXEC_ROOT 또는 기본 루트>/demo`) 화면 확인.
-- 실제 CLI 1회 확인 완료(2026-12-23, Claude 구현자·Codex 검토자, 임시 프로젝트, 원본 변화 없음). 최종 리뷰에서 미룬 minor 5건은 2026-12-23 수정(CHANGELOG 버그 수정).
+- 실제 CLI 1회 확인 완료(2026-12-23, Claude 구현자·Codex 검토자, 임시 프로젝트, 원본 변화 없음).
+- **PR #12 (최종 리뷰에서 미룬 minor 5건)**
+  - 중지·타임아웃 뒤 CLI가 끝날 때까지 최대 5초 기다린다(사본 고정의 거짓 "변조" 경고 방지). 토론 중지도 같은 경로라 몇 초 늦게 끝날 수 있다.
+  - `changes.json`·`integrity.json`이 손상되면 파일 이름이 든 오류를 보여 준다(2건).
+  - 중단·실패·중지·완료된 실행 세션도 저장된 입력으로 "다시 계획"할 수 있다.
+  - 결론만으로 시작한 세션의 대체 주제 문구 문제는 PR #11에서 이미 해결돼 회귀 테스트만 추가했다.
+- **PR #13 (PR #12 적대적 리뷰 3건)**
+  - 5초 상한을 중지 시점부터 재서, 중지를 무시하고 멈춘 어댑터에도 묶이지 않는다. 이미 중지된 부모 신호도 턴에 전달한다.
+  - 계획 없이 끝난 세션에도 "다시 계획" 버튼이 보인다.
+  - 실행 기록 JSON은 구조까지 검사한다(`{}`·`null`도 손상으로 처리).
 
 그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
 
