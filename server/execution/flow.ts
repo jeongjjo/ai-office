@@ -96,8 +96,8 @@ function recordCandidate(c: FlowBase, frozen: FrozenCandidate, expected: string[
     // 원본이 옮겨졌거나 권한이 없어져도 이미 고정한 결과는 남긴다 (diff·폐기를 쓸 수 있게)
     warning = `원본을 다시 확인하지 못했다: ${msg(e)}`;
   }
-  writeFileSync(join(dir, "changes.json"), JSON.stringify({ changesHash: frozen.changesHash, changes: frozen.changes, files, partial, ...(warning ? { sourceWarning: warning } : {}) }));
-  writeFileSync(join(dir, "changes.patch"), frozen.diff);
+  writeFileSync(join(dir, "changes.json"), JSON.stringify({ changesHash: frozen.changesHash, changes: frozen.changes, files, partial, patchSkipped: frozen.patchSkipped, ...(warning ? { sourceWarning: warning } : {}) }));
+  writeFileSync(join(dir, "changes.patch"), frozen.patch); // diff는 표시용이라 git apply가 거부한다
   const count = (t: string) => frozen.changes.filter((x) => x.type === t).length;
   emit({
     type: "changes_ready", candidate: CANDIDATE, changesHash: frozen.changesHash, added: count("added"), modified: count("modified"), deleted: count("deleted"),
@@ -186,10 +186,11 @@ export function readRunJson<T>(file: string, check: (v: unknown) => boolean): T 
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const FILE_TYPES = ["added", "modified", "deleted"];
-/** changes.json: 화면이 바로 쓰는 필드만 확인 */
+/** changes.json: 화면이 바로 쓰는 필드만 확인 (patchSkipped는 옛 기록에 없다) */
 export const isSavedChanges = (v: unknown) =>
   isObj(v) && typeof v.changesHash === "string" && Array.isArray(v.files) &&
-  v.files.every((f) => isObj(f) && typeof f.path === "string" && typeof f.diff === "string" && FILE_TYPES.includes(f.type as string));
+  v.files.every((f) => isObj(f) && typeof f.path === "string" && typeof f.diff === "string" && FILE_TYPES.includes(f.type as string)) &&
+  (v.patchSkipped === undefined || (Array.isArray(v.patchSkipped) && v.patchSkipped.every((s) => isObj(s) && typeof s.path === "string" && typeof s.reason === "string")));
 /** integrity.json: 경로·해시가 있는 항목 배열 */
 export const isIntegrityList = (v: unknown) => Array.isArray(v) && v.every((e) => isObj(e) && typeof e.path === "string" && typeof e.hash === "string");
 
@@ -201,7 +202,7 @@ export function changesView(meta: SessionMeta, events: readonly StoredEvent[]): 
   const paths = executionPaths(meta.execution.root, meta.id);
   const file = join(paths.candidate(CANDIDATE), "changes.json");
   if (!existsSync(file)) return null;
-  const saved = readRunJson<{ changesHash: string; files: ChangesView["files"]; partial?: boolean; sourceWarning?: string }>(file, isSavedChanges);
+  const saved = readRunJson<{ changesHash: string; files: ChangesView["files"]; partial?: boolean; patchSkipped?: ChangesView["patchSkipped"]; sourceWarning?: string }>(file, isSavedChanges);
   const wsDir = paths.workspace(CANDIDATE);
   const discarded = isDiscarded(events) || !existsSync(wsDir);
   let currentHash: string | undefined;
@@ -218,6 +219,6 @@ export function changesView(meta: SessionMeta, events: readonly StoredEvent[]): 
   }
   return {
     changesHash: saved.changesHash, ...(currentHash ? { currentHash } : {}), tampered, partial: !!saved.partial, files: saved.files, review: rv,
-    ...(saved.sourceWarning ? { sourceWarning: saved.sourceWarning } : {}), discarded,
+    ...(saved.patchSkipped ? { patchSkipped: saved.patchSkipped } : {}), ...(saved.sourceWarning ? { sourceWarning: saved.sourceWarning } : {}), discarded,
   };
 }

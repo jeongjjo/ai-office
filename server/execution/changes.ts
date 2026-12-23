@@ -1,5 +1,5 @@
 /**
- * 후보 고정: 사본을 다시 스캔해 승인용 변경 목록(changesHash)과 표시용 diff를 만든다.
+ * 후보 고정: 사본을 다시 스캔해 승인용 변경 목록(changesHash)과 표시용 diff·적용용 patch를 만든다.
  * - 복사 제외 규칙을 적용하지 않는다: 구현자가 만든 .env·node_modules도 변경으로 보인다(소유 표시만 뺌).
  * - 링크·특수 파일은 새로 생긴 것이므로(복사 대상엔 없음) 거부한다.
  * - changesHash는 목록(경로·종류·내용 해시·모드) 해시다. 표시용 diff 해시가 아니다(같은 크기 다른 바이너리도 구분).
@@ -12,12 +12,16 @@ import { isVerifiedWorkspace, type VerifiedWorkspace } from "./workspace.ts";
 
 type Side = { kind: EntryKind; hash: string; mode: number; size: number };
 export interface Change { path: string; type: "added" | "modified" | "deleted"; before?: Side; after?: Side }
+/** changes.patch에 넣지 못한 변경 */
+export interface PatchSkipped { path: string; reason: string }
 
 export interface FrozenCandidate {
   readonly ws: VerifiedWorkspace;
   readonly changesHash: string;
   readonly changes: readonly Change[];
-  readonly diff: string;
+  readonly patch: string; // git apply용 (changes.patch). 변경이 없거나 모두 제외되면 ""
+  readonly patchSkipped: readonly PatchSkipped[];
+  readonly diff: string; // 화면·검토 프롬프트용 (한글 안내가 섞여 있어 적용할 수 없다)
   readonly files: readonly { path: string; type: Change["type"]; diff: string; omitted?: true }[]; // omitted: 크기 한도로 내용 diff를 생략 (검토자가 수정 전 내용을 볼 수 없다) // 화면용 파일별 diff (changes와 같은 순서)
 }
 
@@ -39,14 +43,19 @@ export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
   if (bad.length) throw new CandidateRejectedError("후보에 링크·특수 파일이 생겼다(초기 버전은 거부)", bad);
   const { changes, changesHash } = computeChanges(ws.approval.copyEntries, now);
   let total = 0;
+  const diffs: FileDiff[] = [];
   const files = changes.map((c) => {
     // 누적 한도를 넘은 뒤엔 읽지 않는다 (changes.json·화면·메모리 크기를 묶는다)
-    const d = total > MAX_TOTAL_DIFF_BYTES ? { lines: [`=== ${c.path}`, "diff 생략: 전체 diff 한도 초과"], omitted: true as const } : fileDiff(ws, c);
+    const d: FileDiff = total > MAX_TOTAL_DIFF_BYTES ? { lines: [`=== ${c.path}`, "diff 생략: 전체 diff 한도 초과"], hunks: [], omitted: true } : fileDiff(ws, c);
+    diffs.push(d);
     const diff = d.lines.join("\n");
     total += diff.length;
     return { path: c.path, type: c.type, diff, ...(d.omitted ? { omitted: true as const } : {}) };
   });
-  const frozen: FrozenCandidate = Object.freeze({ ws, changesHash, changes: Object.freeze(changes), diff: files.map((f) => f.diff).join("\n"), files: Object.freeze(files) });
+  const { patch, patchSkipped } = buildPatch(ws, changes, diffs);
+  const frozen: FrozenCandidate = Object.freeze({
+    ws, changesHash, changes: Object.freeze(changes), diff: files.map((f) => f.diff).join("\n"), files: Object.freeze(files), patch, patchSkipped: Object.freeze(patchSkipped),
+  });
   FROZEN.add(frozen);
   return frozen;
 }
@@ -96,12 +105,16 @@ function readNoFollow(abs: string): Buffer {
   }
 }
 
+/** 끝 줄바꿈이 없는 마지막 줄에 붙이는 표식. 줄에는 "\n"이 들어갈 수 없어 본문과 겹치지 않고, 줄 비교에서 다른 줄로 잡힌다 */
+const NO_EOL = "\n\\ No newline at end of file";
+
 const textOf = (buf: Buffer): string[] | null => {
   if (buf.includes(0) || !isUtf8(buf)) return null;
   const s = buf.toString("utf8");
   if (!s) return []; // 빈 파일(추가·삭제의 반대쪽)은 줄 0개: [""]로 읽으면 빈 줄 삭제가 diff에 낀다
   const lines = s.split("\n");
   if (s.endsWith("\n")) lines.pop();
+  else lines[lines.length - 1] += NO_EOL;
   return lines;
 };
 
@@ -177,32 +190,89 @@ export function unifiedHunks(ops: Op[], ctx = 3): string[] {
   return out;
 }
 
-function fileDiff(ws: VerifiedWorkspace, c: Change): { lines: string[]; omitted?: true } {
-  const r = fileDiffLines(ws, c);
-  return Array.isArray(r) ? { lines: r } : r;
-}
+/** lines = 화면용(한글 안내 포함), hunks = 화면·patch 공용 줄 비교 결과 */
+interface FileDiff { lines: string[]; hunks: string[]; omitted?: true }
 
-function fileDiffLines(ws: VerifiedWorkspace, c: Change): string[] | { lines: string[]; omitted: true } {
+function fileDiff(ws: VerifiedWorkspace, c: Change): FileDiff {
   const head = [`--- ${c.before?.kind === "file" ? `a/${c.path}` : "/dev/null"}`, `+++ ${c.after?.kind === "file" ? `b/${c.path}` : "/dev/null"}`];
   const out: string[] = [];
   if (c.before && c.after && c.before.mode !== c.after.mode) out.push(`모드 ${c.before.mode.toString(8)} → ${c.after.mode.toString(8)}`);
   if (c.before?.kind === "dir" || c.after?.kind === "dir") {
     if (c.before?.kind !== c.after?.kind) out.push(c.after?.kind === "dir" ? "폴더 생김" : "폴더 없어짐");
-    if (c.before?.kind !== "file" && c.after?.kind !== "file") return [`=== ${c.path}`, ...out];
+    if (c.before?.kind !== "file" && c.after?.kind !== "file") return { lines: [`=== ${c.path}`, ...out], hunks: [] };
   }
-  if (c.before?.kind === "file" && c.after?.kind === "file" && c.before.hash === c.after.hash) return [`=== ${c.path}`, ...out];
+  if (c.before?.kind === "file" && c.after?.kind === "file" && c.before.hash === c.after.hash) return { lines: [`=== ${c.path}`, ...out], hunks: [] };
+  const omit = (why: string): FileDiff => ({ lines: [...head, ...out, why], hunks: [], omitted: true });
   const sizes = [c.before?.kind === "file" ? c.before.size : 0, c.after?.kind === "file" ? c.after.size : 0];
-  if (Math.max(...sizes) > MAX_DIFF_FILE_BYTES) return { lines: [...head, ...out, `diff 생략: 파일이 큼 (${sizes[0]} → ${sizes[1]} 바이트)`], omitted: true };
+  if (Math.max(...sizes) > MAX_DIFF_FILE_BYTES) return omit(`diff 생략: 파일이 큼 (${sizes[0]} → ${sizes[1]} 바이트)`);
   const a = c.before?.kind === "file" ? readNoFollow(join(ws.snapshotDir, c.path)) : Buffer.alloc(0);
   const b = c.after?.kind === "file" ? readNoFollow(join(ws.dir, c.path)) : Buffer.alloc(0);
   const at = textOf(a);
   const bt = textOf(b);
   // 바이너리·한도 초과는 내용을 못 보여 준다 → omitted (검토자가 수정 전 내용을 볼 수 없어 부분 리뷰로 표시)
-  if (!at || !bt) return { lines: [...head, ...out, `바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`], omitted: true };
-  if (at.length + bt.length > MAX_DIFF_LINES) return { lines: [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`], omitted: true };
-  const ops = lineOps(at, bt);
-  if (!ops) return { lines: [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`], omitted: true };
+  if (!at || !bt) return omit(`바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`);
+  const ops = at.length + bt.length > MAX_DIFF_LINES ? null : lineOps(at, bt);
+  if (!ops) return omit(`diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`);
   const hunks = unifiedHunks(ops);
-  if (!hunks.length) out.push("끝 줄바꿈만 바뀜");
-  return [...head, ...out, ...hunks];
+  return { lines: [...head, ...out, ...hunks], hunks };
+}
+
+// ---- 적용용 patch (git apply가 읽는 형식. 표시용 diff와 hunk만 공유한다) ----
+
+const gitMode = (s: Side) => (s.mode & 0o100 ? "100755" : "100644"); // git은 실행 비트만 구분한다
+const octal = (mode: number) => mode.toString(8);
+
+/** git 경로 표기: 따옴표·역슬래시·제어 문자가 있으면 C 방식으로 감싼다 (한글은 그대로) */
+function gitPath(p: string): string {
+  if (!/["\\\x00-\x1f\x7f]/.test(p)) return p;
+  return `"${p.replace(/["\\]/g, "\\$&").replace(/[\x00-\x1f\x7f]/g, (ch) => `\\${ch.charCodeAt(0).toString(8).padStart(3, "0")}`)}"`;
+}
+
+/** 일반 파일 변경 하나의 patch 조각. git으로 표현할 변경이 없으면 "" */
+function filePatch(c: Change, hunks: readonly string[]): string {
+  const [a, b] = [gitPath(`a/${c.path}`), gitPath(`b/${c.path}`)];
+  const ext: string[] = [];
+  if (!c.before) ext.push(`new file mode ${gitMode(c.after!)}`);
+  else if (!c.after) ext.push(`deleted file mode ${gitMode(c.before)}`);
+  else if (gitMode(c.before) !== gitMode(c.after)) ext.push(`old mode ${gitMode(c.before)}`, `new mode ${gitMode(c.after)}`);
+  if (!ext.length && !hunks.length) return "";
+  const tab = c.path.includes(" ") ? "\t" : ""; // 공백 든 경로의 끝 표시 (git diff와 같음)
+  const names = hunks.length ? [`--- ${c.before ? a + tab : "/dev/null"}`, `+++ ${c.after ? b + tab : "/dev/null"}`] : [];
+  return [`diff --git ${a} ${b}`, ...ext, ...names, ...hunks].join("\n") + "\n";
+}
+
+/** 상위 경로들 ("a/b/c" → ["a", "a/b"]) */
+const parentsOf = (path: string): string[] => {
+  const parts = path.split("/");
+  return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/"));
+};
+
+/** git apply는 한 항목만 안 맞아도 전체를 거부한다 → 적용할 수 없는 항목은 빼고 이유를 남긴다 */
+function buildPatch(ws: VerifiedWorkspace, changes: readonly Change[], diffs: readonly FileDiff[]): { patch: string; patchSkipped: PatchSkipped[] } {
+  const source = new Map(ws.approval.integrityEntries.map((e) => [e.path, e.hash])); // 복사 제외 파일까지 포함한 원본
+  const kindChanged = new Set(changes.filter((c) => c.before && c.after && c.before.kind !== c.after.kind).map((c) => c.path));
+  const hasChild = new Set(changes.flatMap((c) => parentsOf(c.path)));
+  const out: string[] = [];
+  const patchSkipped: PatchSkipped[] = [];
+  changes.forEach((c, i) => {
+    const { before, after, path } = c;
+    const d = diffs[i]!;
+    const parents = parentsOf(path);
+    const skip = (reason: string) => void patchSkipped.push({ path, reason });
+    if ([path, ...parents].some((p) => kindChanged.has(p))) return skip("파일↔폴더 종류 변경");
+    if ((after ?? before)!.kind === "dir") {
+      if (before && after) return skip(`폴더 권한 변경 (${octal(before.mode)} → ${octal(after.mode)})`);
+      // 하위 변경이 있으면 그 항목이 patch나 이 목록에 나온다
+      return hasChild.has(path) ? undefined : skip(after ? "빈 폴더 생김" : "빈 폴더 없어짐");
+    }
+    if (d.omitted) return skip(d.lines.at(-1)!);
+    if (path.split("/").some((p) => p.toLowerCase() === ".git")) return skip("git이 .git 안 경로를 거부함");
+    // 상위 경로의 해시가 비어 있지 않으면 폴더가 아니라 파일·링크다
+    if (!before && (source.has(path) || parents.some((p) => source.get(p)))) return skip("원본에 있는 복사 제외 파일과 경로가 겹침");
+    if (before && after && before.mode !== after.mode && (gitMode(before) === gitMode(after) || (before.mode ^ after.mode) & ~0o111)) {
+      skip(`권한 변경 ${octal(before.mode)} → ${octal(after.mode)}은 git이 그대로 표현할 수 없음 (내용 변경은 patch에 있음)`);
+    }
+    out.push(filePatch(c, d.hunks));
+  });
+  return { patch: out.join(""), patchSkipped };
 }

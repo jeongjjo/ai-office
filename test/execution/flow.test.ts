@@ -531,6 +531,30 @@ describe("미룬 minor", () => {
     expect(() => changesView(rec.meta, rec.events)).toThrow(/changes\.json/);
   });
 
+  it("changes.patch는 git 형식으로 저장되고 patchSkipped가 조회된다. 필드 없는 옛 기록도 읽고, 형식이 틀리면 거부", async () => {
+    const { RunRecordError } = await import("../../server/execution/flow.ts");
+    const s = setup({ impl: (input) => { writeFileSync(join(input.cwd, "img.bin"), Buffer.from([0, 1])); return okImpl(input); } });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const dir = executionPaths(env.root, id).candidate("a");
+    const patch = readFileSync(join(dir, "changes.patch"), "utf8");
+    expect(patch.startsWith("diff --git a/extra.ts b/extra.ts\n")).toBe(true);
+    expect(patch.endsWith("\n")).toBe(true);
+    expect(patch).not.toContain("img.bin");
+    const rec = (await s.store.get(id))!;
+    expect(changesView(rec.meta, rec.events)!.patchSkipped).toEqual([{ path: "img.bin", reason: expect.stringContaining("바이너리") }]);
+
+    const file = join(dir, "changes.json");
+    const { patchSkipped: _, ...old } = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify(old));
+    const view = changesView(rec.meta, rec.events)!;
+    expect(view.patchSkipped).toBeUndefined();
+    expect(view.files).toHaveLength(3);
+    writeFileSync(file, JSON.stringify({ ...old, patchSkipped: [{ path: "x" }] }));
+    expect(() => changesView(rec.meta, rec.events)).toThrow(RunRecordError);
+  });
+
   it("integrity.json을 못 읽으면 승인은 RunRecordError, 세션은 승인 대기 그대로", async () => {
     const { RunRecordError } = await import("../../server/execution/flow.ts");
     const s = setup();

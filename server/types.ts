@@ -205,6 +205,7 @@ export interface ChangesView {
   partial: boolean;
   files: ExecFile[];
   review: { status: "ok" | "partial" | "none" | "invalid" | "unstructured"; text?: string; findings: { severity: string; file: string; line: number; issue: string }[]; unparsed: string[] };
+  patchSkipped?: { path: string; reason: string }[]; // changes.patch에 넣지 못한 변경 (옛 기록엔 없음)
   sourceWarning?: string;
   discarded: boolean;
 }

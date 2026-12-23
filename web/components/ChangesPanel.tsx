@@ -66,6 +66,12 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
         {review.unparsed.length > 0 && (review.status === "ok" || review.status === "partial") && <pre className="review-raw">{review.unparsed.join("\n")}</pre>}
         {review.text && review.status !== "ok" && review.status !== "partial" && <pre className="review-raw">{review.text}</pre>}
       </div>
+      {!!data.patchSkipped?.length && (
+        <details>
+          <summary>changes.patch에 없는 변경 {data.patchSkipped.length}개</summary>
+          <ul>{data.patchSkipped.map((s) => <li key={s.path}><code>{s.path}</code> — {s.reason}</li>)}</ul>
+        </details>
+      )}
       <ul className="file-list">
         {data.files.map((f) => (
           <li key={f.path}>
