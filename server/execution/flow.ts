@@ -171,14 +171,27 @@ export function planOf(events: readonly StoredEvent[]): { plan: string; ready: E
 /** 실행 기록 파일(runs/<id>의 JSON)을 읽지 못함 → HTTP 500 + 파일 이름 (다른 저장 실패와 구분) */
 export class RunRecordError extends Error {}
 
-/** 실행 기록 JSON 읽기: 없음·손상을 파일 이름이 든 RunRecordError로 */
-export function readRunJson<T>(file: string): T {
+/** 실행 기록 JSON 읽기: 없음·손상·구조 불일치(check 실패)를 파일 이름이 든 RunRecordError로 */
+export function readRunJson<T>(file: string, check: (v: unknown) => boolean): T {
+  const fail = (why: string) => new RunRecordError(`실행 기록 ${basename(file)}을 읽지 못했습니다 (${why}) — 다시 계획하세요`);
+  let v: unknown;
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
+    v = JSON.parse(readFileSync(file, "utf8"));
   } catch (e) {
-    throw new RunRecordError(`실행 기록 ${basename(file)}을 읽지 못했습니다 (${e instanceof Error ? e.message : String(e)}) — 다시 계획하세요`);
+    throw fail(e instanceof Error ? e.message : String(e));
   }
+  if (!check(v)) throw fail("형식이 맞지 않음");
+  return v as T;
 }
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const FILE_TYPES = ["added", "modified", "deleted"];
+/** changes.json: 화면이 바로 쓰는 필드만 확인 */
+export const isSavedChanges = (v: unknown) =>
+  isObj(v) && typeof v.changesHash === "string" && Array.isArray(v.files) &&
+  v.files.every((f) => isObj(f) && typeof f.path === "string" && typeof f.diff === "string" && FILE_TYPES.includes(f.type as string));
+/** integrity.json: 경로·해시가 있는 항목 배열 */
+export const isIntegrityList = (v: unknown) => Array.isArray(v) && v.every((e) => isObj(e) && typeof e.path === "string" && typeof e.hash === "string");
 
 export const isDiscarded = (events: readonly StoredEvent[]) => events.some((e) => e.type === "phase" && e.phase === "discarded");
 
@@ -188,7 +201,7 @@ export function changesView(meta: SessionMeta, events: readonly StoredEvent[]): 
   const paths = executionPaths(meta.execution.root, meta.id);
   const file = join(paths.candidate(CANDIDATE), "changes.json");
   if (!existsSync(file)) return null;
-  const saved = readRunJson<{ changesHash: string; files: ChangesView["files"]; partial?: boolean; sourceWarning?: string }>(file);
+  const saved = readRunJson<{ changesHash: string; files: ChangesView["files"]; partial?: boolean; sourceWarning?: string }>(file, isSavedChanges);
   const wsDir = paths.workspace(CANDIDATE);
   const discarded = isDiscarded(events) || !existsSync(wsDir);
   let currentHash: string | undefined;

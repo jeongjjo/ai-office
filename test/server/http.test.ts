@@ -766,6 +766,12 @@ describe("실행 모드 HTTP", () => {
     const hashes = { planHash: ready.planHash, baselineHash: ready.baselineHash };
     const integrity = executionPaths(x.env.root, id).integrity;
     const saved = readFileSync(integrity, "utf8");
+    for (const broken of ["{}", "null", "[1]"]) {
+      writeFileSync(integrity, broken);
+      const r = await post(`/api/sessions/${id}/plan/approve`, hashes);
+      expect(r.statusCode, broken).toBe(500);
+      expect(r.json().error, broken).toMatch(/integrity\.json/);
+    }
     writeFileSync(integrity, "{깨짐");
     const bad = await post(`/api/sessions/${id}/plan/approve`, hashes);
     expect(bad.statusCode).toBe(500);
@@ -778,6 +784,13 @@ describe("실행 모드 HTTP", () => {
     const res = await app.inject(`/api/sessions/${id}/changes`);
     expect(res.statusCode).toBe(500);
     expect(res.json().error).toMatch(/changes\.json/);
+    // 문법은 맞지만 구조가 틀린 기록도 같은 오류 (화면이 files.length에서 깨지지 않게)
+    for (const bad of ["{}", "null", '{"changesHash":"h","files":[{"path":1}]}']) {
+      writeFileSync(join(executionPaths(x.env.root, id).candidate("a"), "changes.json"), bad);
+      const r = await app.inject(`/api/sessions/${id}/changes`);
+      expect(r.statusCode, bad).toBe(500);
+      expect(r.json().error, bad).toMatch(/changes\.json/);
+    }
     x.env.cleanup();
   });
 
