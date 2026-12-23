@@ -6,8 +6,8 @@
  * - 별도 백업 없이 baseline/을 쓴다(W=B일 때만 쓰므로 내용이 같다). 복원 직전에 다시 확인하고 다르면 복원하지 않는다.
  * - 받아들인 한계: 재검사와 rename 사이에 사용자가 파일을 바꾸면 덮어쓴다.
  */
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, chmodSync, openSync, fchmodSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, chmodSync, openSync, fchmodSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { checkApply, parentProblem, same, stateOf, tmpPathOf, ApplyConflictError, type ApplyAction, type ApplyInput, type Conflict, type Side } from "./applyCheck.ts";
 import { sha256 } from "./manifest.ts";
 import { readRunJson } from "./storage.ts";
@@ -72,7 +72,7 @@ function putFile(abs: string, buf: Buffer, mode: number, path: string, onStep?: 
   onStep?.("after-rename", path);
 }
 
-const real = (a: ApplyAction) => a.op !== "skip";
+const isWrite = (a: ApplyAction) => a.op !== "skip";
 
 /** 판정 → journal → 파일마다 재판정(규칙 7) 후 쓰기 → 전체 확인 → done. 사전 충돌이면 ApplyConflictError (쓰기 0회) */
 export function applyCandidate(input: ApplyInput & { journal: string; candidate: string; changesHash: string; onStep?: OnStep }): { applied: number; skipped: number } {
@@ -80,7 +80,7 @@ export function applyCandidate(input: ApplyInput & { journal: string; candidate:
   if (conflicts.length) throw new ApplyConflictError(conflicts);
   const journal: Journal = { version: 1, candidate: input.candidate, changesHash: input.changesHash, state: "started", startedAt: new Date().toISOString(), files: actions };
   writeJournal(input.journal, journal);
-  for (const a of actions.filter(real)) {
+  for (const a of actions.filter(isWrite)) {
     const abs = join(input.source, a.path);
     input.onStep?.("before-write", a.path);
     const why = parentProblem(input.source, a.path) ?? (same(stateOf(abs), a.before) ? undefined : "판정 뒤 원본이 바뀜");
@@ -90,10 +90,10 @@ export function applyCandidate(input: ApplyInput & { journal: string; candidate:
     else if (a.op === "rmdir") rmdirSync(abs);
     else (mkdirSync(abs), chmodSync(abs, a.after!.mode)); // 판정에서 소유자 쓰기 가능한 모드만 통과
   }
-  const bad = actions.filter((a) => real(a) && !same(stateOf(join(input.source, a.path)), a.after));
+  const bad = actions.filter((a) => isWrite(a) && !same(stateOf(join(input.source, a.path)), a.after));
   if (bad.length) throw new ApplyStoppedError(bad[0]!.path, `적용 뒤 확인 실패 ${bad.length}개`);
   writeJournal(input.journal, { ...journal, state: "done" });
-  const applied = actions.filter(real).length;
+  const applied = actions.filter(isWrite).length;
   return { applied, skipped: actions.length - applied };
 }
 
@@ -107,15 +107,21 @@ export function revertApply(input: { source: string; baseline: string; journal: 
   const j = readJournal(input.journal);
   if (!j) throw new ApplyStateError("적용 기록이 없습니다");
   if (j.state === "reverted") throw new ApplyStateError("이미 되돌렸습니다");
+  // 원본 루트가 링크로 바뀌었으면 parentProblem이 못 본다 → 다른 폴더에 쓰거나 지우지 않게 시작 전에 거부 (journal도 그대로)
+  let real: string | undefined;
+  try { real = realpathSync(input.source); } catch { /* 아래에서 거부 */ }
+  if (real !== input.source) throw new ApplyConflictError([{ path: "", reason: `원본 폴더가 없거나 링크로 바뀌었다: ${input.source}` }]);
   writeJournal(input.journal, { ...j, state: "reverting" });
   const kept: Conflict[] = [];
   const baselineTampered: string[] = [];
   let restored = 0;
-  for (const a of [...j.files].reverse().filter(real)) {
+  for (const a of [...j.files].reverse().filter(isWrite)) {
     const abs = join(input.source, a.path);
-    if (a.op === "write" && stateOf(tmpPathOf(abs))?.kind === "file") unlinkSync(tmpPathOf(abs)); // 중단된 쓰기의 임시 파일
+    // 상위 경로부터: 링크로 바뀐 폴더 아래에서는 임시 파일 정리도 하지 않는다 (링크 대상의 파일을 지우지 않게)
     const parent = parentProblem(input.source, a.path);
     if (parent) { kept.push({ path: a.path, reason: parent }); continue; }
+    const tmp = cleanTmp(abs, a);
+    if (tmp) { kept.push({ path: a.path, reason: tmp }); continue; }
     const now = stateOf(abs);
     if (same(now, a.before)) continue;
     if (!same(now, a.after)) { kept.push({ path: a.path, reason: "적용 뒤 바뀌어 그대로 둠" }); continue; }
@@ -138,6 +144,20 @@ export function revertApply(input: { source: string; baseline: string; journal: 
   return { restored, kept, baselineTampered };
 }
 
+/**
+ * 중단된 쓰기(적용 = 후보 내용, 복원 = 기준 내용)가 남긴 임시 파일을 지운다. 적용 전 판정이 그 이름이 없음을 확인했으므로
+ * 내용이 둘 중 하나와 같을 때만 이 작업의 것으로 본다(모드는 fchmod 전에 멈췄을 수 있어 비교하지 않음). 아니면 사유를 돌려주고 둔다.
+ */
+function cleanTmp(abs: string, a: ApplyAction): string | undefined {
+  const tmp = tmpPathOf(abs);
+  const s = stateOf(tmp);
+  if (!s) return undefined;
+  const ours = s.kind === "file" && [a.after, a.before].some((side) => side?.kind === "file" && side.hash === s.hash);
+  if (!ours) return `임시 파일 이름(${basename(tmp)})에 다른 내용이 있어 그대로 둠`;
+  unlinkSync(tmp);
+  return undefined;
+}
+
 export interface ApplyStateView { state: JournalState; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] }
 
 /** 재시작 뒤 표시용: journal이 아니라 실제 해시로 파일마다 판정 (자동 복원 없음) */
@@ -146,7 +166,7 @@ export function readApplyState(journal: string, source: string): ApplyStateView 
   if (!j) return undefined;
   return {
     state: j.state,
-    files: j.files.filter(real).map((a) => {
+    files: j.files.filter(isWrite).map((a) => {
       try {
         const s = stateOf(join(source, a.path));
         return { path: a.path, now: same(s, a.after) ? "applied" : same(s, a.before) ? "base" : "changed" };

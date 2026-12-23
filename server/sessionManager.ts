@@ -7,10 +7,11 @@ import { approvePlan, StaleApprovalError, transition } from "./execution/approva
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
 import { removeWorkspace } from "./execution/workspace.ts";
-import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isApplicableChanges, isDiscarded, isIntegrityList, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
+import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isDiscarded, isSavedChanges, isIntegrityList, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
 import { applyCandidate, readJournal, revertApply, ApplyStoppedError, type RevertResult } from "./execution/apply.ts";
 import { checkApply, ApplyConflictError } from "./execution/applyCheck.ts";
-import { rescanChangesHash, type Change } from "./execution/changes.ts";
+import { rescanChanges, type Change } from "./execution/changes.ts";
+import { expectedFiles, isOutOfPlan } from "./execution/prompts.ts";
 import { DEFAULT_TURN_TIMEOUT_MS } from "./orchestrator/runSession.ts";
 import { THREAD_ID } from "./agents/openaiCompat.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
@@ -401,27 +402,40 @@ export class SessionManager {
     }
   }
 
-  /** 적용 대상: 구현·검토가 끝난(done) 온전한 후보만. 부분 구현·폐기·고정 전은 ExecStateError */
+  /**
+   * 적용 대상: 구현·검토가 끝난(done) 온전한 후보만. 부분 구현·폐기·고정 전은 ExecStateError.
+   * 적용 목록은 사본을 다시 스캔해 만든다: changes.json의 목록만 바꾸면(해시 유지) 승인 화면에 없던 변경이 적용될 수 있었다.
+   * 재스캔 해시가 changes.json과 세션의 changes_ready(고정 시점 기록) 둘 다와 같아야 한다. 아니면 tampered.
+   */
   private applyContext(rec: SessionRecord) {
     const exec = rec.meta.execution!;
     const paths = executionPaths(exec.root, rec.meta.id);
     if (rec.meta.status !== "done") throw new ExecStateError("구현·검토가 끝난 세션만 적용할 수 있습니다");
     if (isDiscarded(rec.events)) throw new ExecStateError("사본을 폐기한 세션입니다");
     const file = join(paths.candidate(CANDIDATE), "changes.json");
-    if (!existsSync(file)) throw new ExecStateError("고정된 변경이 없습니다");
-    const saved = readRunJson<{ changesHash: string; changes: Change[]; files: (ExecFile & { omitted?: true })[]; partial?: boolean }>(file, isApplicableChanges);
-    if (saved.partial) throw new ExecStateError("부분 구현 후보는 적용할 수 없습니다");
-    const ready = planOf(rec.events)?.ready;
-    if (!ready) throw new ExecStateError("계획 기록이 없습니다");
+    const frozen = rec.events.findLast((e) => e.type === "changes_ready");
+    if (!existsSync(file) || frozen?.type !== "changes_ready") throw new ExecStateError("고정된 변경이 없습니다");
+    const saved = readRunJson<{ changesHash: string; files: (ExecFile & { omitted?: true })[]; partial?: boolean }>(file, isSavedChanges);
+    if (saved.partial || frozen.partial) throw new ExecStateError("부분 구현 후보는 적용할 수 없습니다");
+    const p = planOf(rec.events);
+    if (!p) throw new ExecStateError("계획 기록이 없습니다");
     const workspace = paths.workspace(CANDIDATE);
-    return { paths, saved, input: { source: exec.projectDir, baseline: paths.baseline, workspace, changes: saved.changes, excluded: ready.excluded } };
+    let rescanned: { changes: Change[]; changesHash: string } | null = null;
+    try { rescanned = rescanChanges(paths.baseline, workspace); } catch { /* 읽지 못함 = 변조로 본다 */ }
+    const tampered = !rescanned || rescanned.changesHash !== frozen.changesHash || saved.changesHash !== frozen.changesHash;
+    const changes = tampered ? [] : rescanned!.changes;
+    // 표시용 정보(계획 밖·검토 안 됨)도 기록을 믿지 않는다: 계획 밖은 계획 원문에서 다시 계산, 검토 안 됨은 경로가 맞을 때만
+    const expected = expectedFiles(p.plan);
+    const omitted = new Set(saved.files.filter((f) => f.omitted).map((f) => f.path));
+    return {
+      paths, changesHash: frozen.changesHash, tampered,
+      outOfPlan: (path: string) => isOutOfPlan(path, expected), unreviewed: (path: string) => omitted.has(path),
+      input: { source: exec.projectDir, baseline: paths.baseline, workspace, changes, excluded: p.ready.excluded },
+    };
   }
 
-  /** 고정 이후 사본이 바뀌었으면 충돌 한 건 (변조) */
   private tamperConflict(ctx: ReturnType<SessionManager["applyContext"]>) {
-    let now: string;
-    try { now = rescanChangesHash(ctx.paths.baseline, ctx.input.workspace); } catch { now = "unreadable"; }
-    return now === ctx.saved.changesHash ? [] : [{ path: "", reason: "고정 이후 사본이 바뀌었습니다" }];
+    return ctx.tampered ? [{ path: "", reason: "고정 이후 사본이나 변경 기록이 바뀌었습니다" }] : [];
   }
 
   /** 쓰기 없이 판정만 (자리를 잡지 않는다) */
@@ -432,11 +446,10 @@ export class SessionManager {
     if (rec.meta.mode !== "execute" || !rec.meta.execution) throw new ExecStateError("실행 세션이 아닙니다");
     const ctx = this.applyContext(rec);
     const { actions, conflicts } = checkApply(ctx.input);
-    const info = new Map(ctx.saved.files.map((f) => [f.path, f]));
     return {
-      changesHash: ctx.saved.changesHash,
+      changesHash: ctx.changesHash,
       conflicts: [...this.tamperConflict(ctx), ...conflicts],
-      files: actions.map((a) => ({ path: a.path, action: a.op, outOfPlan: !!info.get(a.path)?.outOfPlan, ...(info.get(a.path)?.omitted ? { unreviewed: true as const } : {}) })),
+      files: actions.map((a) => ({ path: a.path, action: a.op, outOfPlan: ctx.outOfPlan(a.path), ...(ctx.unreviewed(a.path) ? { unreviewed: true as const } : {}) })),
       untested: true,
     };
   }
@@ -453,15 +466,15 @@ export class SessionManager {
       if (j && j.state !== "reverted") {
         throw new ExecStateError(j.state === "done" ? "이미 적용했습니다 (되돌린 뒤 다시 적용할 수 있습니다)" : "끝나지 않은 적용·되돌리기 기록이 있습니다 (되돌리기로 복구하세요)");
       }
-      if (req.changesHash !== ctx.saved.changesHash) throw new StaleApprovalError("적용하려는 변경이 고정된 후보와 다릅니다 (화면을 새로고침하세요)");
+      if (req.changesHash !== ctx.changesHash) throw new StaleApprovalError("적용하려는 변경이 고정된 후보와 다릅니다 (화면을 새로고침하세요)");
       if (!req.confirmUntested) throw new ApplyInputError("테스트를 실행하지 않았다는 경고를 확인해야 합니다");
-      if (ctx.saved.files.some((f) => f.outOfPlan) && !req.confirmOutOfPlan) throw new ApplyInputError("계획 밖 변경을 확인해야 합니다");
       const tampered = this.tamperConflict(ctx);
       if (tampered.length) throw new ApplyConflictError(tampered);
-      const base = { type: "apply_end" as const, candidate: CANDIDATE, changesHash: ctx.saved.changesHash };
+      if (ctx.input.changes.some((c) => ctx.outOfPlan(c.path)) && !req.confirmOutOfPlan) throw new ApplyInputError("계획 밖 변경을 확인해야 합니다");
+      const base = { type: "apply_end" as const, candidate: CANDIDATE, changesHash: ctx.changesHash };
       let r: { applied: number; skipped: number };
       try {
-        r = applyCandidate({ ...ctx.input, journal: ctx.paths.applyJournal, candidate: CANDIDATE, changesHash: ctx.saved.changesHash });
+        r = applyCandidate({ ...ctx.input, journal: ctx.paths.applyJournal, candidate: CANDIDATE, changesHash: ctx.changesHash });
       } catch (e) {
         if (!(e instanceof ApplyConflictError)) {
           const failed = { ...base, ok: false, error: e instanceof Error ? e.message : String(e), ...(e instanceof ApplyStoppedError ? { path: e.path } : {}) };

@@ -178,10 +178,6 @@ export const isSavedChanges = (v: unknown) =>
   isObj(v) && typeof v.changesHash === "string" && Array.isArray(v.files) &&
   v.files.every((f) => isObj(f) && typeof f.path === "string" && typeof f.diff === "string" && FILE_TYPES.includes(f.type as string)) &&
   (v.patchSkipped === undefined || (Array.isArray(v.patchSkipped) && v.patchSkipped.every((s) => isObj(s) && typeof s.path === "string" && typeof s.reason === "string")));
-/** 적용에 쓰는 changes.json: 화면 필드 + 변경 목록(before/after) */
-export const isApplicableChanges = (v: unknown) =>
-  isSavedChanges(v) && Array.isArray((v as { changes?: unknown }).changes) &&
-  ((v as { changes: unknown[] }).changes).every((c) => isObj(c) && typeof c.path === "string" && FILE_TYPES.includes(c.type as string));
 /** integrity.json: 경로·해시가 있는 항목 배열 */
 export const isIntegrityList = (v: unknown) => Array.isArray(v) && v.every((e) => isObj(e) && typeof e.path === "string" && typeof e.hash === "string");
 

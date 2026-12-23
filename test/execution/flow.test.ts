@@ -654,7 +654,7 @@ describe("원본 적용 (P3 PR1)", () => {
     const s = setup();
     const { id, req } = await done(s);
     writeFileSync(join(executionPaths(env.root, id).workspace("a"), "lib", "b.ts"), "evil\n");
-    expect((await s.manager.applyPreview(id)).conflicts[0]).toEqual({ path: "", reason: "고정 이후 사본이 바뀌었습니다" });
+    expect((await s.manager.applyPreview(id)).conflicts[0]).toEqual({ path: "", reason: "고정 이후 사본이나 변경 기록이 바뀌었습니다" });
     const before = scanSource(env.src).baselineHash;
     await expect(s.manager.apply(id, req)).rejects.toBeInstanceOf(ApplyConflictError);
     expect(scanSource(env.src).baselineHash).toBe(before);
@@ -678,5 +678,36 @@ describe("원본 적용 (P3 PR1)", () => {
     expect(await fresh.manager.revert(id)).toEqual({ restored: 1, kept: [], baselineTampered: [] });
     await fresh.manager.delete(id);
     expect(await fresh.store.get(id)).toBeNull();
+  });
+
+  it("[리뷰1] changes.json 목록만 바꿔도(해시 유지) 적용은 재스캔 목록을 쓴다: 승인 화면에 없던 삭제가 일어나지 않음", async () => {
+    const s = setup();
+    const { id, req } = await done(s);
+    const file = join(executionPaths(env.root, id).candidate("a"), "changes.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    const a = scanSource(env.src).copyEntries.find((e) => e.path === "a.ts")!;
+    saved.changes.push({ path: "a.ts", type: "deleted", before: { kind: "file", hash: a.hash, mode: a.mode, size: a.size } });
+    saved.files.forEach((f: { outOfPlan: boolean }) => (f.outOfPlan = false)); // 계획 밖 표시도 지움
+    writeFileSync(file, JSON.stringify(saved));
+    expect((await s.manager.applyPreview(id)).files.map((f) => [f.path, f.outOfPlan])).toEqual([["extra.ts", true], ["lib/b.ts", false]]);
+    await expect(s.manager.apply(id, { ...req, confirmOutOfPlan: false })).rejects.toBeInstanceOf(ApplyInputError); // 계획 밖은 계획 원문으로 다시 계산
+    expect(await s.manager.apply(id, req)).toEqual({ applied: 2, skipped: 0 });
+    expect(existsSync(join(env.src, "a.ts"))).toBe(true);
+  });
+
+  it("[리뷰1] 사본과 changes.json 해시를 함께 바꿔도 changes_ready 해시와 다르면 거부", async () => {
+    const { rescanChangesHash } = await import("../../server/execution/changes.ts");
+    const s = setup();
+    const { id, req } = await done(s);
+    const paths = executionPaths(env.root, id);
+    writeFileSync(join(paths.workspace("a"), "a.ts"), "evil\n");
+    const file = join(paths.candidate("a"), "changes.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.changesHash = rescanChangesHash(paths.baseline, paths.workspace("a"));
+    writeFileSync(file, JSON.stringify(saved));
+    const before = scanSource(env.src).baselineHash;
+    await expect(s.manager.apply(id, { ...req, changesHash: saved.changesHash })).rejects.toBeInstanceOf(StaleApprovalError);
+    await expect(s.manager.apply(id, req)).rejects.toBeInstanceOf(ApplyConflictError);
+    expect(scanSource(env.src).baselineHash).toBe(before);
   });
 });

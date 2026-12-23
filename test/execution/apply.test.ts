@@ -264,3 +264,49 @@ describe("[기준5~7] 전체 거부 (쓰기 0회)", () => {
     expect(() => applyCandidate(input)).toThrow("내용이 기록과 다름");
   });
 });
+
+describe("되돌리기 경계·임시 파일 (적대적 리뷰 회귀)", () => {
+  it("[리뷰2] 원본 루트가 링크로 바뀌면 되돌리기를 시작하지 않는다 (journal 그대로)", () => {
+    const { input, journal } = candidate(typical);
+    applyCandidate(input);
+    renameSync(env.src, join(env.base, "src-real"));
+    symlinkSync(join(env.base, "src-real"), env.src);
+    expect(() => revertApply({ source: env.src, baseline: input.baseline, journal })).toThrow(ApplyConflictError);
+    expect(readJournal(journal)!.state).toBe("done");
+    expect(readFileSync(join(env.base, "src-real", "a.ts"), "utf8")).toBe("export const a = 2;\n");
+  });
+
+  it("[리뷰2] 상위 폴더가 링크로 바뀌면 링크 대상의 파일·임시 파일을 지우지 않는다", () => {
+    const { input, journal } = candidate(typical);
+    applyCandidate(input);
+    const evil = join(env.outside, "evil");
+    mkdirSync(join(evil, "new"), { recursive: true });
+    writeFileSync(join(evil, "new", "c.ts"), "c\n"); // 후보와 같은 내용
+    writeFileSync(join(evil, "new", ".c.ts.comm-apply"), "c\n");
+    rmSync(join(env.src, "lib"), { recursive: true });
+    symlinkSync(evil, join(env.src, "lib"));
+    const r = revertApply({ source: env.src, baseline: input.baseline, journal });
+    expect(r.kept.map((k) => k.path)).toEqual(["lib/new/c.ts", "lib/new"]);
+    expect(readFileSync(join(evil, "new", "c.ts"), "utf8")).toBe("c\n");
+    expect(existsSync(join(evil, "new", ".c.ts.comm-apply"))).toBe(true);
+  });
+
+  it("[리뷰3] 삭제 파일 복원 중 임시 파일 뒤에 멈춰도 다시 되돌리면 끝난다", () => {
+    const before = hashOf();
+    const { input, journal } = candidate(typical);
+    applyCandidate(input);
+    expect(() => revertApply({ source: env.src, baseline: input.baseline, journal, onStep: (s, p) => { if (s === "after-temp" && p === "bin.dat") throw new Error("종료"); } })).toThrow("종료");
+    expect(existsSync(join(env.src, ".bin.dat.comm-apply"))).toBe(true);
+    revertApply({ source: env.src, baseline: input.baseline, journal });
+    expect(hashOf()).toBe(before);
+  });
+
+  it("임시 파일 이름에 다른 내용이 있으면 지우지 않고 그 파일은 그대로 둔다", () => {
+    const { input, journal } = candidate(typical);
+    expect(() => applyCandidate({ ...input, onStep: (s, p) => { if (s === "before-write" && p === "lib/new") throw new Error("종료"); } })).toThrow();
+    writeFileSync(join(env.src, ".a.ts.comm-apply"), "남의 파일\n");
+    const r = revertApply({ source: env.src, baseline: input.baseline, journal });
+    expect(r.kept).toEqual([{ path: "a.ts", reason: "임시 파일 이름(.a.ts.comm-apply)에 다른 내용이 있어 그대로 둠" }]);
+    expect(readFileSync(join(env.src, ".a.ts.comm-apply"), "utf8")).toBe("남의 파일\n");
+  });
+});
