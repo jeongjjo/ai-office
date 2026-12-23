@@ -126,8 +126,16 @@ sequenceDiagram
 
 1. 위 표로 전체 파일을 먼저 판정한다. 하나라도 걸리면 아무것도 쓰지 않는다(중복 요청은 409).
 2. `runs/<id>/apply-journal.json`에 "시작"과 파일별 적용 전·후 예상 해시를 **쓰기 전에** 기록한다.
-3. 파일마다 임시 파일 → rename으로 쓰고, 끝날 때마다 journal에 기록한다.
+3. 파일마다 쓰기 직전에 다시 판정하고(규칙 7), 같은 폴더의 임시 파일(`.<이름>.comm-apply`) → rename으로 쓴다. 쓰기 전에 후보 파일 내용도 기록된 해시와 대조한다. 진행 상태는 실제 해시로 판정하므로 파일별 완료는 journal에 쓰지 않는다(PR1 구현 결정).
 4. 다 쓰면 해시를 검증하고 journal을 "완료"로 바꾼다.
+
+PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
+- 적용 직전 `realpath(projectDir)`가 저장된 실경로와 다르면(원본 폴더·상위를 링크로 바꿈) 전체 거부한다.
+- 새 폴더는 안에 파일 변경이 있을 때만 만들고, 폴더 삭제는 하위가 모두 삭제일 때만 한다. 소유자가 쓸 수 없는 새 폴더 모드는 거부한다.
+- 규칙 2·3·4·별칭 판정은 `NFC + 소문자` 경로로 한다(APFS는 둘 다 무시, `excludedReason`의 `.claude` 판정은 대소문자를 구분함). 원본에 대소문자만 다른 이름이 있어도 거부한다.
+- 쓸 파일의 `baseline/` 해시·mode가 B와 다르면 적용 전에 전체 거부한다(되돌릴 수 없는 적용 방지).
+- 적용·되돌리기는 끝날 때만 이벤트를 남긴다(`finishRequested`로 session_end와 함께). 사전 충돌은 기록하지 않는다.
+- 폐기 뒤에도 되돌리기는 된다(사본이 아니라 `baseline/`과 journal 해시를 쓴다). 되돌린 뒤 다시 적용할 수 있다.
 
 - **별도 백업은 두지 않고 `baseline/`을 쓴다.** W=B일 때만 쓰므로 내용이 같다. 단 나중에 손상될 수 있어 적용 전과 복원 직전에 해시·mode를 확인하고, 다르면 그 파일은 복원하지 않고 경로를 표시한다.
 - 재시작 시 journal이 "시작"이면 journal이 아니라 **실제 파일 해시**로 파일마다 상태를 판정해 표시만 한다. 자동 복원은 하지 않는다(사용자가 결정).
@@ -177,7 +185,10 @@ sequenceDiagram
 | `POST /api/sessions/:id/plan/reject` | `phase discarded` + `stopped` |
 | `POST /api/sessions/:id/plan/replan` | 저장된 입력(`meta.execution.requirement`·`conclusion`)으로 새 세션을 만든 뒤 기존 계획 거부 → `{id}`. 생성 실패면 기존은 승인 대기 그대로. 끝난 세션(중단·실패·중지·완료)은 기존 기록을 그대로 두고 새 세션만 만든다 |
 | `GET /api/sessions/:id/changes` | `ChangesView`: 파일별 diff·계획 밖 표시, `tampered`(기준 스냅샷·사본 재스캔), 리뷰 상태 `ok`·`partial`(부분 리뷰: diff가 검토 상한에서 잘림)·`none`(리뷰 없음)·`invalid`(리뷰 무효)·`unstructured`(구조화 실패), `patchSkipped`(`changes.patch`에 넣지 못한 변경의 `{ path, reason }[]`, 옛 기록엔 없음), `sourceWarning`, `discarded`. 고정 전에 끝났으면 404 |
-| `POST /api/sessions/:id/apply` | 적용 (P3 PR1, 판정·절차 §5). 경로·오류 코드는 PR1 계획에서 정한다 |
+| `GET /api/sessions/:id/apply/preview` | 쓰기 없이 판정 → `ApplyPreview { changesHash, conflicts: {path, reason}[], files: {path, action: write·delete·mkdir·rmdir·skip, unreviewed?, outOfPlan}[], untested: true }`. conflicts의 `path: ""`는 전체 사유(사본 변조·원본 폴더). 404: 세션 없음. 409: 실행 세션 아님·끝나지 않음·부분 구현·폐기·고정 전 |
+| `POST /api/sessions/:id/apply` `{ changesHash, confirmOutOfPlan?, confirmUntested }` | 원본 적용 (판정·절차 §5) → `{ applied, skipped }`. 400: changesHash 없음, 미테스트 확인 없음, 계획 밖 변경이 있는데 확인 없음. 409: `{ error, conflicts }` 사전 충돌·사본 변조(쓰기 0회, 기록 없음), changesHash 불일치, 이미 적용(journal `done`), 끝나지 않은 journal(`started`·`reverting`), 진행 중·삭제 중. 500: `{ error, path }` 쓰는 중 멈춤(원본 일부가 바뀌었을 수 있음, `apply_end ok:false` 기록, 되돌리기 안내) |
+| `POST /api/sessions/:id/revert` | 이번에 쓴 파일 중 아직 C인 것만 B로 → `{ restored, kept: {path, reason}[], baselineTampered: string[] }`. 다시 실행해도 결과가 같다. 409: 적용 기록 없음·이미 되돌림·진행 중 |
+| `DELETE /api/sessions/:id` (추가 규칙) | journal이 `started`·`reverting`이면 409(복구 자료 보호) |
 | `POST /api/sessions/:id/discard` | 사본만 삭제(소유 표시 확인), `runs/<id>` 보존. 409: 진행 중·승인 대기·이미 폐기. 500: 소유 표시 불일치(경로 표시) |
 
 정책·상태 예외(`StaleApprovalError`·`PolicyError`·`CandidateRejectedError`·`InvalidTransitionError`·`ExecStateError`)는 409다. 실행 세션에 후속 질문·재시도는 409, 결론 요청·지시·다음 라운드는 거부한다.
@@ -190,9 +201,12 @@ SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_en
 - `workspace_ready { candidate, fileCount }`
 - `changes_ready { candidate, changesHash, added, modified, deleted, outOfPlan, partial?, sourceWarning? }`
 - `review_end { candidate, changesHash, ok, text?, partial? }`
-- `checks_end`·`apply_end` (P3, 필드는 각 PR 계획에서 정한다)
+- `apply_end { candidate, changesHash, ok, applied?, skipped?, error?, path? }` (P3 PR1, ok false = 쓰는 중 멈춤)
+- `revert_end { candidate, restored, kept, baselineTampered }` (P3 PR1)
+- `checks_end` (P3 PR2, 필드는 PR2 계획에서 정한다)
+- `ChangesView.apply?: { state: started·done·reverting·reverted, files: {path, now: applied·base·changed·unknown}[] }`: journal 파일 목록 + 지금 원본 해시 판정(재시작 뒤 표시, 자동 복원 없음)
 
-외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
+외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, apply-journal.json, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
 
 `changes.patch`는 프로젝트 루트에서 `git apply`로 적용한다(프로젝트가 git 저장소의 하위 폴더면 저장소 루트에서 `git apply --directory=<하위 폴더>`). 바이너리·크기 초과·빈 폴더·폴더 권한·파일↔폴더 변경, 원본의 복사 제외 파일과 겹치는 추가, `.git` 안 경로는 빠지고, git이 표현할 수 없는 파일 권한은 내용만 들어간다. 모두 `changes.json`의 `patchSkipped`와 화면에 이유가 남는다. 넣을 변경이 없으면 0바이트다.
 
