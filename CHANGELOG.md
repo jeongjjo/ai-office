@@ -47,7 +47,13 @@
 - **`changes.patch`를 `git apply`가 "corrupt patch"로 거부하던 문제**
   증상: 마지막 hunk가 빈 문맥줄(`" "`)로 끝나면 `git apply`가 patch 전체를 거부했다. 원인: 화면용 diff를 그대로 patch로 저장해서 파일 끝에 줄바꿈이 없었고, `textOf`가 끝 줄바꿈 유무를 버려 "끝 줄바꿈만 바뀜" 문구로만 남았으며, 모드 변경·바이너리·생략도 git이 모르는 한글 문구였다. 해결: 줄 비교 결과(hunk)만 공유하고 화면용 `diff`와 적용용 `patch`를 나눴다(git 호출 없는 순수 TS 그대로). patch는 `diff --git` 헤더, `old mode`/`new mode`, `new file mode`/`deleted file mode`를 쓰고 항상 줄바꿈으로 끝난다. 끝 줄바꿈이 없는 줄에는 `\ No newline at end of file`을 붙인다(화면에도 보임). `git apply`는 한 항목만 안 맞아도 전체를 거부하므로 바이너리·크기 초과·빈 폴더·폴더 권한·파일↔폴더 변경, 원본의 복사 제외 파일(`.env` 등)과 겹치는 추가, `.git` 안 경로는 빼고, git이 표현할 수 없는 권한(644→600 등)은 내용만 넣는다. 빠진 것은 `patchSkipped`(경로·이유)로 `changes.json`·`GET /changes`·변경 화면에 알린다. `changesHash` 계산은 그대로이고, 이미 저장된 옛 patch는 바뀌지 않는다. 임시 git 저장소에 실제로 적용해 사본과 비교하는 테스트를 추가했다(`test/execution/patch.test.ts`).
 
+### 설계
+
+- **P3(테스트 실행·원본 적용) 범위·PR 순서 확정**
+  `docs/implementation-mode.md` §5·§6 초안은 백업 폴더·`git apply`·계획 승인 때 명령 확정 등 P2 코드와 맞지 않는 부분이 있어 그대로 구현할 수 없었다. ai-office 토론(세션 `se3hA5VcPM`, 3라운드 합의)으로 정했다: PR1 원본 적용·복구 → PR2 테스트 실행 → PR3 수정 1회. 적용은 후보 파일 직접 복사(`patchSkipped`는 바이너리까지 섞여 판정에 안 씀), 백업 대신 `baseline/` 재사용, 제외 경로 재생성(`.env`)·새 `.claude/settings.json`·대소문자 별칭을 전체 거부한다. 테스트는 구현 뒤 별도 승인(`changesHash`+명령), 일회용 사본 + `sandbox-exec` 격리. 사용자 결정: 격리 실측이 실패하면 테스트 실행 보류, 테스트 미실행·실패여도 확인을 거치면 적용 허용. 결론 원문 `docs/discussions/2026-12-23-p3-scope.md`.
+
 ### 관련 커밋
+- `[docs] P3 범위 토론 결론 반영`
 - `[fix] changes.patch를 git apply로 적용 가능하게`
 - `[fix] 미룬 minor 리뷰 3건 (중지 대기 상한, 계획 없는 세션 다시 계획, 실행 기록 구조 검증)`
 - `[fix] 실행 모드 미룬 minor 5건 (중지 후 CLI 종료 대기, 기록 파일 손상 오류, 끝난 세션 다시 계획)`
