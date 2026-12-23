@@ -348,6 +348,13 @@ describe("실행 모드 화면", () => {
     expect(card).toContain(".env");
     const approved = renderToStaticMarkup(createElement(PlanCard, { view: { ...view, status: "running", exec: { ...view.exec, approved: true } }, disabled: false, onApprove: noop, onReject: noop, onReplan: noop }));
     expect(approved).not.toContain("승인하고 구현");
+    // 끝난 세션(중단·실패·완료)은 저장된 입력으로 다시 계획할 수 있다
+    for (const status of ["interrupted", "failed", "stopped", "done"] as const) {
+      const ended = renderToStaticMarkup(createElement(PlanCard, { view: { ...view, status, exec: { ...view.exec, approved: true } }, disabled: false, onApprove: noop, onReject: noop, onReplan: noop }));
+      expect(ended).toContain("같은 입력으로 다시 계획");
+    }
+    expect(card).not.toContain("같은 입력으로 다시 계획");
+    expect(approved).not.toContain("같은 입력으로 다시 계획");
   });
 });
 

@@ -4,7 +4,7 @@
  * 구현자는 resume 폴백도 재실행도 하지 않는다(실패·중지면 사본과 부분 diff를 남기고 끝).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { AgentAdapter, AgentConfig, ChangesView, Participant, SessionEvent, SessionMeta, SessionStatus, StoredEvent } from "../types.ts";
 import { runTurn, type TurnResult } from "../orchestrator/turn.ts";
 import { planHashOf, type Approval } from "./approval.ts";
@@ -124,8 +124,7 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
       input: (s) => buildRoleInput({ role: "implementer", agent: cfg(impl.agentId), prompt: buildImplementPrompt(c.requirement, c.plan, c.conclusion), systemPrompt: IMPLEMENTER_SYSTEM, signal: s, workspace: ws }),
     });
     // 성공·실패 모두 지금 사본을 고정해 남긴다 (실패·중지면 부분 diff)
-    // shortcut: 중지·타임아웃이면 CLI 종료(SIGTERM→KILL 유예)를 기다리지 않고 고정한다 → 그 몇 초 사이 쓰기는 "변조" 경고로 보인다. 거짓 경고가 문제 되면 runTurn이 어댑터 종료를 기다리게
-
+    // 중지·타임아웃이어도 runTurn은 CLI가 끝난 뒤에 돌아온다 → 고정 뒤 쓰기(거짓 변조)가 없다
     const frozen = freezeCandidate(ws);
     recordCandidate(c, frozen, expected, emit, r.kind !== "ok");
     if (r.kind === "aborted") return { status: "stopped" };
@@ -169,6 +168,18 @@ export function planOf(events: readonly StoredEvent[]): { plan: string; ready: E
   return { plan: turn.text, ready: events[i] as Extract<StoredEvent, { type: "plan_ready" }>, approved: events.slice(i).some((e) => e.type === "approved") };
 }
 
+/** 실행 기록 파일(runs/<id>의 JSON)을 읽지 못함 → HTTP 500 + 파일 이름 (다른 저장 실패와 구분) */
+export class RunRecordError extends Error {}
+
+/** 실행 기록 JSON 읽기: 없음·손상을 파일 이름이 든 RunRecordError로 */
+export function readRunJson<T>(file: string): T {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as T;
+  } catch (e) {
+    throw new RunRecordError(`실행 기록 ${basename(file)}을 읽지 못했습니다 (${e instanceof Error ? e.message : String(e)}) — 다시 계획하세요`);
+  }
+}
+
 export const isDiscarded = (events: readonly StoredEvent[]) => events.some((e) => e.type === "phase" && e.phase === "discarded");
 
 /** GET /changes: 저장된 고정 결과 + 지금 사본 재스캔(변조 판정, 재시작 뒤에도 동작) + 리뷰 상태 */
@@ -177,7 +188,7 @@ export function changesView(meta: SessionMeta, events: readonly StoredEvent[]): 
   const paths = executionPaths(meta.execution.root, meta.id);
   const file = join(paths.candidate(CANDIDATE), "changes.json");
   if (!existsSync(file)) return null;
-  const saved = JSON.parse(readFileSync(file, "utf8")) as { changesHash: string; files: ChangesView["files"]; partial?: boolean; sourceWarning?: string };
+  const saved = readRunJson<{ changesHash: string; files: ChangesView["files"]; partial?: boolean; sourceWarning?: string }>(file);
   const wsDir = paths.workspace(CANDIDATE);
   const discarded = isDiscarded(events) || !existsSync(wsDir);
   let currentHash: string | undefined;

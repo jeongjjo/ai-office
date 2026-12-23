@@ -27,6 +27,7 @@ export class GateAgent implements AgentAdapter {
     for (const d of this.deltas) yield { type: "text_delta", text: d };
     const released = await new Promise<boolean>((resolve) => {
       this.releaseFns.push(() => resolve(true));
+      if (input.signal.aborted) resolve(false);
       input.signal.addEventListener("abort", () => resolve(false), { once: true });
     });
     if (!released) {

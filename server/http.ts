@@ -11,7 +11,7 @@ import { InvalidTransitionError, StaleApprovalError } from "./execution/approval
 import { CandidateRejectedError } from "./execution/changes.ts";
 import { PolicyError } from "./execution/policy.ts";
 import { WorkspaceOwnershipError } from "./execution/workspace.ts";
-import { changesView } from "./execution/flow.ts";
+import { changesView, RunRecordError } from "./execution/flow.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS } from "./orchestrator/consensus.ts";
@@ -301,6 +301,7 @@ export function buildApp(deps: {
     } catch (e) {
       if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
       if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      if (e instanceof RunRecordError) return reply.code(500).send({ error: e.message });
       return execConflict(reply, e) ?? reply.code(500).send({ error: `승인을 저장하지 못했습니다 (${e instanceof Error ? e.message : String(e)})` });
     }
   });
@@ -334,7 +335,13 @@ export function buildApp(deps: {
   app.get<{ Params: { id: string } }>("/api/sessions/:id/changes", async (req, reply) => {
     const rec = await store.get(req.params.id);
     if (!rec) return reply.code(404).send({ error: "세션 없음" });
-    const view = changesView(rec.meta, rec.events);
+    let view: ReturnType<typeof changesView>;
+    try {
+      view = changesView(rec.meta, rec.events);
+    } catch (e) {
+      if (e instanceof RunRecordError) return reply.code(500).send({ error: e.message });
+      throw e;
+    }
     return view ?? reply.code(404).send({ error: "diff 없음 (변경을 고정하기 전에 끝났습니다)" });
   });
 
