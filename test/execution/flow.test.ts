@@ -517,3 +517,65 @@ describe("적대적 리뷰 회귀 5", () => {
     expect(existsSync(executionPaths(env.root, id).run)).toBe(true);
   });
 });
+
+describe("미룬 minor", () => {
+  it("changes.json이 손상되면 원인을 밝힌 RunRecordError", async () => {
+    const { RunRecordError } = await import("../../server/execution/flow.ts");
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    writeFileSync(join(executionPaths(env.root, id).candidate("a"), "changes.json"), "{깨짐");
+    const rec = (await s.store.get(id))!;
+    expect(() => changesView(rec.meta, rec.events)).toThrow(RunRecordError);
+    expect(() => changesView(rec.meta, rec.events)).toThrow(/changes\.json/);
+  });
+
+  it("integrity.json을 못 읽으면 승인은 RunRecordError, 세션은 승인 대기 그대로", async () => {
+    const { RunRecordError } = await import("../../server/execution/flow.ts");
+    const s = setup();
+    const { id, hashes } = await planned(s);
+    writeFileSync(executionPaths(env.root, id).integrity, "{깨짐");
+    const err = await s.manager.approve(id, hashes).catch((e) => e);
+    expect(err).toBeInstanceOf(RunRecordError);
+    expect(err.message).toMatch(/integrity\.json/);
+    expect(s.manager.runningId()).toBeNull();
+    expect((await s.store.get(id))!.meta.status).toBe("awaiting_approval");
+  });
+
+  it("결론만으로 시작한 세션의 구현·검토 프롬프트에 대체 주제 문구가 없다", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s, { requirement: "", conclusion: "결론 Y", fromSessionId: "disc1" });
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const prompts = [...s.claude.calls, ...s.codex.calls].filter((c) => c.execution).map((c) => c.prompt);
+    expect(prompts).toHaveLength(2);
+    for (const p of prompts) expect(p).not.toContain("토론 결론 기반 구현");
+  });
+
+  it("중단·실패로 끝난 실행 세션도 다시 계획할 수 있다 (기존 세션은 그대로)", async () => {
+    const s = setup();
+    const { id } = await planned(s);
+    await s.store.reopen(id);
+    await s.store.finish(id, "interrupted"); // 사본 준비 중 서버 종료 흉내
+    const { id: next } = await s.manager.replan(id);
+    await idle(s);
+    const old = (await s.store.get(id))!;
+    expect(old.meta.status).toBe("interrupted");
+    expect(isDiscardedEv(old.events)).toBe(false);
+    const n = (await s.store.get(next))!;
+    expect(n.meta.status).toBe("awaiting_approval");
+    expect(n.meta.execution).toMatchObject({ projectDir: env.src, requirement: "b를 3으로" });
+  });
+
+  it("진행 중(자리 점유)이면 다시 계획은 Busy", async () => {
+    const s = setup({ impl: () => "hang" });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await expect(s.manager.replan(id)).rejects.toBeInstanceOf(BusyError);
+    s.manager.stop(id);
+    await idle(s);
+  });
+});
+
+const isDiscardedEv = (events: readonly StoredEvent[]) => events.some((e) => e.type === "phase" && e.phase === "discarded");

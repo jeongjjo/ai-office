@@ -5,6 +5,7 @@ import type { SessionView } from "../sessionView.ts";
 /**
  * 계획 승인 카드. 계획 본문은 채팅의 "계획" 발언(SafeMarkdown)으로 보이므로 여기선 요약·누락 섹션·제외 파일과 승인·거부만.
  * 낡은 승인(409)이면 바뀐 경로와 "다시 계획"(서버가 저장된 입력으로 새 세션을 만든 뒤 기존 계획 거부).
+ * 끝난 세션은 "같은 입력으로 다시 계획"(기존 기록은 그대로, 새 세션만).
  */
 export function PlanCard(props: {
   view: SessionView;
@@ -18,6 +19,8 @@ export function PlanCard(props: {
   const [error, setError] = useState<{ message: string; paths: string[]; stale: boolean } | null>(null);
   if (!plan) return null;
   const waiting = props.view.status === "awaiting_approval" && !props.view.exec?.approved;
+  // 끝난 실행(중단·실패·중지·완료)은 저장된 입력으로 새 세션을 만들어 다시 시작한다 (중단된 세션은 재승인·재시도 불가)
+  const ended = ["done", "failed", "stopped", "interrupted"].includes(props.view.status);
   const act = (fn: () => Promise<void>) => async () => {
     setBusy(true);
     setError(null);
@@ -50,6 +53,11 @@ export function PlanCard(props: {
             {props.disabled ? "다른 세션 진행 중" : "승인하고 구현"}
           </button>
           <button disabled={busy} onClick={act(props.onReject)}>거부</button>
+        </div>
+      )}
+      {ended && (
+        <div className="plan-actions">
+          <button disabled={busy || props.disabled} onClick={act(props.onReplan)}>{props.disabled ? "다른 세션 진행 중" : "같은 입력으로 다시 계획"}</button>
         </div>
       )}
       <div aria-live="polite">

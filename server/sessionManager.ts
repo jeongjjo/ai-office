@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
@@ -7,7 +7,7 @@ import { approvePlan, StaleApprovalError, transition } from "./execution/approva
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
 import { removeWorkspace } from "./execution/workspace.ts";
-import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isDiscarded, planOf, runImplementation, runPlanning } from "./execution/flow.ts";
+import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isDiscarded, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
 import { DEFAULT_TURN_TIMEOUT_MS } from "./orchestrator/runSession.ts";
 import { THREAD_ID } from "./agents/openaiCompat.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
@@ -261,18 +261,22 @@ export class SessionManager {
   /**
    * 다시 계획: 저장된 입력으로 새 세션 기록을 먼저 만들고, 그 뒤에 기존 계획을 거부한다 (생성이 실패하면 기존 계획은 승인 대기 그대로).
    * 기존 세션 자리를 쥔 채로 진행하고, 놓는 즉시(await 없이) 새 세션 자리를 잡아 다른 시작이 끼지 못한다.
+   * 이미 끝난 세션(중단·실패·중지·완료)은 기록을 건드리지 않고 새 세션만 만든다: 사본 준비 중 서버가 꺼진 interrupted 세션은
+   * 재승인·재시도가 안 되므로 이것이 유일한 재시작 경로다.
    */
   async replan(id: string): Promise<{ id: string }> {
     const { run, rec, exec } = await this.occupyExecution(id);
     let prep: Awaited<ReturnType<SessionManager["createExecutionRecord"]>>;
     try {
-      this.assertPending(rec);
+      const pending = rec.meta.status === "awaiting_approval";
+      if (pending) this.assertPending(rec);
+      else if (rec.meta.status === "running") throw new ExecStateError("진행 중인 세션입니다");
       const [impl, rev] = rec.meta.participants;
       prep = await this.createExecutionRecord(nanoid(10), {
         requirement: exec.requirement ?? rec.meta.topic, projectDir: exec.projectDir, implementer: impl!.agentId, reviewer: rev!.agentId,
         ...(exec.conclusion ? { conclusion: exec.conclusion } : {}), ...(exec.fromSessionId ? { fromSessionId: exec.fromSessionId } : {}),
       });
-      try {
+      if (pending) try {
         await this.finishRequested(run, "stopped", [{ type: "phase", phase: "discarded" }]);
       } catch (e) {
         // 기존 계획 거부를 저장하지 못했다 → 새 세션은 띄우지 않고 실패로 닫는다 (기존은 승인 대기 그대로)
@@ -327,7 +331,7 @@ export class SessionManager {
         throw new StaleApprovalError("승인하려는 계획·원본이 계획 때 기록과 다르다 (화면을 새로고침하세요)");
       }
       transition("plan_approval", "approve");
-      const planScan = JSON.parse(readFileSync(executionPaths(exec.root, id).integrity, "utf8")) as IntegrityEntry[];
+      const planScan = readRunJson<IntegrityEntry[]>(executionPaths(exec.root, id).integrity);
       const approval = approvePlan({ id, source: exec.projectDir, plan: p.plan, shownPlanHash: p.ready.planHash, shownBaselineHash: p.ready.baselineHash, planScan });
       await this.deps.store.reopen(id);
       try {

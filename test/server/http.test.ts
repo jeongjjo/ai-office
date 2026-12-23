@@ -1,5 +1,5 @@
 import { homedir, tmpdir } from "node:os";
-import { mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionMeta } from "../../server/types.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -735,7 +735,7 @@ describe("실행 모드 HTTP", () => {
     x.env.cleanup();
   });
 
-  it("다시 계획: 새 세션 id를 주고 기존은 stopped, 없는 세션 404, 두 번째는 409", async () => {
+  it("다시 계획: 새 세션 id를 주고 기존은 stopped, 끝난 세션도 다시 계획, 진행 중 409, 없는 세션 404", async () => {
     const x = await makeExec();
     const { id } = (await post("/api/sessions", x.body())).json();
     await waitFor(() => x.manager.runningId() === null);
@@ -745,8 +745,39 @@ describe("실행 모드 HTTP", () => {
     await waitFor(() => x.manager.runningId() === null);
     expect((await x.store.get(id))!.meta.status).toBe("stopped");
     expect((await x.store.get(next))!.meta.status).toBe("awaiting_approval");
-    expect((await post(`/api/sessions/${id}/plan/replan`)).statusCode).toBe(409);
+    // 끝난(거부된) 세션은 기록을 그대로 두고 새 세션만 만든다
+    const again = await post(`/api/sessions/${id}/plan/replan`);
+    expect(again.statusCode).toBe(200);
+    expect(again.json().id).not.toBe(next);
+    // 새 계획이 자리를 쥔 동안엔 409
+    expect((await post(`/api/sessions/${next}/plan/replan`)).statusCode).toBe(409);
+    await waitFor(() => x.manager.runningId() === null);
+    expect((await x.store.get(id))!.events.filter((e) => e.type === "phase" && e.phase === "discarded")).toHaveLength(1);
     expect((await post(`/api/sessions/nope/plan/replan`)).statusCode).toBe(404);
+    x.env.cleanup();
+  });
+
+  it("실행 기록 파일 손상: 승인·diff 조회가 파일 이름을 밝힌 500", async () => {
+    const { executionPaths } = await import("../../server/execution/storage.ts");
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const ready = (await x.store.get(id))!.events.find((e) => e.type === "plan_ready") as any;
+    const hashes = { planHash: ready.planHash, baselineHash: ready.baselineHash };
+    const integrity = executionPaths(x.env.root, id).integrity;
+    const saved = readFileSync(integrity, "utf8");
+    writeFileSync(integrity, "{깨짐");
+    const bad = await post(`/api/sessions/${id}/plan/approve`, hashes);
+    expect(bad.statusCode).toBe(500);
+    expect(bad.json().error).toMatch(/integrity\.json/);
+    expect(bad.json().error).not.toContain("승인을 저장하지 못했습니다");
+    writeFileSync(integrity, saved);
+    expect((await post(`/api/sessions/${id}/plan/approve`, hashes)).statusCode).toBe(200);
+    await waitFor(() => x.manager.runningId() === null);
+    writeFileSync(join(executionPaths(x.env.root, id).candidate("a"), "changes.json"), "{깨짐");
+    const res = await app.inject(`/api/sessions/${id}/changes`);
+    expect(res.statusCode).toBe(500);
+    expect(res.json().error).toMatch(/changes\.json/);
     x.env.cleanup();
   });
 
