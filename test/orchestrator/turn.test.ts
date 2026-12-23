@@ -63,4 +63,29 @@ describe("runTurn 중지·타임아웃", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["stop", "timeout"] as const)("다음 이벤트를 기다리는 중 %s가 와도 상한 뒤 돌려준다 (abort 무시 어댑터)", async (how) => {
+    vi.useFakeTimers();
+    try {
+      const silent: AgentAdapter = {
+        id: "silent",
+        checkStatus: async () => ({ state: "ok" }),
+        async *run(): AsyncIterable<AgentEvent> {
+          yield { type: "status", state: "thinking" };
+          await new Promise(() => {}); // 이벤트도 없고 abort도 무시
+        },
+      };
+      const ctl = new AbortController();
+      let done = false;
+      const p = runTurn({ ...base, adapter: silent, signal: ctl.signal, timeoutMs: how === "timeout" ? 1000 : 60_000, emit: () => {} }).then((r) => ((done = true), r));
+      await vi.advanceTimersByTimeAsync(1000); // 첫 이벤트 뒤 대기 중: 타임아웃은 여기서 발동
+      if (how === "stop") ctl.abort();
+      await vi.advanceTimersByTimeAsync(STOP_DRAIN_MS - 100);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await p).toEqual({ kind: how === "stop" ? "aborted" : "timeout" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

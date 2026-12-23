@@ -355,6 +355,12 @@ describe("실행 모드 화면", () => {
     }
     expect(card).not.toContain("같은 입력으로 다시 계획");
     expect(approved).not.toContain("같은 입력으로 다시 계획");
+    // 계획이 나오기 전에 끝난 세션(계획 중 중지·원본 변경 실패)도 다시 계획 버튼
+    for (const status of ["interrupted", "failed", "stopped"] as const) {
+      const noPlan = renderToStaticMarkup(createElement(PlanCard, { view: { ...view, status, exec: { phase: "failed" } as never }, disabled: false, onApprove: noop, onReject: noop, onReplan: noop }));
+      expect(noPlan).toContain("같은 입력으로 다시 계획");
+    }
+    expect(renderToStaticMarkup(createElement(PlanCard, { view: { ...view, status: "running", exec: { phase: "planning" } as never }, disabled: false, onApprove: noop, onReject: noop, onReplan: noop }))).toBe("");
   });
 });
 

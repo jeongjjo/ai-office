@@ -17,10 +17,9 @@ export function PlanCard(props: {
   const plan = props.view.exec?.plan;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; paths: string[]; stale: boolean } | null>(null);
-  if (!plan) return null;
-  const waiting = props.view.status === "awaiting_approval" && !props.view.exec?.approved;
   // 끝난 실행(중단·실패·중지·완료)은 저장된 입력으로 새 세션을 만들어 다시 시작한다 (중단된 세션은 재승인·재시도 불가)
   const ended = ["done", "failed", "stopped", "interrupted"].includes(props.view.status);
+  const waiting = props.view.status === "awaiting_approval" && !props.view.exec?.approved;
   const act = (fn: () => Promise<void>) => async () => {
     setBusy(true);
     setError(null);
@@ -32,6 +31,24 @@ export function PlanCard(props: {
       setBusy(false);
     }
   };
+  const replan = ended && (
+    <div className="plan-actions">
+      <button disabled={busy || props.disabled} onClick={act(props.onReplan)}>{props.disabled ? "다른 세션 진행 중" : "같은 입력으로 다시 계획"}</button>
+    </div>
+  );
+  const errorBox = (
+    <div aria-live="polite">
+      {error && (
+        <div className="form-error">
+          <p>{error.message}</p>
+          {error.paths.length > 0 && <ul className="path-list">{error.paths.slice(0, 50).map((p) => <li key={p}><code>{p}</code></li>)}</ul>}
+          {error.stale && <button disabled={busy} onClick={act(props.onReplan)}>다시 계획</button>}
+        </div>
+      )}
+    </div>
+  );
+  // 계획이 나오기 전에 끝난 세션(계획 중 중지·원본 변경 실패)도 다시 계획할 수 있어야 한다
+  if (!plan) return replan ? <section className="plan-card" aria-label="구현 계획 없음">{replan}{errorBox}</section> : null;
   return (
     <section className="plan-card" aria-labelledby="plan-card-title">
       <h2 id="plan-card-title">📋 구현 계획 {props.view.exec?.approved ? "· 승인됨" : waiting ? "· 승인 대기" : ""}</h2>
@@ -55,20 +72,8 @@ export function PlanCard(props: {
           <button disabled={busy} onClick={act(props.onReject)}>거부</button>
         </div>
       )}
-      {ended && (
-        <div className="plan-actions">
-          <button disabled={busy || props.disabled} onClick={act(props.onReplan)}>{props.disabled ? "다른 세션 진행 중" : "같은 입력으로 다시 계획"}</button>
-        </div>
-      )}
-      <div aria-live="polite">
-        {error && (
-          <div className="form-error">
-            <p>{error.message}</p>
-            {error.paths.length > 0 && <ul className="path-list">{error.paths.slice(0, 50).map((p) => <li key={p}><code>{p}</code></li>)}</ul>}
-            {error.stale && <button disabled={busy} onClick={act(props.onReplan)}>다시 계획</button>}
-          </div>
-        )}
-      </div>
+      {replan}
+      {errorBox}
     </section>
   );
 }

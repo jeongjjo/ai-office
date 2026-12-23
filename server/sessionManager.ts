@@ -7,7 +7,7 @@ import { approvePlan, StaleApprovalError, transition } from "./execution/approva
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
 import { removeWorkspace } from "./execution/workspace.ts";
-import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isDiscarded, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
+import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isDiscarded, isIntegrityList, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
 import { DEFAULT_TURN_TIMEOUT_MS } from "./orchestrator/runSession.ts";
 import { THREAD_ID } from "./agents/openaiCompat.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
@@ -331,7 +331,7 @@ export class SessionManager {
         throw new StaleApprovalError("승인하려는 계획·원본이 계획 때 기록과 다르다 (화면을 새로고침하세요)");
       }
       transition("plan_approval", "approve");
-      const planScan = readRunJson<IntegrityEntry[]>(executionPaths(exec.root, id).integrity);
+      const planScan = readRunJson<IntegrityEntry[]>(executionPaths(exec.root, id).integrity, isIntegrityList);
       const approval = approvePlan({ id, source: exec.projectDir, plan: p.plan, shownPlanHash: p.ready.planHash, shownBaselineHash: p.ready.baselineHash, planScan });
       await this.deps.store.reopen(id);
       try {
