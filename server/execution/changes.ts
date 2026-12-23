@@ -81,8 +81,13 @@ function computeChanges(baseEntries: readonly Entry[], now: readonly Entry[]): {
  * 서버 재시작 뒤에도 쓸 수 있다(정책 관문이 아님: 변조 경고·리뷰 무효 표시용). 링크가 생겼어도 거부하지 않고 해시에 넣는다.
  */
 export function rescanChangesHash(snapshotDir: string, workspaceDir: string): string {
+  return rescanChanges(snapshotDir, workspaceDir).changesHash;
+}
+
+/** 재스캔한 변경 목록과 해시. 원본 적용은 저장된 changes.json이 아니라 이 목록을 쓴다(기록 파일 변조로 목록만 바꾸지 못하게) */
+export function rescanChanges(snapshotDir: string, workspaceDir: string): { changes: Change[]; changesHash: string } {
   const now = scanTree(workspaceDir).filter((e) => e.path !== WORKSPACE_MARKER);
-  return computeChanges(scanTree(snapshotDir), now).changesHash;
+  return computeChanges(scanTree(snapshotDir), now);
 }
 
 /** 고정 후 원본이 바뀌었으면 경고 문구 (P2는 원본에 쓰지 않으므로 경고만, 적용 직전 판정은 P3) */

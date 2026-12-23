@@ -39,7 +39,9 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
 
-**P3 범위 확정(2026-12-23)**: ai-office 토론 결론 [discussions/2026-12-23-p3-scope.md](discussions/2026-12-23-p3-scope.md), 설계 [implementation-mode.md](implementation-mode.md) §5~§6.1. PR1 원본 적용·복구 → PR2 테스트 실행(선행: `sandbox-exec` 격리 실측, 실패하면 보류) → PR3 수정 1회. 다음 작업은 PR1 계획 작성.
+**P3 범위 확정(2026-12-23)**: ai-office 토론 결론 [discussions/2026-12-23-p3-scope.md](discussions/2026-12-23-p3-scope.md), 설계 [implementation-mode.md](implementation-mode.md) §5~§6.1. PR1 원본 적용·복구 → PR2 테스트 실행(선행: `sandbox-exec` 격리 실측, 실패하면 보류) → PR3 수정 1회.
+
+**P3 PR1 구현(2026-12-23, `feat/p3-apply`)**: 계획 [superpowers/plans/2026-12-23-p3-pr1-apply.md](superpowers/plans/2026-12-23-p3-pr1-apply.md), API는 implementation-mode §8. 미리보기·적용·journal·되돌리기·삭제 거부·화면 완료. 실제 프로젝트 적용은 데모로만 확인. 다음 작업은 PR2 선행 실측(`sandbox-exec`).
 
 다른 후보(미정): CLI↔comm 연결 방식 토론([discussions/2026-12-22-cli-comm-integration.md](discussions/2026-12-22-cli-comm-integration.md)), 이미지 입력, 에이전트 터미널 패널.
 

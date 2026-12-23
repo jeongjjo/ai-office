@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ChangesView } from "../../server/types.ts";
 import { fetchChanges } from "../api.ts";
+import { ApplySection } from "./ApplySection.tsx";
 import type { SessionView } from "../sessionView.ts";
 
 const TYPE_MARK = { added: "A", modified: "M", deleted: "D" } as const;
@@ -25,7 +26,7 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
       (e) => !stale && setError(e instanceof Error ? e.message : String(e)),
     );
     return () => { stale = true; };
-  }, [props.sessionId, changesSeq, view.exec?.review, view.exec?.discarded, view.status]);
+  }, [props.sessionId, changesSeq, view.exec?.review, view.exec?.discarded, view.exec?.applySeq, view.status]);
   const ended = view.status !== "running" && view.status !== "awaiting_approval";
   const discard = async () => {
     if (!confirm("작업 사본을 지운다. 계획·patch·리뷰 기록은 남는다. 계속할까?")) return;
@@ -53,10 +54,11 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
   if (!data) return <section className="changes-panel"><p>{error ?? "변경 내용을 불러오는 중…"}</p></section>;
   const { review } = data;
   const noFindings = review.status === "ok" && review.findings.length === 0;
+  const canApply = view.status === "done" && !data.discarded && !data.partial;
   return (
     <section className="changes-panel" aria-labelledby="changes-title">
       <h2 id="changes-title">🧾 변경 {data.files.length}개{data.partial ? " · 부분 diff (구현이 끝나지 않음)" : ""}{data.discarded ? " · 사본 폐기됨" : ""}</h2>
-      {data.sourceWarning && <p className="warn">⚠️ {data.sourceWarning} — 원본 적용은 하지 않으니 참고만.</p>}
+      {data.sourceWarning && <p className="warn">⚠️ {data.sourceWarning} — 적용 미리보기에서 충돌을 확인하세요.</p>}
       {data.tampered && <p className="warn">⚠️ 고정 이후 사본이 바뀌었다. 아래 diff는 고정 시점 기준이다.</p>}
       <div className={`review review-${review.status}`}>
         <h3>{noFindings ? "리뷰 · 지적 없음" : REVIEW_LABEL[review.status]}</h3>
@@ -72,6 +74,7 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
           <ul>{data.patchSkipped.map((s) => <li key={s.path}><code>{s.path}</code> — {s.reason}</li>)}</ul>
         </details>
       )}
+      {(canApply || data.apply) && <ApplySection sessionId={props.sessionId} data={data} canApply={canApply} />}
       <ul className="file-list">
         {data.files.map((f) => (
           <li key={f.path}>

@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentInfo, AgentStatus, ChangesView, CreateSessionInput, EvidenceSnippet, FollowupInput, SessionMeta } from "../server/types.ts";
+import type { AgentConfig, AgentInfo, AgentStatus, ApplyPreview, ChangesView, CreateSessionInput, EvidenceSnippet, FollowupInput, SessionMeta } from "../server/types.ts";
 import type { RoundsChoice } from "./components/RoundsSelect.tsx";
 
 export type { AgentInfo };
@@ -70,3 +70,9 @@ export const rejectPlan = (id: string) => postJson(`/api/sessions/${encodeURICom
 export const replanPlan = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/plan/replan`).then((r) => json<{ id: string }>(r));
 export const fetchChanges = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/changes`).then((r) => json<ChangesView>(r));
 export const discardExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/discard`).then((r) => json<{ ok: true }>(r)).then(() => undefined);
+// 원본 적용 (P3): 충돌·확인 누락은 서버 오류 메시지로 throw
+export const fetchApplyPreview = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/apply/preview`).then((r) => json<ApplyPreview>(r));
+export const applyExecution = (id: string, body: { changesHash: string; confirmOutOfPlan: boolean; confirmUntested: boolean }) =>
+  postJson(`/api/sessions/${encodeURIComponent(id)}/apply`, body).then((r) => json<{ applied: number; skipped: number }>(r));
+export interface RevertResult { restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
+export const revertExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/revert`).then((r) => json<RevertResult>(r));

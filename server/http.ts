@@ -1,12 +1,14 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import fastifyStatic from "@fastify/static";
 import type { AgentInfo, CreateExecutionInput, CreateSessionInput, FollowupInput, ReferencePin, Role } from "./types.ts";
 import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
 import { codexReadLimitArgs } from "./agents/codexCli.ts";
 import { usageOf } from "./agents/usage.ts";
-import { BusyError, ExecStateError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
+import { ApplyInputError, ApplyPendingError, BusyError, ExecStateError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
+import { ApplyStateError, ApplyStoppedError } from "./execution/apply.ts";
+import { ApplyConflictError } from "./execution/applyCheck.ts";
 import { InvalidTransitionError, StaleApprovalError } from "./execution/approval.ts";
 import { CandidateRejectedError } from "./execution/changes.ts";
 import { PolicyError } from "./execution/policy.ts";
@@ -135,6 +137,8 @@ async function validateExecution(body: any, agents: AgentRegistry, store: Sessio
 /** 실행 모드 정책·상태 예외 → 409 (그 밖은 null) */
 function execConflict(reply: any, e: unknown) {
   if (e instanceof StaleApprovalError) return reply.code(409).send({ error: e.message, paths: e.paths });
+  if (e instanceof ApplyConflictError) return reply.code(409).send({ error: e.message, conflicts: e.conflicts });
+  if (e instanceof ApplyStateError) return reply.code(409).send({ error: e.message });
   if (e instanceof BusyError || e instanceof ExecStateError || e instanceof PolicyError || e instanceof CandidateRejectedError || e instanceof InvalidTransitionError) {
     return reply.code(409).send({ error: e.message });
   }
@@ -345,6 +349,43 @@ export function buildApp(deps: {
     return view ?? reply.code(404).send({ error: "diff 없음 (변경을 고정하기 전에 끝났습니다)" });
   });
 
+  // ---- 원본 적용 (P3 PR1, implementation-mode §5·§8) ----
+  const execError = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+    if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+    if (e instanceof ApplyInputError) return reply.code(400).send({ error: e.message });
+    if (e instanceof RunRecordError) return reply.code(500).send({ error: e.message });
+    // 쓰는 중 멈춤: 원본 일부가 바뀌었을 수 있다 → 경로와 함께 되돌리기 안내
+    if (e instanceof ApplyStoppedError) return reply.code(500).send({ error: e.message, path: e.path });
+    return execConflict(reply, e) ?? reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+  };
+
+  app.get<{ Params: { id: string } }>("/api/sessions/:id/apply/preview", async (req, reply) => {
+    try {
+      return await manager.applyPreview(req.params.id);
+    } catch (e) {
+      return execError(reply, e);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { changesHash?: unknown; confirmOutOfPlan?: unknown; confirmUntested?: unknown } }>("/api/sessions/:id/apply", async (req, reply) => {
+    const { changesHash, confirmOutOfPlan, confirmUntested } = req.body ?? {};
+    if (typeof changesHash !== "string") return reply.code(400).send({ error: "changesHash(화면에 보인 값)가 필요합니다" });
+    try {
+      return await manager.apply(req.params.id, { changesHash, confirmOutOfPlan: confirmOutOfPlan === true, confirmUntested: confirmUntested === true });
+    } catch (e) {
+      return execError(reply, e);
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/revert", async (req, reply) => {
+    try {
+      return await manager.revert(req.params.id);
+    } catch (e) {
+      return execError(reply, e);
+    }
+  });
+
   app.post<{ Params: { id: string } }>("/api/sessions/:id/discard", async (req, reply) => {
     try {
       await manager.discard(req.params.id);
@@ -386,6 +427,7 @@ export function buildApp(deps: {
       return { ok: true };
     } catch (e) {
       if (e instanceof BusyError) return reply.code(409).send({ error: "진행 중이거나 삭제 중인 세션은 지울 수 없습니다" });
+      if (e instanceof ApplyPendingError) return reply.code(409).send({ error: e.message });
       if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
       // 소유 표시가 맞지 않는 실행 사본: 자동으로 지우지 않는다 → 사용자가 확인하고 치운 뒤 다시 삭제
       if (e instanceof WorkspaceOwnershipError) return reply.code(500).send({ error: `${e.message} — 이 폴더를 확인해 직접 지운 뒤 다시 삭제하세요`, path: e.path });

@@ -3,16 +3,17 @@
  * PR1 함수(scanSource·prepareWorkspace·buildRoleInput·freezeCandidate·sourceWarning·parseReview)는 호출만 한다.
  * 구현자는 resume 폴백도 재실행도 하지 않는다(실패·중지면 사본과 부분 diff를 남기고 끝).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentAdapter, AgentConfig, ChangesView, Participant, SessionEvent, SessionMeta, SessionStatus, StoredEvent } from "../types.ts";
 import { runTurn, type TurnResult } from "../orchestrator/turn.ts";
 import { planHashOf, type Approval } from "./approval.ts";
+import { readApplyState } from "./apply.ts";
 import { freezeCandidate, rescanChangesHash, sourceWarning, type FrozenCandidate } from "./changes.ts";
 import { scanSource } from "./manifest.ts";
 import { buildRoleInput, parseReview } from "./policy.ts";
 import { buildImplementPrompt, buildPlanPrompt, buildReviewPrompt, reviewTruncated, expectedFiles, IMPLEMENTER_SYSTEM, isOutOfPlan, missingSections, PLANNER_SYSTEM, REVIEWER_SYSTEM } from "./prompts.ts";
-import { executionPaths } from "./storage.ts";
+import { executionPaths, readRunJson } from "./storage.ts";
 import { prepareWorkspace } from "./workspace.ts";
 
 export const CANDIDATE = "a";
@@ -168,21 +169,7 @@ export function planOf(events: readonly StoredEvent[]): { plan: string; ready: E
   return { plan: turn.text, ready: events[i] as Extract<StoredEvent, { type: "plan_ready" }>, approved: events.slice(i).some((e) => e.type === "approved") };
 }
 
-/** 실행 기록 파일(runs/<id>의 JSON)을 읽지 못함 → HTTP 500 + 파일 이름 (다른 저장 실패와 구분) */
-export class RunRecordError extends Error {}
-
-/** 실행 기록 JSON 읽기: 없음·손상·구조 불일치(check 실패)를 파일 이름이 든 RunRecordError로 */
-export function readRunJson<T>(file: string, check: (v: unknown) => boolean): T {
-  const fail = (why: string) => new RunRecordError(`실행 기록 ${basename(file)}을 읽지 못했습니다 (${why}) — 다시 계획하세요`);
-  let v: unknown;
-  try {
-    v = JSON.parse(readFileSync(file, "utf8"));
-  } catch (e) {
-    throw fail(e instanceof Error ? e.message : String(e));
-  }
-  if (!check(v)) throw fail("형식이 맞지 않음");
-  return v as T;
-}
+export { readRunJson, RunRecordError } from "./storage.ts";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const FILE_TYPES = ["added", "modified", "deleted"];
@@ -217,7 +204,9 @@ export function changesView(meta: SessionMeta, events: readonly StoredEvent[]): 
     const status = review.changesHash !== (currentHash ?? saved.changesHash) ? "invalid" : !parsed.formatOk ? "unstructured" : review.partial ? "partial" : "ok";
     rv = { status, text: review.text, findings: parsed.findings, unparsed: parsed.unparsed };
   }
+  const apply = readApplyState(paths.applyJournal, meta.execution.projectDir);
   return {
+    ...(apply ? { apply } : {}),
     changesHash: saved.changesHash, ...(currentHash ? { currentHash } : {}), tampered, partial: !!saved.partial, files: saved.files, review: rv,
     ...(saved.patchSkipped ? { patchSkipped: saved.patchSkipped } : {}), ...(saved.sourceWarning ? { sourceWarning: saved.sourceWarning } : {}), discarded,
   };
