@@ -5,7 +5,7 @@ import type { SessionView } from "../sessionView.ts";
 
 const TYPE_MARK = { added: "A", modified: "M", deleted: "D" } as const;
 const REVIEW_LABEL: Record<ChangesView["review"]["status"], string> = {
-  ok: "리뷰", partial: "부분 리뷰 (diff가 길어 일부만 검토, 삭제 내역 미확인 가능)", none: "리뷰 없음 (검토 실패 또는 검토 전 종료)", invalid: "리뷰 무효 (리뷰 뒤 사본이 바뀜)", unstructured: "구조화 실패 (원문 그대로)",
+  ok: "리뷰", partial: "부분 리뷰 (diff가 길거나 바이너리·큰 파일이라 일부 내용을 검토자가 못 봄)", none: "리뷰 없음 (검토 실패 또는 검토 전 종료)", invalid: "리뷰 무효 (리뷰 뒤 사본이 바뀜)", unstructured: "구조화 실패 (원문 그대로)",
 };
 
 /** 파일별 diff·계획 밖 변경·리뷰·경고·폐기. 리뷰·diff는 텍스트로만 보인다(마크다운 렌더링 없음) */

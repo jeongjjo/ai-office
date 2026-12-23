@@ -57,6 +57,30 @@ describe("rescanChangesHash", () => {
   });
 });
 
+describe("diff 생략 (적대적 리뷰 회귀 3)", () => {
+  it("25만 줄 파일 추가·삭제도 예외 없이 고정하고 줄 수 한도를 넘으면 생략(omitted)", () => {
+    const ws = workspace(env);
+    writeFileSync(join(ws.dir, "huge.txt"), "line\n".repeat(250_000));
+    unlinkSync(join(ws.dir, "a.ts"));
+    const f = freezeCandidate(ws);
+    const huge = f.files.find((x) => x.path === "huge.txt")!;
+    expect(huge.omitted).toBe(true);
+    expect(huge.diff).toContain("diff 생략");
+    expect(huge.diff.length).toBeLessThan(1000);
+    expect(f.files.find((x) => x.path === "a.ts")!.omitted).toBeUndefined(); // 작은 삭제는 그대로
+  });
+
+  it("바이너리 변경·삭제는 내용을 못 보여 주므로 omitted", () => {
+    writeFileSync(join(env.src, "img.bin"), Buffer.from([0, 255, 1, 2])); // 0바이트 = 바이너리 (fixture bin.dat은 UTF-8로 읽힘)
+    const ws = workspace(env);
+    writeFileSync(join(ws.dir, "img.bin"), Buffer.from([0, 255, 9, 9])); // 같은 크기 변경
+    const f = freezeCandidate(ws);
+    expect(f.files[0]).toMatchObject({ path: "img.bin", type: "modified", omitted: true });
+    unlinkSync(join(ws.dir, "img.bin"));
+    expect(freezeCandidate(ws).files[0]).toMatchObject({ path: "img.bin", type: "deleted", omitted: true });
+  });
+});
+
 describe("sourceWarning", () => {
   it("고정 후 원본이 바뀌면 경고", () => {
     const ws = workspace(env);

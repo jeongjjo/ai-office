@@ -104,6 +104,8 @@ const textOf = (buf: Buffer): string[] | null => {
 type Op = [" " | "-" | "+", string];
 // shortcut: 공통 앞뒤를 뺀 가운데에 O(n·m) LCS. 가운데가 이보다 크면 diff를 생략한다 → 큰 파일 diff가 필요해지면 Myers로
 const MAX_CELLS = 4_000_000;
+/** 파일 하나의 변경 전후 줄 수 합 상한: 통째 추가·삭제는 LCS 칸 수가 0이라 위 한도로 못 거른다 (표시·저장·검토 프롬프트 크기) */
+const MAX_DIFF_LINES = 20_000;
 
 export function lineOps(a: string[], b: string[]): Op[] | null {
   let p = 0;
@@ -160,7 +162,8 @@ export function unifiedHunks(ops: Op[], ctx = 3): string[] {
     const ac = slice.filter((o) => o[0] !== "+").length;
     const bc = slice.filter((o) => o[0] !== "-").length;
     const [as, bs] = pos[start]!;
-    out.push(`@@ -${ac ? as : as - 1},${ac} +${bc ? bs : bs - 1},${bc} @@`, ...slice.map((o) => o[0] + o[1]));
+    out.push(`@@ -${ac ? as : as - 1},${ac} +${bc ? bs : bs - 1},${bc} @@`);
+    for (const o of slice) out.push(o[0] + o[1]); // 인자 펼치기(push(...x))는 수십만 줄이면 RangeError
     k = end;
   }
   return out;
@@ -184,7 +187,9 @@ function fileDiffLines(ws: VerifiedWorkspace, c: Change): string[] | { lines: st
   const b = c.after?.kind === "file" ? readNoFollow(join(ws.dir, c.path)) : Buffer.alloc(0);
   const at = textOf(a);
   const bt = textOf(b);
-  if (!at || !bt) return [...head, ...out, `바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`];
+  // 바이너리·한도 초과는 내용을 못 보여 준다 → omitted (검토자가 수정 전 내용을 볼 수 없어 부분 리뷰로 표시)
+  if (!at || !bt) return { lines: [...head, ...out, `바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`], omitted: true };
+  if (at.length + bt.length > MAX_DIFF_LINES) return { lines: [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`], omitted: true };
   const ops = lineOps(at, bt);
   if (!ops) return { lines: [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`], omitted: true };
   const hunks = unifiedHunks(ops);
