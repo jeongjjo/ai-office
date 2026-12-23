@@ -721,6 +721,38 @@ describe("실행 모드 HTTP", () => {
     x.env.cleanup();
   });
 
+  it("적용 미리보기 → 적용 → 되돌리기: 오류 코드 400·409·404, 이벤트와 원본", async () => {
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const ready = (await x.store.get(id))!.events.find((e) => e.type === "plan_ready") as any;
+    expect((await app.inject(`/api/sessions/${id}/apply/preview`)).statusCode).toBe(409); // 승인 대기
+    await post(`/api/sessions/${id}/plan/approve`, { planHash: ready.planHash, baselineHash: ready.baselineHash });
+    await waitFor(() => x.manager.runningId() === null);
+    const preview = (await app.inject(`/api/sessions/${id}/apply/preview`)).json();
+    expect(preview).toMatchObject({ conflicts: [], files: [{ path: "a.ts", action: "write", outOfPlan: false }], untested: true });
+    expect((await post(`/api/sessions/${id}/apply`, {})).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash })).statusCode).toBe(400); // 미테스트 확인 없음
+    expect((await post(`/api/sessions/${id}/apply`, { changesHash: "x", confirmUntested: true })).statusCode).toBe(409);
+    expect((await post(`/api/sessions/${id}/revert`)).statusCode).toBe(409); // 적용 기록 없음
+    writeFileSync(join(x.env.src, "a.ts"), "user\n");
+    const conflict = await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash, confirmUntested: true });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().conflicts).toEqual([{ path: "a.ts", reason: expect.stringContaining("승인 이후 원본이 바뀌었다") }]);
+    writeFileSync(join(x.env.src, "a.ts"), "export const a = 1;\n");
+    const ok = await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash, confirmUntested: true });
+    expect(ok.json()).toEqual({ applied: 1, skipped: 0 });
+    expect(readFileSync(join(x.env.src, "a.ts"), "utf8")).toBe("export const a = 9;\n");
+    expect((await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash, confirmUntested: true })).statusCode).toBe(409); // 중복
+    expect((await app.inject(`/api/sessions/${id}/changes`)).json().apply).toEqual({ state: "done", files: [{ path: "a.ts", now: "applied" }] });
+    expect((await post(`/api/sessions/${id}/revert`)).json()).toEqual({ restored: 1, kept: [], baselineTampered: [] });
+    expect(readFileSync(join(x.env.src, "a.ts"), "utf8")).toBe("export const a = 1;\n");
+    const types = (await x.store.get(id))!.events.map((e) => e.type);
+    expect(types.slice(-4)).toEqual(["apply_end", "session_end", "revert_end", "session_end"]);
+    expect((await app.inject("/api/sessions/nope/apply/preview")).statusCode).toBe(404);
+    x.env.cleanup();
+  });
+
   it("낡은 승인 409는 바뀐 경로를 준다, 거부는 stopped", async () => {
     const x = await makeExec();
     const { id } = (await post("/api/sessions", x.body())).json();

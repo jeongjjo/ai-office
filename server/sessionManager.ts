@@ -1,13 +1,16 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import type { AgentAdapter, AgentConfig, CreateExecutionInput, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "./types.ts";
+import type { AgentAdapter, AgentConfig, ApplyPreview, CreateExecutionInput, ExecFile, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "./types.ts";
 import { approvePlan, StaleApprovalError, transition } from "./execution/approval.ts";
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
 import { removeWorkspace } from "./execution/workspace.ts";
-import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isDiscarded, isIntegrityList, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
+import { CANDIDATE, DEFAULT_IMPLEMENT_TIMEOUT_MS, isApplicableChanges, isDiscarded, isIntegrityList, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
+import { applyCandidate, readJournal, revertApply, ApplyStoppedError, type RevertResult } from "./execution/apply.ts";
+import { checkApply, ApplyConflictError } from "./execution/applyCheck.ts";
+import { rescanChangesHash, type Change } from "./execution/changes.ts";
 import { DEFAULT_TURN_TIMEOUT_MS } from "./orchestrator/runSession.ts";
 import { THREAD_ID } from "./agents/openaiCompat.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
@@ -43,6 +46,11 @@ export class RetryNotAllowedError extends Error {}
 export class ExecStateError extends Error {}
 
 type Runner = (io: { signal: AbortSignal; emit: (e: SessionEvent) => void; onResume: (slotId: string, resumeId: string) => void }) => Promise<{ status: SessionStatus; result?: string }>;
+
+/** 적용 요청에 필요한 확인이 빠짐 (HTTP 400) */
+export class ApplyInputError extends Error {}
+/** 끝나지 않은 적용·되돌리기 기록이 있어 세션을 지울 수 없음 (HTTP 409, 복구 자료 보호) */
+export class ApplyPendingError extends Error {}
 
 export class ShuttingDownError extends Error {
   constructor() {
@@ -393,6 +401,94 @@ export class SessionManager {
     }
   }
 
+  /** 적용 대상: 구현·검토가 끝난(done) 온전한 후보만. 부분 구현·폐기·고정 전은 ExecStateError */
+  private applyContext(rec: SessionRecord) {
+    const exec = rec.meta.execution!;
+    const paths = executionPaths(exec.root, rec.meta.id);
+    if (rec.meta.status !== "done") throw new ExecStateError("구현·검토가 끝난 세션만 적용할 수 있습니다");
+    if (isDiscarded(rec.events)) throw new ExecStateError("사본을 폐기한 세션입니다");
+    const file = join(paths.candidate(CANDIDATE), "changes.json");
+    if (!existsSync(file)) throw new ExecStateError("고정된 변경이 없습니다");
+    const saved = readRunJson<{ changesHash: string; changes: Change[]; files: (ExecFile & { omitted?: true })[]; partial?: boolean }>(file, isApplicableChanges);
+    if (saved.partial) throw new ExecStateError("부분 구현 후보는 적용할 수 없습니다");
+    const ready = planOf(rec.events)?.ready;
+    if (!ready) throw new ExecStateError("계획 기록이 없습니다");
+    const workspace = paths.workspace(CANDIDATE);
+    return { paths, saved, input: { source: exec.projectDir, baseline: paths.baseline, workspace, changes: saved.changes, excluded: ready.excluded } };
+  }
+
+  /** 고정 이후 사본이 바뀌었으면 충돌 한 건 (변조) */
+  private tamperConflict(ctx: ReturnType<SessionManager["applyContext"]>) {
+    let now: string;
+    try { now = rescanChangesHash(ctx.paths.baseline, ctx.input.workspace); } catch { now = "unreadable"; }
+    return now === ctx.saved.changesHash ? [] : [{ path: "", reason: "고정 이후 사본이 바뀌었습니다" }];
+  }
+
+  /** 쓰기 없이 판정만 (자리를 잡지 않는다) */
+  async applyPreview(id: string): Promise<ApplyPreview> {
+    if (this.running?.id === id || this.deleting.has(id)) throw new BusyError();
+    const rec = await this.deps.store.get(id);
+    if (!rec) throw new NotFoundError();
+    if (rec.meta.mode !== "execute" || !rec.meta.execution) throw new ExecStateError("실행 세션이 아닙니다");
+    const ctx = this.applyContext(rec);
+    const { actions, conflicts } = checkApply(ctx.input);
+    const info = new Map(ctx.saved.files.map((f) => [f.path, f]));
+    return {
+      changesHash: ctx.saved.changesHash,
+      conflicts: [...this.tamperConflict(ctx), ...conflicts],
+      files: actions.map((a) => ({ path: a.path, action: a.op, outOfPlan: !!info.get(a.path)?.outOfPlan, ...(info.get(a.path)?.omitted ? { unreviewed: true as const } : {}) })),
+      untested: true,
+    };
+  }
+
+  /**
+   * 원본 적용 (implementation-mode §5). 사전 충돌이면 쓰기 0회 + ApplyConflictError, 기록도 안 남긴다.
+   * 쓰는 중 멈추면 apply_end(ok:false)를 남기고 예외를 올린다 (journal이 started로 남아 되돌리기·삭제 거부의 근거가 된다).
+   */
+  async apply(id: string, req: { changesHash: string; confirmOutOfPlan?: boolean; confirmUntested?: boolean }): Promise<{ applied: number; skipped: number }> {
+    const { run, rec } = await this.occupyExecution(id);
+    try {
+      const ctx = this.applyContext(rec);
+      const j = readJournal(ctx.paths.applyJournal);
+      if (j && j.state !== "reverted") {
+        throw new ExecStateError(j.state === "done" ? "이미 적용했습니다 (되돌린 뒤 다시 적용할 수 있습니다)" : "끝나지 않은 적용·되돌리기 기록이 있습니다 (되돌리기로 복구하세요)");
+      }
+      if (req.changesHash !== ctx.saved.changesHash) throw new StaleApprovalError("적용하려는 변경이 고정된 후보와 다릅니다 (화면을 새로고침하세요)");
+      if (!req.confirmUntested) throw new ApplyInputError("테스트를 실행하지 않았다는 경고를 확인해야 합니다");
+      if (ctx.saved.files.some((f) => f.outOfPlan) && !req.confirmOutOfPlan) throw new ApplyInputError("계획 밖 변경을 확인해야 합니다");
+      const tampered = this.tamperConflict(ctx);
+      if (tampered.length) throw new ApplyConflictError(tampered);
+      const base = { type: "apply_end" as const, candidate: CANDIDATE, changesHash: ctx.saved.changesHash };
+      let r: { applied: number; skipped: number };
+      try {
+        r = applyCandidate({ ...ctx.input, journal: ctx.paths.applyJournal, candidate: CANDIDATE, changesHash: ctx.saved.changesHash });
+      } catch (e) {
+        if (!(e instanceof ApplyConflictError)) {
+          const failed = { ...base, ok: false, error: e instanceof Error ? e.message : String(e), ...(e instanceof ApplyStoppedError ? { path: e.path } : {}) };
+          await this.finishRequested(run, rec.meta.status, [failed]).catch((err) => console.error("[exec] 적용 실패 기록 실패", err));
+        }
+        throw e;
+      }
+      await this.finishRequested(run, rec.meta.status, [{ ...base, ok: true, ...r }]);
+      return r;
+    } finally {
+      this.release(run);
+    }
+  }
+
+  /** 되돌리기: 이번에 쓴 파일 중 아직 후보 내용인 것만 기준으로. 사본이 없어도(폐기 뒤) baseline/과 journal로 한다 */
+  async revert(id: string): Promise<RevertResult> {
+    const { run, rec, exec } = await this.occupyExecution(id);
+    try {
+      const paths = executionPaths(exec.root, id);
+      const r = revertApply({ source: exec.projectDir, baseline: paths.baseline, journal: paths.applyJournal });
+      await this.finishRequested(run, rec.meta.status, [{ type: "revert_end", candidate: CANDIDATE, ...r }]);
+      return r;
+    } finally {
+      this.release(run);
+    }
+  }
+
   private launchDiscussion(
     run: Running,
     opts: Pick<RunSessionOptions, "topic" | "participants" | "rounds" | "untilConsensus" | "confirmEachRound" | "workspaceDir" | "referenceDir" | "resume" | "retry" | "independentFirst">,
@@ -546,6 +642,8 @@ export class SessionManager {
       const rec = await this.deps.store.get(id);
       if (!rec) throw new NotFoundError();
       if (rec.meta.status === "running") throw new BusyError();
+      const state = rec.meta.execution && readJournal(executionPaths(rec.meta.execution.root, id).applyJournal)?.state;
+      if (state === "started" || state === "reverting") throw new ApplyPendingError("끝나지 않은 원본 적용 기록이 있어 지울 수 없습니다 (되돌리기로 복구한 뒤 삭제하세요)");
       // 파일을 지우기 전에 삭제 시작을 디스크에 남긴다: 중간에 실패하거나 서버가 죽어도 반쯤 지운 세션을
       // 후속 질문·재시도로 다시 돌리지 않게 (작업 폴더·대화 맥락이 이미 없을 수 있다). 다시 삭제만 허용
       if (!rec.meta.deletePending) await this.deps.store.setDeletePending(id);

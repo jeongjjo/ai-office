@@ -101,6 +101,10 @@ export type SessionEvent =
   | { type: "changes_ready"; candidate: string; changesHash: string; added: number; modified: number; deleted: number; outOfPlan: string[]; partial?: true; sourceWarning?: string }
   /** ok false = 검토 실패 ("리뷰 없음"으로 표시). partial = diff가 검토 상한에서 잘려 전체를 못 봄 */
   | { type: "review_end"; candidate: string; changesHash: string; ok: boolean; text?: string; partial?: true }
+  /** 원본 적용 끝 (P3). ok false = 쓰는 중 멈춤 (원본 일부가 바뀌었을 수 있음, path = 멈춘 파일). 사전 충돌은 기록하지 않는다(쓰기 0회) */
+  | { type: "apply_end"; candidate: string; changesHash: string; ok: boolean; applied?: number; skipped?: number; error?: string; path?: string }
+  /** 되돌리기 끝. kept = 적용 뒤 바뀌어 그대로 둔 파일, baselineTampered = 기준 스냅샷이 손상돼 복원하지 않은 파일 */
+  | { type: "revert_end"; candidate: string; restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }
@@ -208,4 +212,14 @@ export interface ChangesView {
   patchSkipped?: { path: string; reason: string }[]; // changes.patch에 넣지 못한 변경 (옛 기록엔 없음)
   sourceWarning?: string;
   discarded: boolean;
+  /** 원본 적용 기록 (P3): 파일별 상태는 journal이 아니라 지금 원본 해시로 판정 (applied = 후보, base = 기준, changed = 둘 다 아님) */
+  apply?: { state: "started" | "done" | "reverting" | "reverted"; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] };
+}
+
+/** GET /api/sessions/:id/apply/preview: 쓰기 없이 판정한 결과. conflicts가 있으면 적용할 수 없다 */
+export interface ApplyPreview {
+  changesHash: string;
+  conflicts: { path: string; reason: string }[];
+  files: { path: string; action: "write" | "delete" | "mkdir" | "rmdir" | "skip"; unreviewed?: true; outOfPlan: boolean }[];
+  untested: true; // PR1은 테스트 실행이 없다: 화면이 항상 경고·별도 확인을 받는다
 }

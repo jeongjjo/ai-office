@@ -603,3 +603,80 @@ describe("미룬 minor", () => {
 });
 
 const isDiscardedEv = (events: readonly StoredEvent[]) => events.some((e) => e.type === "phase" && e.phase === "discarded");
+
+const { ApplyInputError, ApplyPendingError } = await import("../../server/sessionManager.ts");
+const { ApplyConflictError } = await import("../../server/execution/applyCheck.ts");
+
+describe("원본 적용 (P3 PR1)", () => {
+  async function done(s: ReturnType<typeof setup>) {
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const preview = await s.manager.applyPreview(id);
+    return { id, preview, req: { changesHash: preview.changesHash, confirmUntested: true, confirmOutOfPlan: true } };
+  }
+
+  it("계획 밖 변경은 별도 확인, 동시 적용은 하나만, 되돌리면 다시 적용 가능", async () => {
+    const s = setup();
+    const before = scanSource(env.src).baselineHash;
+    const { id, preview, req } = await done(s);
+    expect(preview.files).toEqual([{ path: "extra.ts", action: "write", outOfPlan: true }, { path: "lib/b.ts", action: "write", outOfPlan: false }]);
+    await expect(s.manager.apply(id, { ...req, confirmOutOfPlan: false })).rejects.toBeInstanceOf(ApplyInputError);
+    const both = await Promise.allSettled([s.manager.apply(id, req), s.manager.apply(id, req)]);
+    expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect((both.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toBeInstanceOf(BusyError);
+    expect(readFileSync(join(env.src, "lib", "b.ts"), "utf8")).toBe("export const b = 3;\n");
+    expect((await ev(s, id, "apply_end"))).toMatchObject([{ ok: true, applied: 2, skipped: 0 }]);
+    await s.manager.revert(id);
+    expect(scanSource(env.src).baselineHash).toBe(before);
+    await s.manager.apply(id, req);
+    expect(changesView((await s.store.get(id))!.meta, (await s.store.get(id))!.events)!.apply!.state).toBe("done");
+  });
+
+  it("부분 구현 후보·폐기한 세션은 적용 불가, 폐기 뒤에도 되돌리기는 된다", async () => {
+    const failing = setup({ impl: (input) => { writeFileSync(join(input.cwd, "a.ts"), "x\n"); return [{ type: "error", message: "boom" }]; } });
+    const { id: partialId, hashes } = await planned(failing);
+    await failing.manager.approve(partialId, hashes);
+    await idle(failing);
+    await expect(failing.manager.applyPreview(partialId)).rejects.toBeInstanceOf(ExecStateError);
+
+    const s = setup();
+    const before = scanSource(env.src).baselineHash;
+    const { id, req } = await done(s);
+    await s.manager.apply(id, req);
+    await s.manager.discard(id);
+    await expect(s.manager.applyPreview(id)).rejects.toBeInstanceOf(ExecStateError);
+    await s.manager.revert(id);
+    expect(scanSource(env.src).baselineHash).toBe(before);
+  });
+
+  it("고정 이후 사본 변조 → 미리보기 충돌·적용 거부 (쓰기 0회, 기록 없음)", async () => {
+    const s = setup();
+    const { id, req } = await done(s);
+    writeFileSync(join(executionPaths(env.root, id).workspace("a"), "lib", "b.ts"), "evil\n");
+    expect((await s.manager.applyPreview(id)).conflicts[0]).toEqual({ path: "", reason: "고정 이후 사본이 바뀌었습니다" });
+    const before = scanSource(env.src).baselineHash;
+    await expect(s.manager.apply(id, req)).rejects.toBeInstanceOf(ApplyConflictError);
+    expect(scanSource(env.src).baselineHash).toBe(before);
+    expect(await ev(s, id, "apply_end")).toEqual([]);
+  });
+
+  it("끝나지 않은 적용 기록이 있으면 세션 삭제 거부, 되돌린 뒤엔 삭제된다 (재시작 뒤 상태 표시 포함)", async () => {
+    const s = setup();
+    const { id, req } = await done(s);
+    const journal = executionPaths(env.root, id).applyJournal;
+    // 적용 도중 서버가 죽은 상태: journal started + 첫 파일만 쓰임
+    await s.manager.apply(id, req);
+    const j = JSON.parse(readFileSync(journal, "utf8"));
+    writeFileSync(journal, JSON.stringify({ ...j, state: "started" }));
+    writeFileSync(join(env.src, "lib", "b.ts"), "export const b = 2;\n");
+    const fresh = makeManager({ claude: s.claude, codex: s.codex }, s.root, { execRoot: env.root });
+    const rec = (await fresh.store.get(id))!;
+    expect(changesView(rec.meta, rec.events)!.apply).toEqual({ state: "started", files: [{ path: "extra.ts", now: "applied" }, { path: "lib/b.ts", now: "base" }] });
+    await expect(fresh.manager.delete(id)).rejects.toBeInstanceOf(ApplyPendingError);
+    await expect(fresh.manager.apply(id, req)).rejects.toBeInstanceOf(ExecStateError);
+    expect(await fresh.manager.revert(id)).toEqual({ restored: 1, kept: [], baselineTampered: [] });
+    await fresh.manager.delete(id);
+    expect(await fresh.store.get(id)).toBeNull();
+  });
+});

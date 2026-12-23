@@ -10,6 +10,7 @@ export interface ExecView {
   changes?: Ev<"changes_ready"> & { seq: number };
   review?: Ev<"review_end">;
   discarded?: true;
+  applySeq?: number; // 마지막 적용·되돌리기 이벤트 (변경 패널이 다시 읽는 신호)
 }
 
 /** 발언 중 도구 사용 한 건 (읽은 파일·실행한 명령·웹 검색) */
@@ -211,5 +212,8 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       const { type: _t, seq: _s, ts: _ts, ...review } = e;
       return { ...base, exec: { ...v.exec, review } };
     }
+    case "apply_end":
+    case "revert_end":
+      return { ...base, exec: { ...v.exec, applySeq: e.seq } };
   }
 }
