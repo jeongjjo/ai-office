@@ -265,3 +265,38 @@ button.danger { background: #c92a2a; border-color: #c92a2a; color: #fff; font-we
 .result-tabs button { padding: 4px 10px; border: 1px solid #c9cfdb; border-radius: 999px; background: #fff; color: #555; cursor: pointer; }
 .result-tabs button[aria-pressed="true"] { background: #1f2a44; border-color: #1f2a44; color: #fff; }
 .result-tabs button:focus-visible { outline: 2px solid #3b5bdb; outline-offset: 2px; }
+
+/* ---- 실행 모드 ---- */
+.badge-awaiting_approval { background: #e8590c; }
+.exec-notice { margin: 0; padding: 8px 12px; border-radius: 8px; background: #fff4e6; color: #8a4b08; font-size: 13px; }
+.hint { color: #5b6275; font-size: 12px; }
+fieldset.field { border: 0; padding: 0; margin: 0; display: flex; gap: 14px; flex-wrap: wrap; }
+fieldset.field legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+.exec-phases { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 12px 20px; padding: 0; font-size: 13px; }
+.exec-phases li { padding: 4px 10px; border-radius: 12px; background: #eceef3; color: #5b6275; }
+.exec-phases .step-done { background: #e6f4ea; color: #2f8f4e; }
+.exec-phases .step-current { background: #3b5bdb; color: #fff; font-weight: 600; }
+.exec-phases .step-failed { background: #ffe3e3; color: #c92a2a; font-weight: 600; }
+.exec-phases .step-discarded { background: #555; color: #fff; }
+.plan-card, .changes-panel { margin: 0 20px 16px; padding: 12px 16px; border-radius: 10px; background: #fff; border: 1px solid #dde1ea; }
+.plan-card h2, .changes-panel h2 { margin: 0 0 8px; font-size: 16px; }
+.plan-card p, .changes-panel p { margin: 4px 0; }
+.plan-actions { display: flex; gap: 8px; margin-top: 10px; }
+.warn { color: #8a4b08; background: #fff4e6; padding: 6px 10px; border-radius: 6px; }
+.path-list { margin: 4px 0; padding-left: 20px; font-size: 13px; max-height: 240px; overflow: auto; }
+.review { margin: 8px 0; padding: 8px 12px; border-radius: 8px; background: #f4f6fb; }
+.review h3 { margin: 0 0 4px; font-size: 14px; }
+.review-none, .review-invalid, .review-unstructured { background: #fff4e6; }
+.review ul { margin: 4px 0; padding-left: 18px; }
+.sev-high { color: #c92a2a; } .sev-medium { color: #e8590c; } .sev-low { color: #5b6275; }
+.review-raw, .diff { margin: 6px 0 0; padding: 8px; background: #1f2a44; color: #e9ecf3; border-radius: 6px; font-size: 12px; overflow: auto; max-height: 480px; white-space: pre; }
+.review-raw { white-space: pre-wrap; }
+.file-list { list-style: none; margin: 8px 0; padding: 0; }
+.file-list li { padding: 3px 0; }
+.file-list summary { cursor: pointer; }
+.file-type { display: inline-block; width: 18px; text-align: center; border-radius: 4px; font-size: 11px; font-weight: 700; color: #fff; }
+.file-added { background: #2f8f4e; } .file-modified { background: #3b5bdb; } .file-deleted { background: #c92a2a; }
+.out-of-plan { margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #e8590c; color: #fff; }
+@media (max-width: 760px) {
+  .exec-phases, .plan-card, .changes-panel { margin: 0 10px 8px; }
+}

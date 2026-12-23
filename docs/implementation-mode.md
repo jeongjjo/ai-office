@@ -61,7 +61,7 @@ sequenceDiagram
 - `.git/`: 사본에 git 메타데이터를 두지 않는다. 훅·설정이 따라오지 않게 하려는 것이다.
 - `node_modules/`, `dist/`, `build/`, `coverage/`, 캐시: P2에서는 테스트를 돌리지 않으므로 필요 없다. P3 테스트 실행 때 의존성을 어떻게 둘지 따로 정한다(§6).
 - `.env*`, `*.pem`, `id_*`, 자격증명 파일명 패턴: 비밀값이 모델로 보내질 **위험을 줄이는** 조치다. 추적 파일 안의 비밀값까지 막지는 못한다. `.gitignore`는 보안 정책이 아니므로 이름 패턴과 사용자 확인으로 처리한다.
-- comm 자신의 `data/`·`workspaces/`: 원본이 comm 저장소일 때 해당한다.
+- comm 자신의 `data/`·`workspaces/`: 원본이 comm 저장소의 상위일 때 해당한다. comm 자신(세션 기록 폴더가 원본 안)은 P2에서 시작할 때 거부한다: 토론·실행 기록 저장이 `baselineHash`를 바꿔 승인이 항상 무효가 되기 때문이다(사용자 결정 2026-12-22).
 
 **저장 위치**: 실행 기록·사본·스냅샷·실측 결과는 **항상** comm 저장소와 원본 밖 외부 루트(기본 `~/Library/Application Support/comm/execution`, `COMM_EXEC_ROOT`)에 둔다(`server/execution/storage.ts`). 원본과 양방향으로 겹치거나(동일·상위·하위, 링크·없는 경로는 실경로로 판정) comm 저장소 안이면 거부한다. 토론 기록은 지금처럼 comm `data/`에 둔다.
 - `.claude/settings*.json`은 항상 제외한다(원본의 훅이 사본에서 실행되지 않게).
@@ -148,25 +148,32 @@ sequenceDiagram
 | 적용 완료 | 사본은 남기고, 정리 버튼 또는 N일 후 정리 후보로 표시 |
 | 정리 실패 | 경로·이유를 표시한다. 자동 반복 삭제는 하지 않는다 |
 
-## 8. API·SSE
+## 8. API·SSE (P2 확정, 2026-12-23)
 
-기존 경로 규칙(`/api/sessions/:id/...`)을 따른다. 이름은 구현 때 확정한다.
+기존 경로 규칙(`/api/sessions/:id/...`)을 따른다. 세부 상태 전이는 [P2 PR2 계획](superpowers/plans/2026-12-22-p2-execution-flow.md) §2.
 
-| 메서드·경로 | 용도 |
+| 메서드·경로 | 용도·오류 |
 |---|---|
-| `POST /api/sessions` `{ mode: "execute", requirement, projectDir, fromSessionId?, implementer, reviewer }` | 실행 세션 시작(계획 단계) |
-| `POST /api/sessions/:id/plan/approve` / `…/plan/reject` | 계획 승인·거부 |
-| `GET /api/sessions/:id/changes` | 변경 목록 + diff(파일별) + `changesHash` |
-| `POST /api/sessions/:id/apply` `{ changesHash, includeOutOfPlan: boolean }` | 적용 (P3) |
-| `POST /api/sessions/:id/discard` | 폐기 |
+| `POST /api/sessions` `{ mode: "execute", requirement, projectDir, implementer, reviewer, fromSessionId? }` | 계획 단계 시작 → `awaiting_approval`. 400: 요구사항·결론 둘 다 없음, 4000자 초과, 폴더 아님, 저장 루트 겹침, **세션 기록 폴더가 원본 안(comm 자신)**, 구현자가 Claude CLI가 아님, 검토자가 CLI가 아님, 결론 없는 토론. `writable`은 읽지 않는다 |
+| `POST /api/sessions/:id/plan/approve` `{ planHash, baselineHash }` | 요청 해시를 계획 때 저장값과 대조한 뒤 재계산해 구현 시작. 409: 해시 불일치(바뀐 원본의 최신 해시를 보내도)(`paths` = 바뀐 원본 경로), 승인 대기 아님, 이미 승인, 실행 중·삭제 중. 500: 승인 저장 실패(대기 상태 복원) |
+| `POST /api/sessions/:id/plan/reject` | `phase discarded` + `stopped` |
+| `POST /api/sessions/:id/plan/replan` | 저장된 입력(`meta.execution.requirement`·`conclusion`)으로 새 세션을 만든 뒤 기존 계획 거부 → `{id}`. 생성 실패면 기존은 승인 대기 그대로 |
+| `GET /api/sessions/:id/changes` | `ChangesView`: 파일별 diff·계획 밖 표시, `tampered`(기준 스냅샷·사본 재스캔), 리뷰 상태 `ok`·`partial`(부분 리뷰: diff가 검토 상한에서 잘림)·`none`(리뷰 없음)·`invalid`(리뷰 무효)·`unstructured`(구조화 실패), `sourceWarning`, `discarded`. 고정 전에 끝났으면 404 |
+| `POST /api/sessions/:id/apply` | 적용 (P3) |
+| `POST /api/sessions/:id/discard` | 사본만 삭제(소유 표시 확인), `runs/<id>` 보존. 409: 진행 중·승인 대기·이미 폐기. 500: 소유 표시 불일치(경로 표시) |
 
-SSE 이벤트는 기존 `SessionEvent` 유니언에 더한다.
+정책·상태 예외(`StaleApprovalError`·`PolicyError`·`CandidateRejectedError`·`InvalidTransitionError`·`ExecStateError`)는 409다. 실행 세션에 후속 질문·재시도는 409, 결론 요청·지시·다음 라운드는 거부한다.
+
+SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_end`(라운드 1 계획, 2 구현, 3 검토)를 쓴다.
+- `session_start { …, mode: "execute" }` (participants = [구현자 proposer, 검토자 critic], referenceDir = 원본)
 - `phase { phase }`
-- `plan_ready { planPath }`
-- `workspace_ready { candidate, fileCount, excluded }`
-- `changes_ready { candidate, changesHash, added, modified, deleted, outOfPlan }`
-- `review_end { candidate, text }`
-- `checks_end { candidate, command, exitCode, baselineTestsChanged }` (P3)
-- `apply_end { applied, skipped, conflicts }` (P3)
+- `plan_ready { planHash, baselineHash, fileCount, byteCount, excluded, missingSections, expectedFiles }`
+- `approved { planHash, baselineHash }`
+- `workspace_ready { candidate, fileCount }`
+- `changes_ready { candidate, changesHash, added, modified, deleted, outOfPlan, partial?, sourceWarning? }`
+- `review_end { candidate, changesHash, ok, text?, partial? }`
+- `checks_end`·`apply_end` (P3)
 
-종료는 기존처럼 `session_end`를 `store.finish`가 저장하고, SessionManager가 저장 성공 뒤 전파한다. `planRetry`·`restoreHistory`가 새 구간 이벤트를 무시하거나 제대로 처리하는지 같이 맞춘다(CLAUDE.md Gotcha).
+외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
+
+종료는 기존처럼 `session_end`를 `store.finish`가 저장하고, SessionManager가 저장 성공 뒤 전파한다. `planRetry`·`restoreHistory`는 실행 세션에 쓰지 않는다(재시도·후속 질문 거부).

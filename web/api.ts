@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentInfo, AgentStatus, CreateSessionInput, EvidenceSnippet, FollowupInput, SessionMeta } from "../server/types.ts";
+import type { AgentConfig, AgentInfo, AgentStatus, ChangesView, CreateSessionInput, EvidenceSnippet, FollowupInput, SessionMeta } from "../server/types.ts";
 import type { RoundsChoice } from "./components/RoundsSelect.tsx";
 
 export type { AgentInfo };
@@ -50,3 +50,23 @@ export function fetchEvidence(sessionId: string, ref: { path: string; start?: nu
   if (ref.end !== undefined) q.set("end", String(ref.end));
   return fetch(`/api/sessions/${encodeURIComponent(sessionId)}/file?${q}`).then((r) => json<EvidenceSnippet>(r));
 }
+
+// ---- 실행 모드 ----
+export interface ExecutionRequest { requirement: string; projectDir: string; implementer: string; reviewer: string; fromSessionId?: string }
+export const createExecution = (input: ExecutionRequest) => postJson("/api/sessions", { mode: "execute", ...input }).then((r) => json<{ id: string }>(r));
+/** 낡은 승인(409)이면 paths = 계획 뒤 바뀐 원본 경로 */
+export class ApprovalError extends Error {
+  constructor(message: string, readonly status: number, readonly paths: string[]) {
+    super(message);
+  }
+}
+export async function approvePlan(id: string, hashes: { planHash: string; baselineHash: string }): Promise<void> {
+  const r = await postJson(`/api/sessions/${encodeURIComponent(id)}/plan/approve`, hashes);
+  if (r.ok) return;
+  const body = (await r.json().catch(() => ({}))) as { error?: string; paths?: string[] };
+  throw new ApprovalError(body.error ?? `HTTP ${r.status}`, r.status, body.paths ?? []);
+}
+export const rejectPlan = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/plan/reject`).then((r) => json<{ ok: true }>(r)).then(() => undefined);
+export const replanPlan = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/plan/replan`).then((r) => json<{ id: string }>(r));
+export const fetchChanges = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/changes`).then((r) => json<ChangesView>(r));
+export const discardExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/discard`).then((r) => json<{ ok: true }>(r)).then(() => undefined);

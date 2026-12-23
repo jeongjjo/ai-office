@@ -40,11 +40,11 @@ export class GateAgent implements AgentAdapter {
 type Source = Pick<AgentRegistry, "configs" | "adapters">;
 
 /** 어댑터 맵 또는 레지스트리로 매니저를 만든다 */
-export function makeManager(agents: Record<string, AgentAdapter> | Source, root = mkdtempSync(join(tmpdir(), "mgr-"))) {
+export function makeManager(agents: Record<string, AgentAdapter> | Source, root = mkdtempSync(join(tmpdir(), "mgr-")), extra: { execRoot?: string; implementTimeoutMs?: number } = {}) {
   const store = new SessionStore(join(root, "data"));
   const source: Source =
     typeof (agents as Source).adapters === "function" ? (agents as Source) : { configs: () => cfgs, adapters: () => agents as Record<string, AgentAdapter> };
-  const manager = new SessionManager({ store, agents: source, workspaceRoot: join(root, "ws"), threadsDir: join(root, "threads"), turnTimeoutMs: 5000 });
+  const manager = new SessionManager({ store, agents: source, workspaceRoot: join(root, "ws"), threadsDir: join(root, "threads"), turnTimeoutMs: 5000, sessionsDir: join(root, "data"), ...extra });
   return { store, manager, root };
 }
 

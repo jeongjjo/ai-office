@@ -1,8 +1,9 @@
 import { useRef } from "react";
 
-export type Mode = "debate" | "duel";
+export type Mode = "debate" | "execute" | "duel";
 const TABS: { id: Mode; label: string; hint: string }[] = [
   { id: "debate", label: "토론", hint: "순서대로 의견을 주고받아 결론" },
+  { id: "execute", label: "실행", hint: "계획 승인 후 사본에서 구현·검토" },
   { id: "duel", label: "대결", hint: "같은 과제를 각자 풀고 비교·선택" },
 ];
 

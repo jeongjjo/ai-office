@@ -3,7 +3,7 @@ import { MarkdownCard } from "./MarkdownCard.tsx";
 import { ToolList } from "./ToolList.tsx";
 import type { AgentInfo } from "../api.ts";
 import type { SessionView } from "../sessionView.ts";
-import { ROLE_LABELS } from "../labels.ts";
+import { EXEC_ROUND_LABELS, ROLE_LABELS } from "../labels.ts";
 import { stripAgreement } from "../../server/orchestrator/consensus.ts";
 
 const ROUNDS_END_LABELS: Record<string, string> = {
@@ -97,7 +97,9 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
               <div className="msg-body">
                 <MarkdownCard text={m.agreement ? stripAgreement(m.text) : m.text}>
                   <b>{p?.label}</b>
-                  <span>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? `결론 정리 (${m.ordinal ?? 1}차)` : m.independent ? "R1 · 독립 답변" : `R${m.round}`}</span>
+                  <span>{view.exec
+                    ? (typeof m.round === "number" ? EXEC_ROUND_LABELS[m.round] : "") ?? ""
+                    : <>{p ? ROLE_LABELS[p.role] : ""} · {m.round === "summary" ? `결론 정리 (${m.ordinal ?? 1}차)` : m.independent ? "R1 · 독립 답변" : `R${m.round}`}</>}</span>
                   {m.agreement && (
                     <span className={`agreement ${m.agreement.agreed ? "agreed" : "disagreed"}`}>
                       {m.agreement.agreed ? "🤝 합의" : `⚔ 쟁점${m.agreement.issue ? `: ${m.agreement.issue}` : " 남음"}`}

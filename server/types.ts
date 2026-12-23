@@ -82,12 +82,25 @@ export interface Participant {
 
 export type Agreement = { agreed: boolean; issue?: string };
 
-export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
+/** awaiting_approval: 실행 모드 계획 승인 대기 (실행 자리를 놓은 영속 상태, 재시작해도 유지) */
+export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted" | "awaiting_approval";
+
+/** 실행 모드 단계 (server/execution/approval.ts ExecState와 같은 값) */
+export type ExecPhase = "planning" | "plan_approval" | "preparing" | "implementing" | "reviewing" | "apply_approval" | "discarded" | "failed";
+export interface ExecFile { path: string; type: "added" | "modified" | "deleted"; diff: string; outOfPlan: boolean }
 
 export type SessionEvent =
   /** independentFirst: 1라운드는 서로 안 보고 각자 답한다 (동시 실행 상한 안에서 병렬) */
   /** confirmEachRound: 라운드마다 멈춰 사용자 선택을 기다린다 (rounds = 숨은 상한 50, untilConsensus와 함께 쓰지 않음) */
-  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true; independentFirst?: true; confirmEachRound?: true }
+  | { type: "session_start"; topic: string; participants: Participant[]; rounds: number; referenceDir?: string; untilConsensus?: true; independentFirst?: true; confirmEachRound?: true; mode?: "execute" }
+  // ---- 실행 모드 (발언은 turn_start·turn_end 재사용: 라운드 1 계획, 2 구현, 3 검토) ----
+  | { type: "phase"; phase: ExecPhase }
+  | { type: "plan_ready"; planHash: string; baselineHash: string; fileCount: number; byteCount: number; excluded: { path: string; reason: string }[]; missingSections: string[]; expectedFiles: string[] }
+  | { type: "approved"; planHash: string; baselineHash: string }
+  | { type: "workspace_ready"; candidate: string; fileCount: number }
+  | { type: "changes_ready"; candidate: string; changesHash: string; added: number; modified: number; deleted: number; outOfPlan: string[]; partial?: true; sourceWarning?: string }
+  /** ok false = 검토 실패 ("리뷰 없음"으로 표시). partial = diff가 검토 상한에서 잘려 전체를 못 봄 */
+  | { type: "review_end"; candidate: string; changesHash: string; ok: boolean; text?: string; partial?: true }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }
@@ -131,6 +144,10 @@ export interface SessionMeta {
   resumeIds?: Record<string, string>; // slotId → CLI 세션 id (후속 질문에서 resume)
   archived?: true; // 보관: 사이드바 기본 목록에서 숨김 (해제하면 키 제거)
   deletePending?: true; // 삭제를 시작했지만 끝나지 않음: 파일 일부가 이미 없을 수 있어 다시 삭제만 허용
+  mode?: Mode; // 없으면 discuss
+  /** 실행 모드: projectDir = 원본 실경로, root = 외부 저장 루트(runs/<id>·workspaces/<id>) */
+  // requirement·conclusion: 계획에 쓴 입력 스냅샷 (구현·검토·다시 계획이 같은 입력을 쓴다. 원본 토론이 바뀌거나 지워져도)
+  execution?: { projectDir: string; root: string; fromSessionId?: string; requirement?: string; conclusion?: string };
   status: SessionStatus;
   createdAt: string;
   endedAt?: string;
@@ -168,4 +185,26 @@ export interface FollowupInput {
   rounds: number;
   untilConsensus?: boolean;
   confirmEachRound?: boolean;
+}
+
+/** 실행 모드 시작 입력 (서버가 검증한 값. writable은 받지 않는다: 정책이 정한다) */
+export interface CreateExecutionInput {
+  requirement: string;
+  conclusion?: string; // fromSessionId 세션의 마지막 결론
+  projectDir: string;
+  implementer: string; // agentId
+  reviewer: string;
+  fromSessionId?: string;
+}
+
+/** GET /api/sessions/:id/changes */
+export interface ChangesView {
+  changesHash: string;
+  currentHash?: string; // 지금 사본 재스캔 해시 (사본이 없으면 없음)
+  tampered: boolean;
+  partial: boolean;
+  files: ExecFile[];
+  review: { status: "ok" | "partial" | "none" | "invalid" | "unstructured"; text?: string; findings: { severity: string; file: string; line: number; issue: string }[]; unparsed: string[] };
+  sourceWarning?: string;
+  discarded: boolean;
 }

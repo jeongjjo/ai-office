@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { archiveSession, concludeSession, createSession, deleteSession, fetchAgents, followupSession, listSessions, nextRound, refreshAgents, retrySession, sendDirective, stopSession, type AgentInfo } from "./api.ts";
+import { approvePlan, archiveSession, concludeSession, createExecution, createSession, discardExecution, rejectPlan, replanPlan, type ExecutionRequest, deleteSession, fetchAgents, followupSession, listSessions, nextRound, refreshAgents, retrySession, sendDirective, stopSession, type AgentInfo } from "./api.ts";
 import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
 import { AgentManager } from "./components/AgentManager.tsx";
 import { visibleAgents } from "./agentStatus.ts";
@@ -18,6 +18,10 @@ import { DuelForm } from "./components/DuelForm.tsx";
 import { EvidenceProvider, evidenceEnabled } from "./components/Evidence.tsx";
 import { DeleteConfirm } from "./components/DeleteConfirm.tsx";
 import { runDelete } from "./deleteFlow.ts";
+import { ExecuteForm } from "./components/ExecuteForm.tsx";
+import { ExecPhases } from "./components/ExecPhases.tsx";
+import { PlanCard } from "./components/PlanCard.tsx";
+import { ChangesPanel } from "./components/ChangesPanel.tsx";
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -52,7 +56,18 @@ export function App() {
   }, [view.status, refresh, loadAgents]);
 
   const running = sessions.some((s) => s.status === "running");
-  const deletePending = !!sessions.find((s) => s.id === selected)?.deletePending;
+  const selectedMeta = sessions.find((s) => s.id === selected);
+  const deletePending = !!selectedMeta?.deletePending;
+  // 실행 세션 요청 뒤: 목록 갱신 + 스트림 재구독 (승인하면 끝난 스트림이 다시 진행된다)
+  const afterExec = async () => {
+    await refresh();
+    setGeneration((g) => g + 1);
+  };
+  const startExecution = async (input: ExecutionRequest) => {
+    const { id } = await createExecution(input);
+    await refresh();
+    select(id);
+  };
   // 새 세션 폼이나 다른 세션을 보고 있으면 진행 중 세션의 SSE를 구독하지 않는다
   // → 진행 중인 세션이 있는 동안은 목록을 주기적으로 다시 받아 종료를 감지한다
   useEffect(() => {
@@ -128,7 +143,9 @@ export function App() {
             <div className="mode-wrap">
             <ModeTabs mode={mode} onChange={setMode} />
             <div id="mode-panel" role="tabpanel" aria-labelledby={`mode-tab-${mode}`}>
-            {mode === "duel" ? <DuelForm agents={visibleAgents(agents)} /> : (
+            {mode === "duel" ? <DuelForm agents={visibleAgents(agents)} /> : mode === "execute" ? (
+              <ExecuteForm agents={visibleAgents(agents)} sessions={sessions} disabled={running} onSubmit={startExecution} />
+            ) : (
             <NewSessionForm
               agents={visibleAgents(agents)}
               disabled={running}
@@ -154,16 +171,31 @@ export function App() {
           <>
             <StatusBar key={`status-${selected}`} view={view} agents={agents}
               onStop={selected ? () => stopSession(selected).catch(() => {}) : undefined}
-              onConclude={selected ? () => concludeSession(selected) : undefined} />
+              onConclude={selected && !view.exec ? () => concludeSession(selected) : undefined} />
+            {view.exec && selected && (
+              <>
+                <ExecPhases view={view} />
+                <PlanCard key={`plan-${selected}`} view={view} disabled={running}
+                  onApprove={async (hashes) => { await approvePlan(selected, hashes); await afterExec(); }}
+                  onReject={async () => { await rejectPlan(selected); await afterExec(); }}
+                  onReplan={async () => {
+                    // 서버가 저장된 입력으로 새 세션을 만든 뒤 기존 계획을 거부한다 (생성 실패면 기존 계획 유지)
+                    const { id } = await replanPlan(selected);
+                    await refresh();
+                    select(id);
+                  }} />
+              </>
+            )}
             {/* 진행 중 지시: 결론 정리가 시작되면 받지 않는다 (서버 409와 같은 기준) */}
-            {selected && view.status === "running" && view.messages.at(-1)?.round !== "summary" && (
+            {selected && !view.exec && view.status === "running" && view.messages.at(-1)?.round !== "summary" && (
               <DirectiveForm key={`directive-${selected}`} view={view} onSubmit={(text) => sendDirective(selected, text)}
                 onContinue={(round) => nextRound(selected, round)} onConclude={() => concludeSession(selected)} />
             )}
             {/* 근거 링크: 참고 폴더 세션의 발언·결론 속 `경로:라인`을 클릭하면 조각 패널 */}
             <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={evidenceEnabled(sessions.find((s) => s.id === selected))}>
               <ChatLog key={selected} view={view} agents={agents} />
-              <ResultCard key={`result-${selected}`} view={view} retryDisabled={running || deletePending}
+              {view.exec && selected && <ChangesPanel key={`changes-${selected}`} sessionId={selected} view={view} onDiscard={async () => { await discardExecution(selected); await afterExec(); }} />}
+              {!view.exec && <ResultCard key={`result-${selected}`} view={view} retryDisabled={running || deletePending}
                 onRetry={selected ? async (mode) => {
                   try {
                     await retrySession(selected, mode);
@@ -173,9 +205,9 @@ export function App() {
                   }
                   await refresh();
                   setGeneration((g) => g + 1);
-                } : undefined} />
+                } : undefined} />}
             </EvidenceProvider>
-            {selected && !deletePending && view.status !== "running" && view.status !== "idle" && (
+            {selected && !view.exec && !deletePending && view.status !== "running" && view.status !== "idle" && view.status !== "awaiting_approval" && (
               <FollowupForm
                 key={`followup-${selected}`}
                 initialRounds={view.segment

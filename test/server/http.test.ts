@@ -674,3 +674,121 @@ describe("POST /api/sessions/:id/next-round", () => {
   });
 });
 
+
+describe("실행 모드 HTTP", () => {
+  const PLAN = "## 목표\nx\n\n## 변경할 파일\n- `a.ts`\n";
+  async function makeExec() {
+    const { makeEnv } = await import("../execution/helpers.ts");
+    const { PLAN_PROMPT_PREFIX } = await import("../../server/execution/prompts.ts");
+    const env = makeEnv();
+    const claude = new FakeAgent("claude", (i) => {
+      if (i.prompt.startsWith(PLAN_PROMPT_PREFIX)) return [{ type: "final", text: PLAN }];
+      if (i.execution?.role === "implementer") writeFileSync(join(i.cwd, "a.ts"), "export const a = 9;\n");
+      return [{ type: "final", text: "- 없음" }];
+    });
+    const registry = await makeRegistry({ claude, codex: new FakeAgent("codex", () => [{ type: "final", text: "- 없음" }]) });
+    await registry.refresh();
+    const m = makeManager(registry, mkdtempSync(join(tmpdir(), "http-exec-")), { execRoot: env.root });
+    app = buildApp({ manager: m.manager, store: m.store, agents: registry });
+    const body = (over: Record<string, unknown> = {}) => ({ mode: "execute", requirement: "a를 9로", projectDir: env.src, implementer: "claude", reviewer: "codex", ...over });
+    return { ...m, env, claude, body };
+  }
+  const post = (url: string, payload?: unknown) => app.inject({ method: "POST", url, payload: payload as any });
+
+  it("시작 → 승인 → diff 조회 → 폐기, writable은 무시", async () => {
+    const x = await makeExec();
+    const res = await post("/api/sessions", x.body({ writable: true }));
+    expect(res.statusCode).toBe(200);
+    const { id } = res.json();
+    await waitFor(() => x.manager.runningId() === null);
+    expect(x.claude.calls[0]!.writable).toBeUndefined();
+    const rec = (await x.store.get(id))!;
+    const ready = rec.events.find((e) => e.type === "plan_ready") as any;
+    expect((await post(`/api/sessions/${id}/plan/approve`, {})).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/plan/approve`, { planHash: "x", baselineHash: ready.baselineHash })).statusCode).toBe(409);
+    expect((await app.inject(`/api/sessions/${id}/changes`)).statusCode).toBe(404);
+    expect((await post(`/api/sessions/${id}/plan/approve`, { planHash: ready.planHash, baselineHash: ready.baselineHash })).statusCode).toBe(200);
+    await waitFor(() => x.manager.runningId() === null);
+    expect((await post(`/api/sessions/${id}/plan/approve`, { planHash: ready.planHash, baselineHash: ready.baselineHash })).statusCode).toBe(409);
+    expect((await post(`/api/sessions/${id}/plan/reject`)).statusCode).toBe(409);
+    const changes = (await app.inject(`/api/sessions/${id}/changes`)).json();
+    expect(changes).toMatchObject({ tampered: false, discarded: false, review: { status: "ok" }, files: [{ path: "a.ts", type: "modified", outOfPlan: false }] });
+    expect((await post(`/api/sessions/${id}/retry`, { mode: "resume" })).statusCode).toBe(409);
+    expect((await post(`/api/sessions/${id}/followups`, { question: "q", rounds: 1 })).statusCode).toBe(409);
+    expect((await post(`/api/sessions/${id}/discard`)).statusCode).toBe(200);
+    expect((await post(`/api/sessions/${id}/discard`)).statusCode).toBe(409);
+    expect((await app.inject(`/api/sessions/${id}/changes`)).json().discarded).toBe(true);
+    x.env.cleanup();
+  });
+
+  it("낡은 승인 409는 바뀐 경로를 준다, 거부는 stopped", async () => {
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const ready = (await x.store.get(id))!.events.find((e) => e.type === "plan_ready") as any;
+    writeFileSync(join(x.env.src, ".git", "index"), "IDX2");
+    const res = await post(`/api/sessions/${id}/plan/approve`, { planHash: ready.planHash, baselineHash: ready.baselineHash });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().paths).toEqual([".git/index"]);
+    expect((await post(`/api/sessions/${id}/plan/reject`)).statusCode).toBe(200);
+    expect((await x.store.get(id))!.meta.status).toBe("stopped");
+    x.env.cleanup();
+  });
+
+  it("다시 계획: 새 세션 id를 주고 기존은 stopped, 없는 세션 404, 두 번째는 409", async () => {
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const res = await post(`/api/sessions/${id}/plan/replan`);
+    expect(res.statusCode).toBe(200);
+    const next = res.json().id;
+    await waitFor(() => x.manager.runningId() === null);
+    expect((await x.store.get(id))!.meta.status).toBe("stopped");
+    expect((await x.store.get(next))!.meta.status).toBe("awaiting_approval");
+    expect((await post(`/api/sessions/${id}/plan/replan`)).statusCode).toBe(409);
+    expect((await post(`/api/sessions/nope/plan/replan`)).statusCode).toBe(404);
+    x.env.cleanup();
+  });
+
+  it.each([
+    ["요구사항·결론 없음", { requirement: " " }],
+    ["요구사항 4001자", { requirement: "가".repeat(4001) }],
+    ["상대경로", { projectDir: "rel/dir" }],
+    ["없는 폴더", { projectDir: "/nonexistent-comm-dir" }],
+    ["Codex 구현자", { implementer: "codex" }],
+    ["결론 없는 토론 세션", { fromSessionId: "nope" }],
+  ])("시작 400: %s", async (_n, over) => {
+    const x = await makeExec();
+    const res = await post("/api/sessions", x.body(over));
+    expect(res.statusCode).toBe(400);
+    expect(x.claude.calls).toHaveLength(0);
+    x.env.cleanup();
+  });
+
+  it("시작 400: 저장 루트가 원본과 겹침, 세션 기록 폴더가 원본 안(comm 자신)", async () => {
+    const x = await makeExec();
+    expect((await post("/api/sessions", x.body({ projectDir: x.env.base }))).statusCode).toBe(400);
+    // comm 저장소 자신: 기록 폴더(data)가 원본 안
+    const registry = await makeRegistry({ claude: quick("claude"), codex: quick("codex") });
+    await registry.refresh();
+    const inside = makeManager(registry, join(x.env.src, "comm"), { execRoot: x.env.root });
+    app = buildApp({ manager: inside.manager, store: inside.store, agents: registry });
+    const res = await post("/api/sessions", x.body());
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/세션 기록 폴더/);
+    x.env.cleanup();
+  });
+
+  it("토론 결론으로 시작: 결론이 계획 프롬프트(stdin)에 들어간다", async () => {
+    const x = await makeExec();
+    const { id: from } = await x.manager.start({ topic: "t", participants: [{ agentId: "claude", role: "proposer" }, { agentId: "codex", role: "critic" }], rounds: 1 });
+    await waitFor(() => x.manager.runningId() === null);
+    const n = x.claude.calls.length;
+    const res = await post("/api/sessions", x.body({ requirement: "", fromSessionId: from }));
+    expect(res.statusCode).toBe(200);
+    await waitFor(() => x.manager.runningId() === null);
+    expect(x.claude.calls[n]!.prompt).toContain("토론 결론");
+    expect((await x.store.get(res.json().id))!.meta.execution!.fromSessionId).toBe(from);
+    x.env.cleanup();
+  });
+});

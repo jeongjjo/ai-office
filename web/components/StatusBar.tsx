@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AgentInfo } from "../api.ts";
 import type { SessionView } from "../sessionView.ts";
-import { ROLE_LABELS, SLOT_LABELS } from "../labels.ts";
+import { EXEC_ROLE_LABELS, EXEC_ROUND_LABELS, ROLE_LABELS, SLOT_LABELS, STATUS_LABELS } from "../labels.ts";
 import { isUnlimited } from "../../server/orchestrator/consensus.ts";
 
 export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onStop?: () => void; onConclude?: () => Promise<void> }) {
@@ -33,7 +33,7 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
             <div className="avatar" style={{ borderColor: a?.color }}>{a?.avatar ?? "🤖"}</div>
             <div className="slot-text">
               <b style={{ color: a?.color }}>{p.label}</b>
-              <small>{ROLE_LABELS[p.role]}</small>
+              <small>{view.exec ? (EXEC_ROLE_LABELS[p.role] ?? ROLE_LABELS[p.role]) : ROLE_LABELS[p.role]}</small>
               <span className="slot-state">
                 {s.state === "tool" ? `🔎 ${s.detail ?? SLOT_LABELS.tool}` : s.state === "writing" ? `✍️ ${SLOT_LABELS.writing}` : SLOT_LABELS[s.state]}
               </span>
@@ -42,8 +42,8 @@ export function StatusBar(props: { view: SessionView; agents: AgentInfo[]; onSto
         );
       })}
       <div className="round">
-        <span>{summarizing ? "결론 정리" : roundLabel}</span>
-        {!confirm && <div className="progress"><div style={{ width: `${progress * 100}%` }} /></div>}
+        <span>{view.exec ? (view.status === "running" ? `${EXEC_ROUND_LABELS[view.currentRound] ?? "준비"} 중` : STATUS_LABELS[view.status]) : summarizing ? "결론 정리" : roundLabel}</span>
+        {!confirm && !view.exec && <div className="progress"><div style={{ width: `${progress * 100}%` }} /></div>}
       </div>
       {view.status === "running" && !summarizing && props.onConclude && (
         <button className="conclude" disabled={concluding}

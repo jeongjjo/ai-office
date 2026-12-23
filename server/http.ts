@@ -2,11 +2,16 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { AgentInfo, CreateSessionInput, FollowupInput, ReferencePin, Role } from "./types.ts";
+import type { AgentInfo, CreateExecutionInput, CreateSessionInput, FollowupInput, ReferencePin, Role } from "./types.ts";
 import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
 import { codexReadLimitArgs } from "./agents/codexCli.ts";
 import { usageOf } from "./agents/usage.ts";
-import { BusyError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
+import { BusyError, ExecStateError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
+import { InvalidTransitionError, StaleApprovalError } from "./execution/approval.ts";
+import { CandidateRejectedError } from "./execution/changes.ts";
+import { PolicyError } from "./execution/policy.ts";
+import { WorkspaceOwnershipError } from "./execution/workspace.ts";
+import { changesView } from "./execution/flow.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS } from "./orchestrator/consensus.ts";
@@ -96,6 +101,46 @@ function validate(body: any, agents: AgentRegistry): CreateSessionInput | string
   };
 }
 
+/** 실행 모드 시작 입력. body의 writable 등 다른 필드는 읽지 않는다(권한은 정책이 정함). 저장 위치 겹침은 매니저가 검사 */
+async function validateExecution(body: any, agents: AgentRegistry, store: SessionStore): Promise<CreateExecutionInput | string> {
+  const requirement = typeof body.requirement === "string" ? body.requirement.trim() : "";
+  if (requirement.length > MAX_TOPIC_LENGTH) return `요구사항은 ${MAX_TOPIC_LENGTH}자 이내로 입력하세요`;
+  let conclusion: string | undefined;
+  let fromSessionId: string | undefined;
+  if (body.fromSessionId !== undefined && body.fromSessionId !== "") {
+    if (typeof body.fromSessionId !== "string") return "fromSessionId가 올바르지 않습니다";
+    const from = await store.get(body.fromSessionId);
+    const last = from?.events.findLast((e) => e.type === "session_end" && e.result !== undefined);
+    if (last?.type !== "session_end" || !last.result) return "선택한 토론 세션에 결론이 없습니다";
+    conclusion = last.result;
+    fromSessionId = body.fromSessionId;
+  }
+  if (!requirement && !conclusion) return "요구사항을 입력하거나 토론 결론을 고르세요";
+  if (typeof body.projectDir !== "string" || !isAbsolute(body.projectDir.trim())) return "프로젝트 폴더는 절대경로여야 합니다";
+  const projectDir = resolve(body.projectDir.trim());
+  try {
+    if (!statSync(realpathSync(projectDir)).isDirectory()) return "프로젝트 폴더가 디렉터리가 아닙니다";
+  } catch {
+    return "프로젝트 폴더가 존재하지 않습니다";
+  }
+  const impl = agents.get(body.implementer);
+  const rev = agents.get(body.reviewer);
+  if (!impl || !rev) return `등록되지 않은 에이전트: ${!impl ? body.implementer : body.reviewer}`;
+  if (impl.hidden || rev.hidden) return "숨긴 에이전트는 쓸 수 없습니다";
+  if (impl.adapter !== "claude-cli") return "구현자는 Claude CLI만 쓸 수 있습니다";
+  if (rev.adapter !== "claude-cli" && rev.adapter !== "codex-cli") return "검토자는 파일을 읽을 수 있는 CLI(Claude·Codex)여야 합니다";
+  return { requirement, projectDir, implementer: impl.id, reviewer: rev.id, ...(conclusion ? { conclusion, fromSessionId } : {}) };
+}
+
+/** 실행 모드 정책·상태 예외 → 409 (그 밖은 null) */
+function execConflict(reply: any, e: unknown) {
+  if (e instanceof StaleApprovalError) return reply.code(409).send({ error: e.message, paths: e.paths });
+  if (e instanceof BusyError || e instanceof ExecStateError || e instanceof PolicyError || e instanceof CandidateRejectedError || e instanceof InvalidTransitionError) {
+    return reply.code(409).send({ error: e.message });
+  }
+  return null;
+}
+
 const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 /** Host 헤더(hostname[:port])가 로컬 주소인지 */
 export function isLocalHost(host: string | undefined): boolean {
@@ -176,6 +221,19 @@ export function buildApp(deps: {
   });
 
   app.post("/api/sessions", async (req, reply) => {
+    if ((req.body as any)?.mode === "execute") {
+      const input = await validateExecution(req.body, agents, store);
+      if (typeof input === "string") return reply.code(400).send({ error: input });
+      const down = await recheck([input.implementer, input.reviewer]);
+      if (down) return reply.code(400).send({ error: down });
+      try {
+        return await manager.startExecution(input);
+      } catch (e) {
+        if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+        if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+        return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+      }
+    }
     const input = validate(req.body, agents);
     if (typeof input === "string") return reply.code(400).send({ error: input });
     const down = await recheck(input.participants.map((p) => p.agentId));
@@ -194,6 +252,7 @@ export function buildApp(deps: {
     if (mode !== "resume" && mode !== "conclude") return reply.code(400).send({ error: "mode는 resume 또는 conclude여야 합니다" });
     const rec = await store.get(req.params.id);
     if (!rec) return reply.code(404).send({ error: "세션 없음" });
+    if (rec.meta.mode === "execute") return reply.code(409).send({ error: "실행 세션은 재시도할 수 없습니다" });
     if (rec.meta.status !== "failed" && rec.meta.status !== "interrupted" && rec.meta.status !== "running") {
       return reply.code(400).send({ error: "실패하거나 중단된 세션만 재시도할 수 있습니다" });
     }
@@ -206,7 +265,7 @@ export function buildApp(deps: {
       return await manager.retry(req.params.id, mode);
     } catch (e) {
       if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
-      if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+      if (e instanceof BusyError || e instanceof ExecStateError) return reply.code(409).send({ error: e.message });
       if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
       if (e instanceof RetryNotAllowedError) return reply.code(400).send({ error: e.message });
       return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
@@ -218,6 +277,7 @@ export function buildApp(deps: {
     if (typeof input === "string") return reply.code(400).send({ error: input });
     const rec = await store.get(req.params.id);
     if (!rec) return reply.code(404).send({ error: "세션 없음" });
+    if (rec.meta.mode === "execute") return reply.code(409).send({ error: "실행 세션에는 후속 질문을 보낼 수 없습니다" });
     const missing = rec.meta.participants.find((p) => !agents.get(p.agentId));
     if (missing) return reply.code(400).send({ error: `등록되지 않은 에이전트: ${missing.agentId}` });
     const down = await recheck(rec.meta.participants.map((p) => p.agentId));
@@ -226,9 +286,67 @@ export function buildApp(deps: {
       return await manager.continue(req.params.id, input);
     } catch (e) {
       if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
-      if (e instanceof BusyError) return reply.code(409).send({ error: e.message });
+      if (e instanceof BusyError || e instanceof ExecStateError) return reply.code(409).send({ error: e.message });
       if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
       return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // ---- 실행 모드 ----
+  app.post<{ Params: { id: string }; Body: { planHash?: unknown; baselineHash?: unknown } }>("/api/sessions/:id/plan/approve", async (req, reply) => {
+    const { planHash, baselineHash } = req.body ?? {};
+    if (typeof planHash !== "string" || typeof baselineHash !== "string") return reply.code(400).send({ error: "planHash·baselineHash(화면에 보인 값)가 필요합니다" });
+    try {
+      return await manager.approve(req.params.id, { planHash, baselineHash });
+    } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      return execConflict(reply, e) ?? reply.code(500).send({ error: `승인을 저장하지 못했습니다 (${e instanceof Error ? e.message : String(e)})` });
+    }
+  });
+
+  // 다시 계획: 저장된 입력으로 새 세션을 만든 뒤 기존 계획 거부 (CLI 상태를 먼저 확인해 새 계획이 바로 실패하지 않게)
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/plan/replan", async (req, reply) => {
+    const rec = await store.get(req.params.id);
+    if (!rec) return reply.code(404).send({ error: "세션을 찾을 수 없습니다" });
+    const down = await recheck(rec.meta.participants.map((p) => p.agentId));
+    if (down) return reply.code(400).send({ error: down });
+    try {
+      return await manager.replan(req.params.id);
+    } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      return execConflict(reply, e) ?? reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/plan/reject", async (req, reply) => {
+    try {
+      await manager.reject(req.params.id);
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      return execConflict(reply, e) ?? reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.get<{ Params: { id: string } }>("/api/sessions/:id/changes", async (req, reply) => {
+    const rec = await store.get(req.params.id);
+    if (!rec) return reply.code(404).send({ error: "세션 없음" });
+    const view = changesView(rec.meta, rec.events);
+    return view ?? reply.code(404).send({ error: "diff 없음 (변경을 고정하기 전에 끝났습니다)" });
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/discard", async (req, reply) => {
+    try {
+      await manager.discard(req.params.id);
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      if (e instanceof WorkspaceOwnershipError) return reply.code(500).send({ error: e.message, path: e.path });
+      return execConflict(reply, e) ?? reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
     }
   });
 
@@ -262,6 +380,8 @@ export function buildApp(deps: {
     } catch (e) {
       if (e instanceof BusyError) return reply.code(409).send({ error: "진행 중이거나 삭제 중인 세션은 지울 수 없습니다" });
       if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      // 소유 표시가 맞지 않는 실행 사본: 자동으로 지우지 않는다 → 사용자가 확인하고 치운 뒤 다시 삭제
+      if (e instanceof WorkspaceOwnershipError) return reply.code(500).send({ error: `${e.message} — 이 폴더를 확인해 직접 지운 뒤 다시 삭제하세요`, path: e.path });
       // 파일 일부를 지운 뒤 실패했을 수 있다 (deletePending이 남아 다시 삭제만 가능) → 할 일과 원인을 알려준다
       return reply.code(500).send({ error: `삭제를 끝내지 못했습니다. 다시 삭제하세요 (${e instanceof Error ? e.message : String(e)})` });
     }

@@ -18,6 +18,7 @@ export interface FrozenCandidate {
   readonly changesHash: string;
   readonly changes: readonly Change[];
   readonly diff: string;
+  readonly files: readonly { path: string; type: Change["type"]; diff: string; omitted?: true }[]; // omitted: 크기 한도로 내용 diff를 생략 (검토자가 수정 전 내용을 볼 수 없다) // 화면용 파일별 diff (changes와 같은 순서)
 }
 
 export class CandidateRejectedError extends Error {
@@ -36,7 +37,23 @@ export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
   const now = scanTree(ws.dir).filter((e) => e.path !== WORKSPACE_MARKER);
   const bad = now.filter((e) => e.kind === "link" || e.kind === "other").map((e) => e.path);
   if (bad.length) throw new CandidateRejectedError("후보에 링크·특수 파일이 생겼다(초기 버전은 거부)", bad);
-  const base = new Map(ws.approval.copyEntries.map((e) => [e.path, e]));
+  const { changes, changesHash } = computeChanges(ws.approval.copyEntries, now);
+  let total = 0;
+  const files = changes.map((c) => {
+    // 누적 한도를 넘은 뒤엔 읽지 않는다 (changes.json·화면·메모리 크기를 묶는다)
+    const d = total > MAX_TOTAL_DIFF_BYTES ? { lines: [`=== ${c.path}`, "diff 생략: 전체 diff 한도 초과"], omitted: true as const } : fileDiff(ws, c);
+    const diff = d.lines.join("\n");
+    total += diff.length;
+    return { path: c.path, type: c.type, diff, ...(d.omitted ? { omitted: true as const } : {}) };
+  });
+  const frozen: FrozenCandidate = Object.freeze({ ws, changesHash, changes: Object.freeze(changes), diff: files.map((f) => f.diff).join("\n"), files: Object.freeze(files) });
+  FROZEN.add(frozen);
+  return frozen;
+}
+
+/** 기준 목록과 지금 목록의 변경 목록·changesHash (freezeCandidate와 재스캔 표시가 같은 계산을 쓴다) */
+function computeChanges(baseEntries: readonly Entry[], now: readonly Entry[]): { changes: Change[]; changesHash: string } {
+  const base = new Map(baseEntries.map((e) => [e.path, e]));
   const changes: Change[] = [];
   for (const e of now) {
     const b = base.get(e.path);
@@ -47,9 +64,16 @@ export function freezeCandidate(ws: VerifiedWorkspace): FrozenCandidate {
   for (const b of base.values()) changes.push({ path: b.path, type: "deleted", before: side(b) });
   changes.sort((a, b) => (a.path < b.path ? -1 : 1));
   const hashed = changes.map((c) => [c.path, c.type, c.before && [c.before.kind, c.before.hash, c.before.mode], c.after && [c.after.kind, c.after.hash, c.after.mode]]);
-  const frozen: FrozenCandidate = Object.freeze({ ws, changesHash: sha256(JSON.stringify(hashed)), changes: Object.freeze(changes), diff: renderDiff(ws, changes) });
-  FROZEN.add(frozen);
-  return frozen;
+  return { changes, changesHash: sha256(JSON.stringify(hashed)) };
+}
+
+/**
+ * 표시용 재스캔 해시: 기준 스냅샷과 사본을 다시 스캔해 freezeCandidate와 같은 방식으로 계산한다.
+ * 서버 재시작 뒤에도 쓸 수 있다(정책 관문이 아님: 변조 경고·리뷰 무효 표시용). 링크가 생겼어도 거부하지 않고 해시에 넣는다.
+ */
+export function rescanChangesHash(snapshotDir: string, workspaceDir: string): string {
+  const now = scanTree(workspaceDir).filter((e) => e.path !== WORKSPACE_MARKER);
+  return computeChanges(scanTree(snapshotDir), now).changesHash;
 }
 
 /** 고정 후 원본이 바뀌었으면 경고 문구 (P2는 원본에 쓰지 않으므로 경고만, 적용 직전 판정은 P3) */
@@ -75,6 +99,7 @@ function readNoFollow(abs: string): Buffer {
 const textOf = (buf: Buffer): string[] | null => {
   if (buf.includes(0) || !isUtf8(buf)) return null;
   const s = buf.toString("utf8");
+  if (!s) return []; // 빈 파일(추가·삭제의 반대쪽)은 줄 0개: [""]로 읽으면 빈 줄 삭제가 diff에 낀다
   const lines = s.split("\n");
   if (s.endsWith("\n")) lines.pop();
   return lines;
@@ -83,6 +108,12 @@ const textOf = (buf: Buffer): string[] | null => {
 type Op = [" " | "-" | "+", string];
 // shortcut: 공통 앞뒤를 뺀 가운데에 O(n·m) LCS. 가운데가 이보다 크면 diff를 생략한다 → 큰 파일 diff가 필요해지면 Myers로
 const MAX_CELLS = 4_000_000;
+/** 파일 하나의 변경 전후 줄 수 합 상한: 통째 추가·삭제는 LCS 칸 수가 0이라 위 한도로 못 거른다 (표시·저장·검토 프롬프트 크기) */
+const MAX_DIFF_LINES = 20_000;
+/** 파일 하나의 변경 전·후 크기 상한(바이트): 넘으면 내용을 읽지 않는다 (한 줄짜리 큰 JSON·압축 JS·큰 바이너리로 메모리 소진 방지) */
+const MAX_DIFF_FILE_BYTES = 1024 * 1024;
+/** 후보 전체 diff 누적 상한: 넘으면 나머지 파일은 읽지 않고 생략 */
+const MAX_TOTAL_DIFF_BYTES = 5 * 1024 * 1024;
 
 export function lineOps(a: string[], b: string[]): Op[] | null {
   let p = 0;
@@ -139,13 +170,19 @@ export function unifiedHunks(ops: Op[], ctx = 3): string[] {
     const ac = slice.filter((o) => o[0] !== "+").length;
     const bc = slice.filter((o) => o[0] !== "-").length;
     const [as, bs] = pos[start]!;
-    out.push(`@@ -${ac ? as : as - 1},${ac} +${bc ? bs : bs - 1},${bc} @@`, ...slice.map((o) => o[0] + o[1]));
+    out.push(`@@ -${ac ? as : as - 1},${ac} +${bc ? bs : bs - 1},${bc} @@`);
+    for (const o of slice) out.push(o[0] + o[1]); // 인자 펼치기(push(...x))는 수십만 줄이면 RangeError
     k = end;
   }
   return out;
 }
 
-function fileDiff(ws: VerifiedWorkspace, c: Change): string[] {
+function fileDiff(ws: VerifiedWorkspace, c: Change): { lines: string[]; omitted?: true } {
+  const r = fileDiffLines(ws, c);
+  return Array.isArray(r) ? { lines: r } : r;
+}
+
+function fileDiffLines(ws: VerifiedWorkspace, c: Change): string[] | { lines: string[]; omitted: true } {
   const head = [`--- ${c.before?.kind === "file" ? `a/${c.path}` : "/dev/null"}`, `+++ ${c.after?.kind === "file" ? `b/${c.path}` : "/dev/null"}`];
   const out: string[] = [];
   if (c.before && c.after && c.before.mode !== c.after.mode) out.push(`모드 ${c.before.mode.toString(8)} → ${c.after.mode.toString(8)}`);
@@ -154,18 +191,18 @@ function fileDiff(ws: VerifiedWorkspace, c: Change): string[] {
     if (c.before?.kind !== "file" && c.after?.kind !== "file") return [`=== ${c.path}`, ...out];
   }
   if (c.before?.kind === "file" && c.after?.kind === "file" && c.before.hash === c.after.hash) return [`=== ${c.path}`, ...out];
+  const sizes = [c.before?.kind === "file" ? c.before.size : 0, c.after?.kind === "file" ? c.after.size : 0];
+  if (Math.max(...sizes) > MAX_DIFF_FILE_BYTES) return { lines: [...head, ...out, `diff 생략: 파일이 큼 (${sizes[0]} → ${sizes[1]} 바이트)`], omitted: true };
   const a = c.before?.kind === "file" ? readNoFollow(join(ws.snapshotDir, c.path)) : Buffer.alloc(0);
   const b = c.after?.kind === "file" ? readNoFollow(join(ws.dir, c.path)) : Buffer.alloc(0);
   const at = textOf(a);
   const bt = textOf(b);
-  if (!at || !bt) return [...head, ...out, `바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`];
+  // 바이너리·한도 초과는 내용을 못 보여 준다 → omitted (검토자가 수정 전 내용을 볼 수 없어 부분 리뷰로 표시)
+  if (!at || !bt) return { lines: [...head, ...out, `바이너리 파일 변경됨 (${a.length} → ${b.length} 바이트)`], omitted: true };
+  if (at.length + bt.length > MAX_DIFF_LINES) return { lines: [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`], omitted: true };
   const ops = lineOps(at, bt);
-  if (!ops) return [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`];
+  if (!ops) return { lines: [...head, ...out, `diff 생략: 너무 큼 (${at.length}줄 → ${bt.length}줄)`], omitted: true };
   const hunks = unifiedHunks(ops);
   if (!hunks.length) out.push("끝 줄바꿈만 바뀜");
   return [...head, ...out, ...hunks];
-}
-
-function renderDiff(ws: VerifiedWorkspace, changes: Change[]): string {
-  return changes.map((c) => fileDiff(ws, c).join("\n")).join("\n");
 }

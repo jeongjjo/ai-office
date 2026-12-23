@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-22 (main `95fc953` 기준)
+- 갱신: 2026-12-23 (P2 PR2 PR #11 main 머지 기준)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -11,7 +11,7 @@
 | P0 토론 모드 권한 보강 | 완료 (PR #4) | 참고 폴더 밖 읽기 제한, env 허용 목록, Codex MCP 격리(PR #2) |
 | P1 | 완료 (PR #5, #6) | 독립 1라운드, 파일:라인 근거 링크 |
 | 곁가지 | 완료 | 세션 보관·삭제, 발언별 도구 목록(#7), 진행 중 지시(#8), 남은 한도 표시, 코드 블록 복사, 결론별 탭(#10) |
-| **P2 PR1 안전 코어** | **완료 (PR #9)** | `server/execution/`: 외부 저장 루트, 원본 해시, 승인, 작업 사본, 후보 고정·diff, 역할 정책, 지침·도구 격리 |
+| P2 PR1 안전 코어 | 완료 (PR #9) | `server/execution/`: 외부 저장 루트, 원본 해시, 승인, 작업 사본, 후보 고정·diff, 역할 정책, 지침·도구 격리 |
 
 P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355 / Codex 0.169):
 - 검토자 쓰기·curl·웹, 원본 훅, 상위·전역·후보 지침 모두 차단. 노출 도구 = 허용 목록
@@ -19,17 +19,16 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 - **기록만**: Claude 외부 `@path`는 대조군에서도 안 일어남
 - 실측 원본 파일은 각 컴퓨터의 `~/Library/Application Support/comm/execution/probe/`에만 있다(git 아님). 요약은 CHANGELOG.
 
-## 2. 다음 작업: P2 PR2 (실행 흐름·API·화면 → P2 완료)
+## 2. P2 PR2 (실행 흐름·API·화면 → P2 완료)
 
-1. main에서 새 기능 브랜치를 만든다(PR1이 머지됐으니 시작 조건 충족).
-2. [discussions/2026-12-22-p2-scope.md](discussions/2026-12-22-p2-scope.md)의 **"PR2 시작 프롬프트"**를 새 세션에 그대로 넣는다.
-3. 프롬프트에 없는 PR1 이후 사실(아래)을 같이 알려 준다.
-   - 실행 역할 입력은 `buildRoleInput`만 만든다. `mode: "execute"` + `execution`이 짝이고 어긋나면 어댑터가 예외.
-   - Codex 구현자 차단은 정책에만 있다(어댑터는 실측용으로 허용).
-   - Codex 검토자에는 사용자 전역 지침이 들어간다(수용됨).
-   - 2차 결론이 PR2에 넘긴 일: 정책 예외 → HTTP 409 변환, 외부 실행 기록 연결, "거부 시 실제 CLI 호출 0회" 테스트([discussions/2026-12-22-p2-isolation.md](discussions/2026-12-22-p2-isolation.md) 다음 액션 6).
-   - 서버 재시작 뒤 이어 쓰는 경로는 `prepareWorkspace`/`freezeCandidate`를 다시 거쳐야 한다(WeakSet 진위 검사).
-4. 상태 전이·API·파일별 계획을 승인받고 구현 → 실제 CLI 확인은 실행 전에 묻는다.
+**완료 (PR #11 머지, 적대적 리뷰 5회 반영).** 계획: [superpowers/plans/2026-12-22-p2-execution-flow.md](superpowers/plans/2026-12-22-p2-execution-flow.md), 확정 API: [implementation-mode.md](implementation-mode.md) §8, 변경 이유: CHANGELOG 2026-12-23.
+
+- FakeAgent 통합 테스트(`test/execution/flow.test.ts`)·HTTP·화면 테스트 통과, 데모(`COMM_FAKE=1`, 실행 기록은 `<COMM_EXEC_ROOT 또는 기본 루트>/demo`) 화면 확인.
+- 실제 CLI 1회 확인 완료(2026-12-23, Claude 구현자·Codex 검토자, 임시 프로젝트, 원본 변화 없음). 미룬 minor(최종 리뷰):
+  - 중지·타임아웃 직후 CLI 종료 전에 고정 → 거짓 "변조" 경고 가능(`flow.ts` shortcut 주석)
+  - `changes.json` 손상 시 처리 안 된 500, `integrity.json` 읽기 실패가 "승인 저장 실패"로 보임
+  - 결론 기반 세션은 요구사항 자리에 "토론 결론 기반 구현"(결론 본문은 프롬프트에 들어감)
+  - 사본 준비 중 서버 종료 → interrupted, 재승인·재시도 불가
 
 그 뒤 순서는 [development-roadmap.md](development-roadmap.md): P3(테스트 실행·원본 적용) → P4(코드 대결).
 

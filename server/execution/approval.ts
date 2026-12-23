@@ -7,6 +7,7 @@ import { nanoid } from "nanoid";
 import { freezeCandidate, type FrozenCandidate } from "./changes.ts";
 import { diffEntries, scanSource, sha256, StaleApprovalError, type Entry, type Excluded, type IntegrityEntry } from "./manifest.ts";
 import type { VerifiedWorkspace } from "./workspace.ts";
+import type { ExecPhase } from "../types.ts";
 
 export { StaleApprovalError };
 
@@ -29,6 +30,7 @@ export const planHashOf = (plan: string) => sha256(plan);
  * 계획·원본 중 하나라도 화면에 보인 것과 다르면 StaleApprovalError.
  */
 export function approvePlan(req: {
+  id?: string; // 실행 id = 세션 id (외부 저장 경로를 세션과 맞춘다). 없으면 새로 만든다
   source: string; plan: string; shownPlanHash: string; shownBaselineHash: string; planScan: readonly IntegrityEntry[];
 }): Approval {
   const planHash = planHashOf(req.plan);
@@ -38,7 +40,7 @@ export function approvePlan(req: {
     throw new StaleApprovalError("계획 이후 원본이 바뀌었다", diffEntries(req.planScan, scan.integrityEntries));
   }
   return {
-    id: nanoid(), source: realpathSync(req.source), planHash, baselineHash: scan.baselineHash, copyHash: scan.copyHash,
+    id: req.id ?? nanoid(), source: realpathSync(req.source), planHash, baselineHash: scan.baselineHash, copyHash: scan.copyHash,
     copyEntries: scan.copyEntries, integrityEntries: scan.integrityEntries, excluded: scan.excluded, approvedAt: new Date().toISOString(),
   };
 }
@@ -52,7 +54,7 @@ export function assertReview(review: { changesHash: string }, ws: VerifiedWorksp
   return now;
 }
 
-export type ExecState = "planning" | "plan_approval" | "preparing" | "implementing" | "reviewing" | "apply_approval" | "discarded" | "failed";
+export type ExecState = ExecPhase;
 export type ExecEvent = "plan_ready" | "approve" | "reject" | "workspace_ready" | "implemented" | "reviewed" | "fail" | "inspect" | "discard";
 
 // 수정 단계(fixing) 없음: 자동 수정은 범위 밖. 적용(applying)은 P3
