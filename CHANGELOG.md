@@ -44,7 +44,11 @@
 - **minor 수정 적대적 리뷰(Codex) 3건: 중지 대기 상한 공백·계획 없는 세션 복구·기록 구조 검증**
   ① 5초 상한이 `iter.next()`가 이벤트를 돌려준 뒤에만 시작돼, 다음 이벤트를 기다리는 중 abort를 무시하는 어댑터면 영원히 대기했다(실행 자리 반환 막힘). 이제 `turn.signal` abort 시점부터 타이머를 걸고 모든 `next()`를 그 기한과 경주시킨다. 덧붙여 이미 중지된 부모 신호는 abort 이벤트가 다시 안 와서 턴에 전파되지 않던 빈틈도 막았다. ② `PlanCard`가 계획이 없으면 바로 null이라, 계획 중 중지·원본 변경 실패처럼 `plan_ready` 없이 끝난 세션엔 "다시 계획" 버튼이 안 보였다(서버는 허용). 계획 없는 끝난 세션도 버튼만 있는 카드를 그린다. ③ `readRunJson`이 파싱 결과를 타입 단언만 해서 `changes.json`이 `{}`면 화면이 `files.length`에서 깨지고 `null`이면 일반 예외였다. 파일별 구조 검사(`isSavedChanges`·`isIntegrityList`) 실패도 `RunRecordError`로 바꾼다.
 
+- **`changes.patch`를 `git apply`가 "corrupt patch"로 거부하던 문제**
+  증상: 마지막 hunk가 빈 문맥줄(`" "`)로 끝나면 `git apply`가 patch 전체를 거부했다. 원인: 화면용 diff를 그대로 patch로 저장해서 파일 끝에 줄바꿈이 없었고, `textOf`가 끝 줄바꿈 유무를 버려 "끝 줄바꿈만 바뀜" 문구로만 남았으며, 모드 변경·바이너리·생략도 git이 모르는 한글 문구였다. 해결: 줄 비교 결과(hunk)만 공유하고 화면용 `diff`와 적용용 `patch`를 나눴다(git 호출 없는 순수 TS 그대로). patch는 `diff --git` 헤더, `old mode`/`new mode`, `new file mode`/`deleted file mode`를 쓰고 항상 줄바꿈으로 끝난다. 끝 줄바꿈이 없는 줄에는 `\ No newline at end of file`을 붙인다(화면에도 보임). `git apply`는 한 항목만 안 맞아도 전체를 거부하므로 바이너리·크기 초과·빈 폴더·폴더 권한·파일↔폴더 변경, 원본의 복사 제외 파일(`.env` 등)과 겹치는 추가, `.git` 안 경로는 빼고, git이 표현할 수 없는 권한(644→600 등)은 내용만 넣는다. 빠진 것은 `patchSkipped`(경로·이유)로 `changes.json`·`GET /changes`·변경 화면에 알린다. `changesHash` 계산은 그대로이고, 이미 저장된 옛 patch는 바뀌지 않는다. 임시 git 저장소에 실제로 적용해 사본과 비교하는 테스트를 추가했다(`test/execution/patch.test.ts`).
+
 ### 관련 커밋
+- `[fix] changes.patch를 git apply로 적용 가능하게`
 - `[fix] 미룬 minor 리뷰 3건 (중지 대기 상한, 계획 없는 세션 다시 계획, 실행 기록 구조 검증)`
 - `[fix] 실행 모드 미룬 minor 5건 (중지 후 CLI 종료 대기, 기록 파일 손상 오류, 끝난 세션 다시 계획)`
 - `[feat] 실행 모드 흐름·API (계획 승인·사본·구현·검토·폐기)`
