@@ -16,13 +16,41 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // 고정·리뷰·폐기 때마다 다시 읽는다 (변조 판정은 서버가 지금 사본을 재스캔)
+  // 늦게 도착한 옛 응답이 최신 리뷰·변조 경고를 덮지 않게: 정리 함수가 이전 요청 결과를 버린다
   useEffect(() => {
     if (changesSeq === undefined) return;
-    fetchChanges(props.sessionId).then(setData, (e) => setError(e instanceof Error ? e.message : String(e)));
+    let stale = false;
+    fetchChanges(props.sessionId).then(
+      (d) => !stale && setData(d),
+      (e) => !stale && setError(e instanceof Error ? e.message : String(e)),
+    );
+    return () => { stale = true; };
   }, [props.sessionId, changesSeq, view.exec?.review, view.exec?.discarded, view.status]);
-  if (changesSeq === undefined) return null;
-  if (!data) return <section className="changes-panel"><p>{error ?? "변경 내용을 불러오는 중…"}</p></section>;
   const ended = view.status !== "running" && view.status !== "awaiting_approval";
+  const discard = async () => {
+    if (!confirm("작업 사본을 지운다. 계획·patch·리뷰 기록은 남는다. 계속할까?")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await props.onDiscard();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (changesSeq === undefined) {
+    // 사본은 만들었지만 변경 고정 전에 끝남(링크·특수 파일 거부 등): diff는 없어도 사본 폐기는 할 수 있어야 한다
+    if (view.exec?.workspaceFiles === undefined || !ended) return null;
+    return (
+      <section className="changes-panel" aria-labelledby="changes-title">
+        <h2 id="changes-title">🧾 변경 내용 없음{view.exec.discarded ? " · 사본 폐기됨" : " (고정 전에 끝남)"}</h2>
+        {!view.exec.discarded && <button disabled={busy} onClick={discard}>사본 폐기</button>}
+        <p className="form-error" aria-live="polite">{error}</p>
+      </section>
+    );
+  }
+  if (!data) return <section className="changes-panel"><p>{error ?? "변경 내용을 불러오는 중…"}</p></section>;
   const { review } = data;
   const noFindings = review.status === "ok" && review.findings.length === 0;
   return (
@@ -53,18 +81,7 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
         {data.files.length === 0 && <li>변경 없음</li>}
       </ul>
       {ended && !data.discarded && (
-        <button disabled={busy} onClick={async () => {
-          if (!confirm("작업 사본을 지운다. 계획·patch·리뷰 기록은 남는다. 계속할까?")) return;
-          setBusy(true);
-          setError(null);
-          try {
-            await props.onDiscard();
-          } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
-          } finally {
-            setBusy(false);
-          }
-        }}>사본 폐기</button>
+        <button disabled={busy} onClick={discard}>사본 폐기</button>
       )}
       <p className="form-error" aria-live="polite">{error}</p>
     </section>

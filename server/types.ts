@@ -146,7 +146,8 @@ export interface SessionMeta {
   deletePending?: true; // 삭제를 시작했지만 끝나지 않음: 파일 일부가 이미 없을 수 있어 다시 삭제만 허용
   mode?: Mode; // 없으면 discuss
   /** 실행 모드: projectDir = 원본 실경로, root = 외부 저장 루트(runs/<id>·workspaces/<id>) */
-  execution?: { projectDir: string; root: string; fromSessionId?: string };
+  // requirement·conclusion: 계획에 쓴 입력 스냅샷 (구현·검토·다시 계획이 같은 입력을 쓴다. 원본 토론이 바뀌거나 지워져도)
+  execution?: { projectDir: string; root: string; fromSessionId?: string; requirement?: string; conclusion?: string };
   status: SessionStatus;
   createdAt: string;
   endedAt?: string;

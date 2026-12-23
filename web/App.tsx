@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { SessionMeta } from "../server/types.ts";
-import { approvePlan, archiveSession, concludeSession, createExecution, createSession, discardExecution, rejectPlan, type ExecutionRequest, deleteSession, fetchAgents, followupSession, listSessions, nextRound, refreshAgents, retrySession, sendDirective, stopSession, type AgentInfo } from "./api.ts";
+import { approvePlan, archiveSession, concludeSession, createExecution, createSession, discardExecution, rejectPlan, replanPlan, type ExecutionRequest, deleteSession, fetchAgents, followupSession, listSessions, nextRound, refreshAgents, retrySession, sendDirective, stopSession, type AgentInfo } from "./api.ts";
 import { AgentStatusBar } from "./components/AgentStatusBar.tsx";
 import { AgentManager } from "./components/AgentManager.tsx";
 import { visibleAgents } from "./agentStatus.ts";
@@ -179,13 +179,10 @@ export function App() {
                   onApprove={async (hashes) => { await approvePlan(selected, hashes); await afterExec(); }}
                   onReject={async () => { await rejectPlan(selected); await afterExec(); }}
                   onReplan={async () => {
-                    // 같은 입력으로 새 계획: 원본 = 세션 참고 폴더, 구현자·검토자 = 참가자 순서
-                    await rejectPlan(selected);
-                    await startExecution({
-                      requirement: selectedMeta?.execution?.fromSessionId && view.topic === "토론 결론 기반 구현" ? "" : view.topic,
-                      projectDir: view.referenceDir ?? "", implementer: view.participants[0]!.agentId, reviewer: view.participants[1]!.agentId,
-                      ...(selectedMeta?.execution?.fromSessionId ? { fromSessionId: selectedMeta.execution.fromSessionId } : {}),
-                    });
+                    // 서버가 저장된 입력으로 새 세션을 만든 뒤 기존 계획을 거부한다 (생성 실패면 기존 계획 유지)
+                    const { id } = await replanPlan(selected);
+                    await refresh();
+                    select(id);
                   }} />
               </>
             )}

@@ -4,7 +4,7 @@ import type { SessionView } from "../sessionView.ts";
 
 /**
  * 계획 승인 카드. 계획 본문은 채팅의 "계획" 발언(SafeMarkdown)으로 보이므로 여기선 요약·누락 섹션·제외 파일과 승인·거부만.
- * 낡은 승인(409)이면 바뀐 경로와 "다시 계획"(거부 후 같은 입력으로 새 세션).
+ * 낡은 승인(409)이면 바뀐 경로와 "다시 계획"(서버가 저장된 입력으로 새 세션을 만든 뒤 기존 계획 거부).
  */
 export function PlanCard(props: {
   view: SessionView;

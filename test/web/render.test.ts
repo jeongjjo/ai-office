@@ -351,6 +351,19 @@ describe("실행 모드 화면", () => {
   });
 });
 
+describe("변경 패널", () => {
+  it("사본은 있는데 변경 고정 전에 끝난 세션도 사본 폐기 버튼을 보인다 (진행 중이면 숨김)", async () => {
+    const { ChangesPanel } = await import("../../web/components/ChangesPanel.tsx");
+    const exec = { phase: "failed", workspaceFiles: 3 } as NonNullable<SessionView["exec"]>;
+    const render = (patch: Partial<SessionView>) =>
+      renderToStaticMarkup(createElement(ChangesPanel, { sessionId: "x", view: { ...initialView, participants: [], exec, ...patch }, onDiscard: async () => {} }));
+    expect(render({ status: "failed" })).toContain("사본 폐기");
+    expect(render({ status: "running" })).toBe("");
+    expect(render({ status: "failed", exec: { ...exec, discarded: true } })).not.toContain("<button");
+    expect(render({ status: "failed", exec: { phase: "failed" } as never })).toBe(""); // 사본 전 실패
+  });
+});
+
 describe("실행 폼", () => {
   it("구현자는 Claude만, 코드 전송·Bash 없음·comm 원본 불가 안내, 결론 난 토론이 없으면 결론 선택 비활성", async () => {
     const { ExecuteForm } = await import("../../web/components/ExecuteForm.tsx");

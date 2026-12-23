@@ -463,3 +463,57 @@ describe("적대적 리뷰 회귀 2", () => {
     expect(changesView(rec.meta, rec.events)!.review.status).toBe("partial");
   });
 });
+
+describe("적대적 리뷰 회귀 5", () => {
+  it("토론 결론만으로 시작해도 구현자·검토자 프롬프트에 결론이 들어간다 (세션에 스냅샷)", async () => {
+    const s = setup();
+    const { id, hashes } = await planned(s, { requirement: "", conclusion: "결론: b는 반드시 3이어야 한다", fromSessionId: "disc1" });
+    expect((await s.store.get(id))!.meta.execution).toMatchObject({ requirement: "", conclusion: "결론: b는 반드시 3이어야 한다" });
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const implPrompt = s.claude.calls.find((c) => c.execution?.role === "implementer")!.prompt;
+    const reviewPrompt = s.codex.calls.find((c) => c.execution?.role === "reviewer")!.prompt;
+    for (const p of [implPrompt, reviewPrompt]) expect(p).toContain("결론: b는 반드시 3이어야 한다");
+  });
+
+  it("다시 계획: 저장된 입력으로 새 세션을 만든 뒤에야 기존 계획을 거부", async () => {
+    const s = setup();
+    const { id } = await planned(s, { requirement: "", conclusion: "결론 X", fromSessionId: "disc1" });
+    const { id: next } = await s.manager.replan(id);
+    await idle(s);
+    expect(next).not.toBe(id);
+    expect((await s.store.get(id))!.meta.status).toBe("stopped");
+    const n = (await s.store.get(next))!;
+    expect(n.meta.status).toBe("awaiting_approval");
+    expect(n.meta.execution).toMatchObject({ projectDir: env.src, conclusion: "결론 X", fromSessionId: "disc1" });
+    expect(n.meta.participants.map((p) => p.agentId)).toEqual(["claude", "codex"]);
+  });
+
+  it("다시 계획의 새 세션 생성이 실패하면 기존 계획은 승인 대기 그대로", async () => {
+    const s = setup();
+    const { id } = await planned(s);
+    const spy = vi.spyOn(s.store, "create").mockRejectedValueOnce(new Error("디스크 가득"));
+    await expect(s.manager.replan(id)).rejects.toThrow("디스크 가득");
+    spy.mockRestore();
+    expect(s.manager.runningId()).toBeNull();
+    const rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("awaiting_approval");
+    expect(rec.events.some((e) => e.type === "phase" && e.phase === "discarded")).toBe(false);
+  });
+
+  it("구현 전 고정이 실패해도(사본만 있음) 폐기로 사본을 지울 수 있다", async () => {
+    const { symlinkSync } = await import("node:fs");
+    const s = setup({ impl: (input) => { symlinkSync("/etc/hosts", join(input.cwd, "bad-link")); return [{ type: "final", text: "구현함" }]; } });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const rec = (await s.store.get(id))!;
+    expect(rec.events.some((e) => e.type === "workspace_ready")).toBe(true);
+    expect(rec.events.some((e) => e.type === "changes_ready")).toBe(false);
+    const ws = executionPaths(env.root, id).workspace("a");
+    expect(existsSync(ws)).toBe(true);
+    await s.manager.discard(id);
+    expect(existsSync(ws)).toBe(false);
+    expect(existsSync(executionPaths(env.root, id).run)).toBe(true);
+  });
+});

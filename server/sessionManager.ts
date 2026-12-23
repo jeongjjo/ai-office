@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import type { AgentAdapter, AgentConfig, CreateExecutionInput, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionStatus, StoredEvent } from "./types.ts";
+import type { AgentAdapter, AgentConfig, CreateExecutionInput, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "./types.ts";
 import { approvePlan, StaleApprovalError, transition } from "./execution/approval.ts";
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
@@ -217,36 +217,79 @@ export class SessionManager {
   async startExecution(input: CreateExecutionInput): Promise<{ id: string }> {
     if (this.closing) throw new ShuttingDownError();
     if (this.running) throw new BusyError();
+    const id = nanoid(10);
+    const run = this.occupy(id);
+    run.execute = true;
+    let prep: Awaited<ReturnType<SessionManager["createExecutionRecord"]>>;
+    try {
+      prep = await this.createExecutionRecord(id, input);
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+    this.launchPlanning(run, prep);
+    return { id };
+  }
+
+  /** 실행 세션 기록만 만든다 (자리는 호출자가 잡음). 계획 입력(requirement·conclusion)은 meta에 스냅샷 */
+  private async createExecutionRecord(id: string, input: CreateExecutionInput) {
     const projectDir = realpathSync(input.projectDir);
     const root = resolveStorageRoot({ root: this.deps.execRoot }, projectDir);
     if (this.deps.sessionsDir && within(projectDir, realish(this.deps.sessionsDir))) {
       throw new StorageRootError("세션 기록 폴더가 이 폴더 안에 있어 원본으로 쓸 수 없습니다 (comm 저장소 자신 또는 그 상위)");
     }
-    const { configs } = this.adaptersAndConfigs();
+    const { adapters, configs } = this.adaptersAndConfigs();
     const participants = assignSlots([{ agentId: input.implementer, role: "proposer" }, { agentId: input.reviewer, role: "critic" }], configs);
-    const id = nanoid(10);
     const workspaceDir = join(this.deps.workspaceRoot, id); // 계획 작성자 cwd (원본은 참고 폴더로만 읽음)
     const topic = input.requirement || "토론 결론 기반 구현";
-    const run = this.occupy(id);
+    await mkdir(workspaceDir, { recursive: true });
+    await this.deps.store.create({
+      id, topic, participants, rounds: 1, status: "running", createdAt: new Date().toISOString(), referenceDir: projectDir, mode: "execute",
+      execution: {
+        projectDir, root, requirement: input.requirement, ...(input.conclusion ? { conclusion: input.conclusion } : {}),
+        ...(input.fromSessionId ? { fromSessionId: input.fromSessionId } : {}),
+      },
+    });
+    return { id, root, projectDir, requirement: input.requirement, conclusion: input.conclusion, participants, adapters, configs, topic, workspaceDir };
+  }
+
+  private launchPlanning(run: Running, prep: Awaited<ReturnType<SessionManager["createExecutionRecord"]>>) {
     run.execute = true;
+    this.launch(run, (io) => runPlanning({ ...prep, timeoutMs: this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS }, io));
+  }
+
+  /**
+   * 다시 계획: 저장된 입력으로 새 세션 기록을 먼저 만들고, 그 뒤에 기존 계획을 거부한다 (생성이 실패하면 기존 계획은 승인 대기 그대로).
+   * 기존 세션 자리를 쥔 채로 진행하고, 놓는 즉시(await 없이) 새 세션 자리를 잡아 다른 시작이 끼지 못한다.
+   */
+  async replan(id: string): Promise<{ id: string }> {
+    const { run, rec, exec } = await this.occupyExecution(id);
+    let prep: Awaited<ReturnType<SessionManager["createExecutionRecord"]>>;
     try {
-      await mkdir(workspaceDir, { recursive: true });
-      await this.deps.store.create({
-        id, topic, participants, rounds: 1, status: "running", createdAt: new Date().toISOString(), referenceDir: projectDir,
-        mode: "execute", execution: { projectDir, root, ...(input.fromSessionId ? { fromSessionId: input.fromSessionId } : {}) },
+      this.assertPending(rec);
+      const [impl, rev] = rec.meta.participants;
+      prep = await this.createExecutionRecord(nanoid(10), {
+        requirement: exec.requirement ?? rec.meta.topic, projectDir: exec.projectDir, implementer: impl!.agentId, reviewer: rev!.agentId,
+        ...(exec.conclusion ? { conclusion: exec.conclusion } : {}), ...(exec.fromSessionId ? { fromSessionId: exec.fromSessionId } : {}),
       });
-    } catch (e) {
+      try {
+        await this.finishRequested(run, "stopped", [{ type: "phase", phase: "discarded" }]);
+      } catch (e) {
+        // 기존 계획 거부를 저장하지 못했다 → 새 세션은 띄우지 않고 실패로 닫는다 (기존은 승인 대기 그대로)
+        await this.deps.store.finish(prep.id, "failed").catch((err) => console.error("[exec] 다시 계획 정리 실패", err));
+        throw e;
+      }
+    } finally {
       this.release(run);
-      throw e;
     }
-    const { adapters } = this.adaptersAndConfigs();
-    this.launch(run, (io) =>
-      runPlanning({
-        id, root, projectDir, requirement: input.requirement, conclusion: input.conclusion, participants, adapters, configs, topic, workspaceDir,
-        timeoutMs: this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
-      }, io),
-    );
-    return { id };
+    this.launchPlanning(this.occupy(prep.id), prep);
+    return { id: prep.id };
+  }
+
+  private assertPending(rec: SessionRecord) {
+    if (rec.meta.status !== "awaiting_approval") throw new ExecStateError("승인 대기 중인 세션이 아닙니다");
+    if (planOf(rec.events)?.approved) throw new ExecStateError("이미 승인된 계획입니다");
+    if (isDiscarded(rec.events)) throw new ExecStateError("이미 거부된 계획입니다");
   }
 
   /** 실행 세션 요청 공통: 자리를 동기로 잡고(동시 요청 중 최초 하나만), 기록을 읽어 실행 세션인지 확인 */
@@ -297,7 +340,7 @@ export class SessionManager {
       const { adapters, configs } = this.adaptersAndConfigs();
       this.launch(run, (io) =>
         runImplementation({
-          id, root: exec.root, projectDir: exec.projectDir, requirement: rec.meta.topic, participants: rec.meta.participants, adapters, configs,
+          id, root: exec.root, projectDir: exec.projectDir, requirement: exec.requirement ?? rec.meta.topic, ...(exec.conclusion ? { conclusion: exec.conclusion } : {}), participants: rec.meta.participants, adapters, configs,
           timeoutMs: this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS, implementTimeoutMs: this.deps.implementTimeoutMs ?? DEFAULT_IMPLEMENT_TIMEOUT_MS,
           approval, plan: p.plan,
         }, io),
@@ -323,9 +366,7 @@ export class SessionManager {
   async reject(id: string): Promise<void> {
     const { run, rec } = await this.occupyExecution(id);
     try {
-      if (rec.meta.status !== "awaiting_approval") throw new ExecStateError("승인 대기 중인 세션이 아닙니다");
-      if (planOf(rec.events)?.approved) throw new ExecStateError("이미 승인된 계획입니다");
-      if (isDiscarded(rec.events)) throw new ExecStateError("이미 거부된 계획입니다");
+      this.assertPending(rec);
       // discarded와 종료를 한 번에 저장: 사이에서 죽으면 "승인 대기 + 거부 기록"이 남아 다시 승인될 수 있었다
       await this.finishRequested(run, "stopped", [{ type: "phase", phase: "discarded" }]);
     } finally {

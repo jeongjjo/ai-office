@@ -305,6 +305,21 @@ export function buildApp(deps: {
     }
   });
 
+  // 다시 계획: 저장된 입력으로 새 세션을 만든 뒤 기존 계획 거부 (CLI 상태를 먼저 확인해 새 계획이 바로 실패하지 않게)
+  app.post<{ Params: { id: string } }>("/api/sessions/:id/plan/replan", async (req, reply) => {
+    const rec = await store.get(req.params.id);
+    if (!rec) return reply.code(404).send({ error: "세션을 찾을 수 없습니다" });
+    const down = await recheck(rec.meta.participants.map((p) => p.agentId));
+    if (down) return reply.code(400).send({ error: down });
+    try {
+      return await manager.replan(req.params.id);
+    } catch (e) {
+      if (e instanceof ShuttingDownError) return reply.code(503).send({ error: e.message });
+      if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message });
+      return execConflict(reply, e) ?? reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
   app.post<{ Params: { id: string } }>("/api/sessions/:id/plan/reject", async (req, reply) => {
     try {
       await manager.reject(req.params.id);

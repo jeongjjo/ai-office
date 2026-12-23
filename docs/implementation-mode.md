@@ -157,6 +157,7 @@ sequenceDiagram
 | `POST /api/sessions` `{ mode: "execute", requirement, projectDir, implementer, reviewer, fromSessionId? }` | 계획 단계 시작 → `awaiting_approval`. 400: 요구사항·결론 둘 다 없음, 4000자 초과, 폴더 아님, 저장 루트 겹침, **세션 기록 폴더가 원본 안(comm 자신)**, 구현자가 Claude CLI가 아님, 검토자가 CLI가 아님, 결론 없는 토론. `writable`은 읽지 않는다 |
 | `POST /api/sessions/:id/plan/approve` `{ planHash, baselineHash }` | 요청 해시를 계획 때 저장값과 대조한 뒤 재계산해 구현 시작. 409: 해시 불일치(바뀐 원본의 최신 해시를 보내도)(`paths` = 바뀐 원본 경로), 승인 대기 아님, 이미 승인, 실행 중·삭제 중. 500: 승인 저장 실패(대기 상태 복원) |
 | `POST /api/sessions/:id/plan/reject` | `phase discarded` + `stopped` |
+| `POST /api/sessions/:id/plan/replan` | 저장된 입력(`meta.execution.requirement`·`conclusion`)으로 새 세션을 만든 뒤 기존 계획 거부 → `{id}`. 생성 실패면 기존은 승인 대기 그대로 |
 | `GET /api/sessions/:id/changes` | `ChangesView`: 파일별 diff·계획 밖 표시, `tampered`(기준 스냅샷·사본 재스캔), 리뷰 상태 `ok`·`partial`(부분 리뷰: diff가 검토 상한에서 잘림)·`none`(리뷰 없음)·`invalid`(리뷰 무효)·`unstructured`(구조화 실패), `sourceWarning`, `discarded`. 고정 전에 끝났으면 404 |
 | `POST /api/sessions/:id/apply` | 적용 (P3) |
 | `POST /api/sessions/:id/discard` | 사본만 삭제(소유 표시 확인), `runs/<id>` 보존. 409: 진행 중·승인 대기·이미 폐기. 500: 소유 표시 불일치(경로 표시) |

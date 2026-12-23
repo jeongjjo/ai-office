@@ -67,5 +67,6 @@ export async function approvePlan(id: string, hashes: { planHash: string; baseli
   throw new ApprovalError(body.error ?? `HTTP ${r.status}`, r.status, body.paths ?? []);
 }
 export const rejectPlan = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/plan/reject`).then((r) => json<{ ok: true }>(r)).then(() => undefined);
+export const replanPlan = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/plan/replan`).then((r) => json<{ id: string }>(r));
 export const fetchChanges = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/changes`).then((r) => json<ChangesView>(r));
 export const discardExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/discard`).then((r) => json<{ ok: true }>(r)).then(() => undefined);

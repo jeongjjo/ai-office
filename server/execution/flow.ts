@@ -26,6 +26,7 @@ interface FlowBase {
   root: string; // 외부 저장 루트 (resolveStorageRoot 결과)
   projectDir: string; // 원본 실경로
   requirement: string;
+  conclusion?: string; // 토론 결론 (계획·구현·검토 모두 같은 값)
   participants: Participant[]; // [구현자(proposer), 검토자(critic)]
   adapters: Record<string, AgentAdapter>;
   configs: AgentConfig[];
@@ -39,7 +40,7 @@ const failText = (r: Exclude<TurnResult, { kind: "ok" }>, timeoutMs: number) =>
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** 계획 작성: 원본을 앞뒤로 스캔해 계획 중 원본이 바뀌면 실패. 성공하면 awaiting_approval */
-export async function runPlanning(c: FlowBase & { conclusion?: string; workspaceDir: string; topic: string }, io: FlowIO): Promise<Result> {
+export async function runPlanning(c: FlowBase & { workspaceDir: string; topic: string }, io: FlowIO): Promise<Result> {
   const { emit, signal } = io;
   const [planner] = c.participants as [Participant];
   emit({ type: "session_start", topic: c.topic, participants: c.participants, rounds: 1, referenceDir: c.projectDir, mode: "execute" });
@@ -120,7 +121,7 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     emit({ type: "turn_start", slotId: impl.slotId, agentId: impl.agentId, round: ROUND.implement, role: impl.role });
     const r = await runTurn({
       adapter: c.adapters[impl.agentId], agentId: impl.agentId, slotId: impl.slotId, signal, timeoutMs: c.implementTimeoutMs, emit,
-      input: (s) => buildRoleInput({ role: "implementer", agent: cfg(impl.agentId), prompt: buildImplementPrompt(c.requirement, c.plan), systemPrompt: IMPLEMENTER_SYSTEM, signal: s, workspace: ws }),
+      input: (s) => buildRoleInput({ role: "implementer", agent: cfg(impl.agentId), prompt: buildImplementPrompt(c.requirement, c.plan, c.conclusion), systemPrompt: IMPLEMENTER_SYSTEM, signal: s, workspace: ws }),
     });
     // 성공·실패 모두 지금 사본을 고정해 남긴다 (실패·중지면 부분 diff)
     // shortcut: 중지·타임아웃이면 CLI 종료(SIGTERM→KILL 유예)를 기다리지 않고 고정한다 → 그 몇 초 사이 쓰기는 "변조" 경고로 보인다. 거짓 경고가 문제 되면 runTurn이 어댑터 종료를 기다리게
@@ -138,7 +139,7 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     emit({ type: "turn_start", slotId: reviewer.slotId, agentId: reviewer.agentId, round: ROUND.review, role: reviewer.role });
     const rv = await runTurn({
       adapter: c.adapters[reviewer.agentId], agentId: reviewer.agentId, slotId: reviewer.slotId, signal, timeoutMs: c.timeoutMs, emit,
-      input: (s) => buildRoleInput({ role: "reviewer", agent: cfg(reviewer.agentId), prompt: buildReviewPrompt(c.requirement, c.plan, frozen.diff, frozen.files), systemPrompt: REVIEWER_SYSTEM, signal: s, candidate: frozen }),
+      input: (s) => buildRoleInput({ role: "reviewer", agent: cfg(reviewer.agentId), prompt: buildReviewPrompt(c.requirement, c.plan, frozen.diff, frozen.files, c.conclusion), systemPrompt: REVIEWER_SYSTEM, signal: s, candidate: frozen }),
     }).catch((e): TurnResult => ({ kind: "error", message: msg(e) }));
     if (rv.kind === "aborted") return { status: "stopped" };
     if (rv.kind === "ok" && rv.text.trim()) {

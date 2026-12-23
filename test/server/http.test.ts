@@ -735,6 +735,21 @@ describe("실행 모드 HTTP", () => {
     x.env.cleanup();
   });
 
+  it("다시 계획: 새 세션 id를 주고 기존은 stopped, 없는 세션 404, 두 번째는 409", async () => {
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const res = await post(`/api/sessions/${id}/plan/replan`);
+    expect(res.statusCode).toBe(200);
+    const next = res.json().id;
+    await waitFor(() => x.manager.runningId() === null);
+    expect((await x.store.get(id))!.meta.status).toBe("stopped");
+    expect((await x.store.get(next))!.meta.status).toBe("awaiting_approval");
+    expect((await post(`/api/sessions/${id}/plan/replan`)).statusCode).toBe(409);
+    expect((await post(`/api/sessions/nope/plan/replan`)).statusCode).toBe(404);
+    x.env.cleanup();
+  });
+
   it.each([
     ["요구사항·결론 없음", { requirement: " " }],
     ["요구사항 4001자", { requirement: "가".repeat(4001) }],
