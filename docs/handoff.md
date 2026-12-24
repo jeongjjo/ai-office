@@ -49,7 +49,7 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **탈출 경로 실측(2026-12-24, `scripts/probe-escape.ts`)**: pass. 프로필에 mach·signal·unix 소켓 차단을 더했다(implementation-mode §6 "탈출 경로 실측"). 사용자 결정 두 가지: `launchctl print` 수용, TMPDIR은 짧은 `/private/tmp/comm-XXXXXX`. C 도우미 실측으로 이어졌다(아래).
 
-**C 도우미 실측(2026-12-24, `scripts/probe-reap.ts`, `scripts/probe/sbreap.c`, PR #18 머지)**: pass. `sandbox_check`로 분리된 자손을 빠짐없이 찾았고, 정리 뒤 잔존 0, 오인 종료 0, 판정 불가 0이었다. 탐침 바꿔치기도 막았다. `(deny default)` 바탕(`--deny-default`)에서도 세 실측이 모두 pass다(implementation-mode §6 "C 도우미 실측"·"`(deny default)` 실측"). PR2a 계획에서 정할 것은 세 가지다. 바탕 선택(권고: deny default), 도우미 빌드·배포, 탐침 바꿔치기가 계속될 때의 처리. 그다음 `/comm` 스킬 PR(아래), PR2a 계획 순이다.
+**C 도우미 실측(2026-12-24, `scripts/probe-reap.ts`, `server/execution/check/sbreap.c`, PR #18 머지)**: pass. `sandbox_check`로 분리된 자손을 빠짐없이 찾았고, 정리 뒤 잔존 0, 오인 종료 0, 판정 불가 0이었다. 탐침 바꿔치기도 막았다. `(deny default)` 바탕(`--deny-default`)에서도 세 실측이 모두 pass다(implementation-mode §6 "C 도우미 실측"·"`(deny default)` 실측"). PR2a 계획에서 정할 것은 세 가지다. 바탕 선택(권고: deny default), 도우미 빌드·배포, 탐침 바꿔치기가 계속될 때의 처리. 그다음 `/comm` 스킬 PR(아래), PR2a 계획 순이다.
 
 **CLI↔comm 연동 설계 확정(2026-12-24)**: [discussions/2026-12-24-cli-comm-integration.md](discussions/2026-12-24-cli-comm-integration.md). CLI 스킬 `/comm`과 `scripts/comm-discuss.ts`(preview·start·wait)로 만들고, 서버는 바꾸지 않는다. 구현 시점은 **C 도우미 실측 뒤, PR2a 계획 전**이다(사용자 결정). `main`에서 별도 브랜치로 진행한다.
 

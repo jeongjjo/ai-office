@@ -1,5 +1,5 @@
 /**
- * P3 PR2a 선행 실측: 샌드박스 밖 C 도우미(scripts/probe/sbreap.c, 비공개 API sandbox_check)로 분리된 자손을 식별·정리할 수 있는지 (사용량 없음, CLI 호출 없음).
+ * P3 PR2a 선행 실측: 샌드박스 밖 C 도우미(server/execution/check/sbreap.c, 비공개 API sandbox_check)로 분리된 자손을 식별·정리할 수 있는지 (사용량 없음, CLI 호출 없음).
  *   npx tsx scripts/probe-reap.ts [--keep] [--deny-default]
  * 결과: data/probe/reap-<ts>/result.json. 체크리스트: docs/discussions/2026-12-24-p3-pr2a.md "추가 실측 체크리스트"의 자손 항목.
  * 도우미는 실행마다 clang으로 빌드한다(실측용. 최종 빌드·배포 방식은 PR2a 계획에서 정한다).
@@ -30,7 +30,7 @@ const check = (id: string, ok: boolean, detail?: unknown) => { checks.push({ id,
 
 // 1. 도우미 빌드
 const HELPER = join(base, "sbreap");
-const build = spawnSync("/usr/bin/clang", ["-O2", "-Wall", "-Wextra", "-Werror", "-o", HELPER, join(REPO, "scripts/probe/sbreap.c")], { encoding: "utf8" });
+const build = spawnSync("/usr/bin/clang", ["-O2", "-Wall", "-Wextra", "-Werror", "-o", HELPER, join(REPO, "server/execution/check/sbreap.c")], { encoding: "utf8" });
 if (build.status !== 0) { console.error("도우미 빌드 실패 (Xcode 명령줄 도구 필요):", build.stderr || build.error); process.exit(1); }
 
 /** 시험 자손이 실행하는 스크립트: PID·시작 시각을 기록하고 mode대로 남는다 (exec해도 PID·시작 시각은 그대로) */

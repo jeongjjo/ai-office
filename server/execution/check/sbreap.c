@@ -1,7 +1,9 @@
 /*
- * P3 PR2a 선행 실측용 자손 정리 도우미 (샌드박스 밖에서 실행). 빌드: scripts/probe-reap.ts가 clang으로 만든다(실측용).
+ * P3 PR2a 테스트 실행 자손 정리 도우미 (샌드박스 밖에서 실행). 빌드: server/execution/check/helper.ts가 첫 사용 때 저장 루트 bin/에 만든다.
  *   sbreap scan <home-probe> <sibling-probe>   한 번 훑어 pid마다 분류를 JSON 줄로 출력
  *   sbreap reap <home-probe> <sibling-probe>   자손을 STOP → 재확인(분류·시작 시각) → KILL, 연속 3회 0개까지 반복
+ *   sbreap watch <home-probe> <sibling-probe>  탐침을 만들고 {"event":"ready"} → stdin에 "reap\n"이 오거나 EOF(서버 사망)면
+ *                                              탐침을 다시 만든 뒤 reap (reap 전 바꿔치기는 복구, reap 중 바꿔치기는 4)
  * 자손 = 비공개 API sandbox_check로 home-probe 쓰기 허용 + sibling-probe 쓰기 거부인 프로세스(가설, PR2a 토론 결론).
  * 탐침은 존재하는 파일이어야 한다: 없는 경로는 샌드박스와 무관하게 항상 거부(1)로 나온다(실측).
  * home은 테스트가 쓸 수 있으므로 시작할 때 탐침을 새로 만들고(링크 거부) 라운드마다 lstat inode가 그대로인지 본다. 바뀌면 판정을 믿지 않는다(4).
@@ -64,11 +66,7 @@ static int probes_ok(struct stat *a, struct stat *b) {
   *a = x; *b = y; return 1;
 }
 
-int main(int argc, char **argv) {
-  if (argc != 4 || (strcmp(argv[1], "scan") && strcmp(argv[1], "reap"))) { fprintf(stderr, "usage: sbreap scan|reap <home-probe> <sibling-probe>\n"); return 64; }
-  int reap = !strcmp(argv[1], "reap");
-  home = argv[2]; sib = argv[3]; skew = getenv("SBREAP_TEST_SKEW") != NULL;
-  setvbuf(stdout, NULL, _IOLBF, 0);
+static int reap_loop(int reap) {
   struct stat hs = {0}, ss = {0};
   if (!fresh(home) || !fresh(sib) || !probes_ok(&hs, &ss)) { printf("{\"event\":\"probe_bad\"}\n"); return 4; }
   int indeterminate = 0, zero = 0;
@@ -122,4 +120,22 @@ int main(int argc, char **argv) {
     usleep(20000);
   }
   return 3;
+}
+
+int main(int argc, char **argv) {
+  if (argc != 4 || (strcmp(argv[1], "scan") && strcmp(argv[1], "reap") && strcmp(argv[1], "watch"))) { fprintf(stderr, "usage: sbreap scan|reap|watch <home-probe> <sibling-probe>\n"); return 64; }
+  home = argv[2]; sib = argv[3]; skew = getenv("SBREAP_TEST_SKEW") != NULL;
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  if (!strcmp(argv[1], "watch")) {
+    struct stat hs = {0}, ss = {0};
+    if (!fresh(home) || !fresh(sib) || !probes_ok(&hs, &ss)) { printf("{\"event\":\"probe_bad\"}\n"); return 4; }
+    printf("{\"event\":\"ready\"}\n");
+    char buf[16];
+    for (;;) { /* "reap\n"·EOF·오류 모두 정리 시작 (서버가 죽으면 EOF) */
+      ssize_t n = read(0, buf, sizeof buf);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0 || memchr(buf, '\n', (size_t)n)) break;
+    }
+  }
+  return reap_loop(strcmp(argv[1], "scan") != 0);
 }
