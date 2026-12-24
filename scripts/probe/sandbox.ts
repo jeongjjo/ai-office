@@ -16,7 +16,8 @@ export function profile(p: ProfilePaths & { allowLocalhost?: boolean; omit?: Rul
   const rules: Record<Rule, string> = {
     "file-write": `(deny file-write* (subpath "/"))\n(allow file-write* ${inside} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
     "home-read": `(deny file-read-data (subpath ${q(p.realHome)}))\n(allow file-read-data ${inside} (subpath ${q(p.nodePrefix)}))`,
-    unix: `(deny network-outbound (remote unix-socket))\n(allow network-outbound (remote unix-socket ${inside}))`,
+    // remote unix-socket 안에 경로 필터를 여러 개 넣으면 첫 번째만 먹는다(실측) → 경로마다 한 줄
+    unix: [`(deny network-outbound (remote unix-socket))`, ...[p.copy, p.home, p.tmp].map((d) => `(allow network-outbound (remote unix-socket (subpath ${q(d)})))`)].join("\n"),
     net: `(deny network-outbound (remote ip "*:*"))`,
     localhost: `(${p.allowLocalhost || p.omit === "localhost" ? "allow" : "deny"} network-outbound (remote ip "localhost:*"))`,
     mach: `(deny mach-lookup)\n(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))`,

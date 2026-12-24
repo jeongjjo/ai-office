@@ -192,13 +192,14 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
   - **프로필에 더한 규칙**:
     - `(deny mach-lookup)` + libinfo만 허용(`com.apple.system.opendirectoryd.libinfo`, Node `os.userInfo`가 씀).
     - `(deny signal)` + `(allow signal (target same-sandbox))`.
-    - unix 소켓은 사본·임시 HOME·TMPDIR만 허용한다. 이 규칙은 IP 규칙보다 **앞에** 둔다. 뒤에 두면 TCP까지 막힌다(실측).
+    - unix 소켓은 사본·임시 HOME·TMPDIR만 허용한다. 이 규칙은 IP 규칙보다 **앞에** 둔다. 뒤에 두면 TCP까지 막힌다(실측). 허용은 **경로마다 한 줄**로 쓴다. `(remote unix-socket (subpath a) (subpath b))`처럼 여러 개를 넣으면 첫 번째만 적용된다(실측).
     - 이 규칙들을 넣고 `probe-sandbox`를 다시 돌려도 pass였다(typecheck 0, test 실패 21개 모두 정책 원인).
   - **SBPL `localhost`의 범위**: `::1`과 이 컴퓨터 LAN 주소까지 포함한다(실측).
   - **느슨한 프로필의 조건**: `(allow default)`만 있는 프로필은 샌드박스가 없는 것처럼 동작해서, 중첩 `sandbox-exec`까지 된다. 그래서 느슨한 프로필에는 무관한 deny를 하나 둔다.
-  - **남은 2건(사용자 결정 대기)**:
-    - ① `launchctl print gui/$UID`가 된다(launchd 상태 읽기). 바꾸는 조작은 모두 거부된다. 막는 후보 `(deny process-info*)`는 Node까지 깬다.
-    - ② 임시 TMPDIR 경로(실측 126바이트)가 unix 소켓 경로 한도 104바이트를 넘는다. TMPDIR에 소켓을 만드는 테스트는 EPERM이 아니라 EINVAL로 실패한다. 그래서 정책 원인으로 짝지어지지 않는다.
+  - **사용자 결정 2건(2026-12-24)**:
+    - ① **`launchctl print gui/$UID`는 수용한다**: 샌드박스 안에서 launchd 상태 읽기가 된다. 바꾸는 조작은 모두 거부된다. 막는 후보 `(deny process-info*)`는 Node까지 깬다. 판정은 `accepted`다.
+    - ② **TMPDIR은 짧은 경로를 쓴다**: 저장 루트 아래 TMPDIR(실측 126바이트)은 unix 소켓 경로 한도 104바이트를 넘는다. 거기에 소켓을 만드는 테스트는 EINVAL로 실패해서 정책 원인으로 짝지어지지 않는다. 실행마다 `/private/tmp/comm-XXXXXX`(`mkdtemp`)를 만들고, 그 폴더만 쓰기·소켓을 허용하고, 끝나면 지운다. PR2a의 `<runId>/tmp`는 이 경로로 바꾼다. 소유 표시와 재시작 정리도 이 위치를 같이 봐야 한다(PR2a 계획에서 정함).
+  - **최종 재실측**: 두 실측 모두 **pass**다. `probe-escape`는 19개가 blocked·allowed고 1개(`launchctl print`)가 accepted다. 짧은 TMPDIR 소켓은 허용됐다. `probe-sandbox`는 typecheck 0이고, test 실패 21개가 모두 정책 원인이다.
 - PR3 메모: 정책 차단 실패도 `failed`라 PR3 대상이 된다. `policyHint`가 있는 실패를 PR3에서 어떻게 다룰지는 PR3에서 정한다.
 
 ### 6.1 수정 1회 (P3 PR3)

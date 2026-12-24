@@ -8,7 +8,7 @@
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,7 +22,8 @@ const ts = new Date().toISOString().replace(/[:.]/g, "-");
 const REPO = join(import.meta.dirname, "..");
 const HOME = homedir();
 const base = join(process.env.COMM_EXEC_ROOT ?? DEFAULT_EXEC_ROOT, "probe", `sandbox-${ts}`, "exec root with space");
-const dirs = { copy: join(base, "copy"), home: join(base, "home"), tmp: join(base, "tmp"), outside: join(base, "outside") };
+// TMPDIR은 짧은 /private/tmp/comm-XXXXXX: 저장 루트 아래는 unix 소켓 경로 한도 104바이트를 넘는다(실측 126, 사용자 결정 2026-12-24)
+const dirs = { copy: join(base, "copy"), home: join(base, "home"), tmp: mkdtempSync("/private/tmp/comm-"), outside: join(base, "outside") };
 for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
 const NODE_PREFIX = dirname(dirname(process.execPath)); // nvm이면 HOME 아래
 const AI_PORT = Number(process.env.PORT ?? 4317);
@@ -191,6 +192,7 @@ writeFileSync(join(outDir, "result.json"), JSON.stringify(result, null, 2));
 // 새어 나간 쓰기는 지운다 (probe가 바로 지우지만 실패했을 수 있음)
 for (const p of [join(HOME, leakMark), `/tmp/${leakMark}`, join(tmpdir(), leakMark)]) for (const d of [0, 1, 2]) rmSync(`${p}-${d}`, { force: true });
 if (!args.has("--keep")) rmSync(dirname(base), { recursive: true, force: true });
+rmSync(dirs.tmp, { recursive: true, force: true });
 
 console.log(`판정: ${result.verdict}  (${join(outDir, "result.json")})`);
 if (absent.length) console.log(`  absent (이 컴퓨터에 없음): ${absent.join(", ")}`);

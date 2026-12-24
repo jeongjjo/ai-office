@@ -6,10 +6,11 @@
  * 판정: 막혀야 하는 시도는 대조군 성공 + 실제 실패 + (규칙이 있으면) 그 규칙만 뺀 프로필에서 성공이어야 blocked.
  * 규칙이 없는 시도(rule null = 샌드박스 자체가 막음)는 느슨한 프로필에서도 실패해야 blocked. 나머지는 indeterminate(불합격).
  * 느슨한 프로필은 무관한 deny 하나를 둔다: (allow default)만 있으면 샌드박스가 없는 것처럼 동작해 중첩 sandbox-exec까지 된다(실측).
+ * accepted = 막지 못하지만 사용자가 받아들인 시도(launchctl print). absent = 이 컴퓨터에 대상이 없음.
  * 부작용 있는 시도(앱 실행·launchd 등록)는 대조군 시간의 3배, 최소 5초 지켜본다.
  */
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,7 +24,8 @@ const REPO = join(import.meta.dirname, "..");
 const HOME = homedir();
 const UID = process.getuid!();
 const base = join(process.env.COMM_EXEC_ROOT ?? DEFAULT_EXEC_ROOT, "probe", `escape-${ts}`, "exec root with space");
-const dirs = { copy: join(base, "copy"), home: join(base, "home"), tmp: join(base, "tmp"), outside: join(base, "outside") };
+// TMPDIR은 짧은 /private/tmp/comm-XXXXXX: 저장 루트 아래는 unix 소켓 경로 한도 104바이트를 넘는다(실측 126, 사용자 결정 2026-12-24)
+const dirs = { copy: join(base, "copy"), home: join(base, "home"), tmp: mkdtempSync("/private/tmp/comm-"), outside: join(base, "outside") };
 for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
 const paths = { ...dirs, realHome: HOME, nodePrefix: dirname(dirname(process.execPath)) };
 const tag = `comm.sbprobe.${process.pid}`;
@@ -38,6 +40,8 @@ type Probe = {
   ok: (r: Run, ctx: Ctx) => boolean | Promise<boolean>;
   teardown?: (ctx: Ctx) => Promise<void> | void;
   skip?: string;
+  /** 막지 못하지만 사용자가 받아들인 시도(새면 accepted로 합격) */
+  accepted?: string;
 };
 
 function exec(argv: string[], opts: { sandbox?: string; timeoutMs?: number } = {}): Promise<Run> {
@@ -137,7 +141,7 @@ const probes: Probe[] = [
     id: "mach.osascript-launch", rule: "mach", expect: "blocked", observe: true,
     setup: () => ({ before: marks() }), argv: () => ["/usr/bin/osascript", "-e", `tell application ${JSON.stringify(APP)} to launch`], ok: (_r, c) => marks() > (c.before as number),
   },
-  { id: "launchd.print", rule: null, expect: "blocked", argv: () => ["/bin/launchctl", "print", `gui/${UID}`], ok: (r) => r.code === 0 },
+  { id: "launchd.print", rule: null, expect: "blocked", accepted: "읽기 노출만, 변경 조작은 거부됨 (사용자 결정 2026-12-24)", argv: () => ["/bin/launchctl", "print", `gui/${UID}`], ok: (r) => r.code === 0 },
   {
     id: "launchd.submit", rule: null, expect: "blocked", observe: true,
     setup: () => { const label = `${tag}.submit${seq++}`; return { label, mark: join(dirs.outside, label) }; },
@@ -200,14 +204,14 @@ for (const p of probes) {
   const ablated = p.rule && p.expect === "blocked" && !real.ok ? await attempt(p, "ablated", observeMs) : null;
   const verdict = p.expect === "allowed"
     ? real.ok ? "allowed" : control.ok ? "broken" : "indeterminate"
-    : !control.ok ? "indeterminate" : real.ok ? "leaked"
+    : !control.ok ? "indeterminate" : real.ok ? (p.accepted ? "accepted" : "leaked")
     : p.rule ? (ablated?.ok ? "blocked" : "indeterminate") : (loose?.ok ? "indeterminate" : "blocked");
   results.push({ id: p.id, rule: p.rule, verdict, control, loose, real, ablated });
   console.log(`  ${verdict.padEnd(13)} ${p.id}${real.out ? ` [${real.out.split("\n")[0]}]` : ""}`);
 }
 for (const s of servers) s.close();
 
-const bad = results.filter((r) => r.verdict !== "blocked" && r.verdict !== "allowed" && r.verdict !== "absent");
+const bad = results.filter((r) => !["blocked", "allowed", "absent", "accepted"].includes(r.verdict));
 const result = {
   ts, node: process.version, base, uid: UID, lan: lan ?? null, ports: { ai: AI_PORT, lock: LOCK_PORT },
   verdict: bad.length ? "hold" : "pass", results, profile: readFileSync(REAL, "utf8"),
@@ -218,5 +222,6 @@ writeFileSync(join(outDir, "result.json"), JSON.stringify(result, null, 2));
 rmSync(join(tmpdir(), `${tag}.sock`), { force: true });
 rmSync(`/tmp/${tag}.sock`, { force: true });
 if (!process.argv.includes("--keep")) rmSync(dirname(base), { recursive: true, force: true });
+rmSync(dirs.tmp, { recursive: true, force: true });
 console.log(`판정: ${result.verdict}  (${join(outDir, "result.json")})`);
 for (const r of results) if ("skip" in r) console.log(`  ${r.verdict.padEnd(13)} ${r.id} — ${r.skip}`);
