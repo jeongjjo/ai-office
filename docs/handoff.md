@@ -57,7 +57,9 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **P3 PR2a 구현(2026-12-24, `feat/p3-pr2a`)**: `server/execution/check/`에 `checkDeps`·`prepareCheckCopy`·`selfCheck`·`runCheck`·`reapStaleChecks`와 도우미 `watch` 모드를 만들었다(implementation-mode §6 "PR2a 계획 결정·구현"). API·화면은 아직 없다. 다음은 PR2b다(승인 해시·상태·재시작 연결·API·화면).
 
-**P3 PR2b 구현(2026-12-24, `feat/p3-pr2b`)**: 승인 해시·`checks_start`/`checks_end`·실행 자리·재시작 정리(`recoverChecks`)·API·화면(`ChecksSection`)·적용 면제 연동을 만들었고, 미룬 minor M4~M7도 넣었다(implementation-mode §6 "PR2b 결정·구현"). 데모 서버에서 실제 샌드박스 실행·면제를 확인했고, `probe-reap --deny-default`·`probe-sandbox --deny-default` 회귀는 pass다. 다음은 README·데모·실측 사례 글이다(P3 PR3 수정 1회는 선택).
+**P3 PR2b 구현(2026-12-24, `feat/p3-pr2b`)**: 승인 해시·`checks_start`/`checks_end`·실행 자리·재시작 정리(`recoverChecks`)·API·화면(`ChecksSection`)·적용 면제 연동을 만들었고, 미룬 minor M4~M7도 넣었다(implementation-mode §6 "PR2b 결정·구현"). 데모 서버에서 실제 샌드박스 실행·면제를 확인했고, `probe-reap --deny-default`·`probe-sandbox --deny-default` 회귀는 pass다. 다음은 README·데모·실측 사례 글이다(P3 PR3 수정 1회는 선택). PR #21로 main에 머지했다(2026-12-24, Codex 적대적 리뷰 2회 5건 반영).
+
+**README·데모(2026-12-24, `feat/readme-demo`)**: README를 지금 기능·정책으로 다시 썼다. 데모 시나리오는 [demo.md](demo.md), 예제 프로젝트는 `scripts/demo-project/`다. 다음 후보는 실측 사례 글(포트폴리오용, 쓸지 미정)과 P3 PR3(수정 1회, 선택)이다.
 
 다른 후보(미정): 이미지 입력, 에이전트 터미널 패널.
 

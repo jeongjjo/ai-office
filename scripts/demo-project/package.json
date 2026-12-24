@@ -1,0 +1,9 @@
+{
+  "name": "demo-calc",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "node --check src/index.js",
+    "test": "node --test"
+  }
+}

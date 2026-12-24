@@ -1,20 +1,34 @@
 import { FakeAgent } from "./fake.ts";
 import { isConsensusPrompt, isSummaryPrompt } from "../orchestrator/prompts.ts";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLAN_PROMPT_PREFIX } from "../execution/prompts.ts";
 import type { AgentAdapter, AgentConfig, AgentEvent, AgentRunInput } from "../types.ts";
 
 const DEMO_PLAN = "## 목표\n데모 파일을 추가한다.\n\n## 변경할 파일\n- `comm-demo.txt`\n\n## 구현 단계\n1. 파일 작성\n\n## 검증 방법\n- 파일 내용 확인\n\n## 위험\n- 없음";
 
+/** 예제 프로젝트(scripts/demo-project, docs/demo.md): sub 추가 + 새 테스트 → 테스트 실행·면제까지 화면에서 이어진다 */
+const CALC = "src/calc.js";
+const CALC_PLAN = "## 목표\n계산 모듈에 뺄셈 `sub`를 추가한다.\n\n## 변경할 파일\n- `src/calc.js`\n- `test/sub.test.js`\n\n## 구현 단계\n1. `sub(a, b)` 추가·내보내기\n2. 테스트 추가\n\n## 검증 방법\n- `npm run typecheck`, `npm test`\n\n## 위험\n- 없음";
+const SUB_TEST = 'const test = require("node:test");\nconst assert = require("node:assert");\nconst { sub } = require("../src/index.js");\n\ntest("sub", () => assert.strictEqual(sub(5, 3), 2));\n';
+
 /** 실행 모드 데모: 계획 요청이면 섹션을 갖춘 계획, 구현자면 사본(cwd)에 파일을 쓰고, 검토자면 형식 맞춘 지적 한 줄 */
 function demoExecText(input: AgentRunInput): string | undefined {
-  if (input.prompt.startsWith(PLAN_PROMPT_PREFIX)) return DEMO_PLAN;
+  // 계획자는 원본을 참고 폴더로, 구현자·검토자는 사본을 작업 폴더로 본다
+  const calc = [input.referenceDir, input.execution?.workspaceDir].some((d) => d && existsSync(join(d, CALC)));
+  if (input.prompt.startsWith(PLAN_PROMPT_PREFIX)) return calc ? CALC_PLAN : DEMO_PLAN;
   if (input.execution?.role === "implementer") {
-    writeFileSync(join(input.execution.workspaceDir, "comm-demo.txt"), "데모 구현 결과\n");
+    const ws = input.execution.workspaceDir;
+    if (calc) {
+      const src = readFileSync(join(ws, CALC), "utf8").replace("module.exports = { add };", "function sub(a, b) {\n  return a - b;\n}\n\nmodule.exports = { add, sub };");
+      writeFileSync(join(ws, CALC), src);
+      writeFileSync(join(ws, "test", "sub.test.js"), SUB_TEST);
+      return "`src/calc.js`에 `sub`를 추가하고 `test/sub.test.js`를 만들었습니다.";
+    }
+    writeFileSync(join(ws, "comm-demo.txt"), "데모 구현 결과\n");
     return "`comm-demo.txt`를 추가했습니다.";
   }
-  if (input.execution?.role === "reviewer") return "- [low] comm-demo.txt:1 - 데모 지적: 내용이 짧다";
+  if (input.execution?.role === "reviewer") return calc ? "- [low] src/calc.js:5 - 데모 지적: 인자 타입 검사가 없다" : "- [low] comm-demo.txt:1 - 데모 지적: 내용이 짧다";
   return undefined;
 }
 

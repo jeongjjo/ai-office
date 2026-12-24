@@ -4,6 +4,9 @@
 
 ### 기능 추가
 
+- **README 재작성·데모 시나리오(`docs/demo.md`)·예제 프로젝트**
+  README는 토론 모드만 설명하고 있었다. 권한 한계도 옛 내용이었다(Codex가 폴더 밖을 읽는다 등, 지금은 권한 프로필로 홈 아래 차단). 실행·테스트·적용은 빠져 있었다. 그래서 사용법(토론·실행·테스트 실행·원본 적용), 권한·격리 정책과 알려진 한계, 실측 스크립트 표, 문서 지도로 다시 썼다. 데모는 `docs/demo.md`로 뺐다. 예제 프로젝트 `scripts/demo-project/`(의존성 없는 npm 계산 모듈 + 테스트)를 두고, `demoAdapter`는 이 프로젝트를 알아보면 `sub` 추가 + 새 테스트를 만들게 했다. 그래서 데모에서도 테스트 추가 표시·실제 샌드박스 테스트·면제 적용까지 이어진다. 다른 폴더에서는 기존처럼 `comm-demo.txt`를 만든다. 시나리오 회귀 `test/execution/demoProject.test.ts`, 스크린샷 `screenshots/demo-*.png`(데모 서버 + 헤드리스 Edge).
+
 - **P3 PR2b: 격리 테스트 실행 승인·상태·재시작 정리·API·화면**
   PR2a 실행기는 함수뿐이라 화면에서 테스트를 돌릴 수 없었고, 적용은 항상 "테스트 안 함" 확인을 받았다. 이제 변경 패널의 테스트 영역에서 실제 스크립트 본문과 pre/post 훅을 보고 `typecheck`·`test`를 돌린다(`ChecksSection`, `GET checks/preview`·`POST checks`(202)·`GET checks/:runId/log`). 승인은 `checkHash`(변경·후보 전체·의존성 해시·격리 정책 버전·스크립트)에 묶이고, 시작 때 다시 계산해 다르면 409다(`server/execution/check/status.ts`). 시작 기록 `checks_start`는 done 세션에 append하고, 끝은 `finishRequested(done, [checks_end])`로 저장한다. 자손 정리에 실패하면 자리·사본을 쥐고, 중지가 정리를 다시 시도한다(`heldCheck`). 서버 시작 때 `recoverChecks`가 남은 실행을 정리하고 끝나지 않은 실행을 interrupted로 닫는다. 정리에 실패하면 다음 재시작까지 테스트 실행을 전역으로 막는다(사용자 결정). 적용 미리보기는 의존성 해시를 매번 다시 계산한다(사용자 결정). 감지한 스크립트가 모두 지금 해시로 통과하고 기준 변경이 없을 때만 미테스트 확인을 면제하고, 최신 결과가 실패면 `confirmFailedChecks`를 따로 받는다.
 
@@ -88,6 +91,9 @@
 
 - **실측 리뷰(Codex) 4건 반영: STOP 실제 정지 확인·소켓 서버 구성 실패·skipped 오인·시그널 종료 합격**
   ① `sbreap`은 `kill(SIGSTOP)`의 반환값을 보지 않았다. 정지를 확인하지 않고 바로 재확인·KILL했다. 그래서 신호가 처리되기 전에 대상이 끝나 PID가 재사용될 틈이 있었다. 이제 STOP이 실패하면 ESRCH는 끝난 것으로, 그 외는 판정 불가로 본다. 그리고 `p_stat == SSTOP`을 최대 0.5초 기다린다. 멈춘 프로세스는 끝나지 않아 PID가 바뀌지 않으므로, 그 뒤에만 시작 시각·소속을 재확인한다. 멈추지 않으면 판정 불가다. ② `probe-escape`의 `unixProbe`는 직접 여는 시험 서버의 listen 실패도 skip → `absent`(합격)로 셌다. 이제 구성 실패는 `indeterminate`다. ③ 차등 재실행의 "제한 재실행에서 실패"가 통과하지 않은 모든 테스트였다. 그래서 skipped·pending도 포함됐다. 이제 `status === "failed"`만 센다. ④ `testOk`는 종료 코드가 null(시간 초과 SIGKILL·시그널)이어도 정책 실패가 짝지어지면 합격으로 봤다. 이제 0, 또는 1 + 실패 있음만 합격이다. 세 실측 모두 두 바탕에서 다시 pass다.
+
+### 관련 커밋 (README·데모)
+- `[docs] README 재작성·데모 시나리오·예제 프로젝트`
 
 ### 관련 커밋 (P3 PR2b)
 - `[fix] 테스트 실행기 미룬 minor 4건: 링크 실경로 판정·node_modules 링크/@scope 사유·루트 표기 정규화·사본 1회 실행`
