@@ -10,6 +10,9 @@
 - **probe-sandbox 판정기 수정: 판정 불가·누락 불합격, localhost 전체 차단, 테스트별 원인 짝짓기 (P3 PR2a 선행)**
   지난 `pass`는 판정기 결함 위에서 나온 결과였다. 대조군에서도 실패한 시도(`indeterminate`, 이번엔 `~/.aws/credentials`가 없어서)를 통과시켰다. 결과가 없는 시도는 아예 판정하지 않았다. 테스트 합격은 "실패 수 ≤ 파일 EPERM 건수"였다. 이제 판정은 `scripts/probe/sandbox.ts`(순수 함수, `test/probe/sandbox.test.ts`)에서 한다. 기대 시도 목록 기준으로 `missing`을 잡고, `blocked`·`allowed` 외에는 모두 불합격이다. 이 컴퓨터에 없는 비밀 파일은 시도에서 빼고 `absent`로 기록한다. 대신 HOME 표식 파일을 만들어 HOME 읽기 차단을 반드시 한 번은 대조한다. 프로필은 PR2a 결정대로 localhost를 전체 차단한다. 실험군이 로컬 서버에 닿은 횟수도 0이어야 한다. 테스트 실패는 vitest JSON 보고서로 테스트마다 원인을 짝짓는다. 원인은 사본 밖 경로 EPERM이나 `connect EPERM` 문구다. 문구가 없으면 그 파일만 localhost만 연 프로필로 다시 돌려서, 통과하면 localhost 원인으로 본다. 오류를 `fetch failed`·`unreachable`로 삼키는 코드는 문구에 EPERM이 남지 않았다(실측 19건). 재실측 결과는 pass다. 시도 57개가 모두 기대대로였고, 테스트 실패 21개(localhost 19, `/tmp` 2)가 모두 정책 원인과 짝지어졌다.
 
+- **sandbox 탈출 경로 실측: mach·signal·unix 소켓 차단 규칙 추가 (P3 PR2a 선행)**
+  기존 프로필은 `(allow default)` 위에 파일·IP만 막고 있었다. 그래서 샌드박스 안에서 바깥 프로세스를 `kill`로 죽일 수 있었고, `launchctl print`도 됐다. 원래 `$TMPDIR`의 unix 소켓 접속도 열려 있었다(mDNSResponder 하나만 막혀 있었다). 프로필 생성은 `scripts/probe/sandbox.ts` `profile()`로 옮기고, 규칙 단위로 뺄 수 있게 했다(`omit`). 추가한 규칙은 셋이다. mach-lookup은 거부하되 libinfo만 연다. signal은 같은 샌드박스 안에서만 허용한다. unix 소켓은 사본·임시 HOME·TMPDIR만 허용하고, 이 규칙은 IP 규칙보다 앞에 둔다(뒤에 두면 TCP까지 막는다). `scripts/probe-escape.ts`는 시도마다 대조군·느슨한 프로필·실제 프로필·원인 대조(그 규칙만 뺀 프로필)를 돌린다. 원인 대조까지 성공해야 차단으로 인정한다(실행 파일을 못 읽어서 실패한 경우를 거르려는 것). `open`·`osascript`는 시험 앱 표식으로, `launchctl`은 시험 작업으로 확인한다. 권한 창이 뜨는 Finder 대상 `osascript`는 쓰지 않는다. 체크리스트 19개 중 17개는 의도대로였다. 남은 2개는 사용자 결정 대기다: `launchctl print`(읽기만 됨)와 임시 TMPDIR 소켓 경로 126바이트(한도 104). 바뀐 프로필로 `probe-sandbox`를 다시 돌려도 pass였다.
+
 ## 2026-12-23
 
 ### 기능 추가

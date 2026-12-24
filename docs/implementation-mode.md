@@ -181,6 +181,24 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 - 기록: `checks_start` 이벤트를 저장한 뒤 실행하고(JSON은 로그용), 종료는 `finishRequested(done, [checks_end])`로 한 번에 쓴다(`end()`는 저장 실패 시 세션을 failed로 바꿔 적용을 막으므로 안 씀). 화면은 202를 받으면 SSE를 다시 연다. 재시작 정리는 잠금·기존 정리 뒤 listen 전: `deletePending` 제외 → 잔존 프로세스 종료 → 사본 삭제 → 미종료 runId만 `interrupted`.
 - 모듈: `checkDeps`(차단 → 409) · `prepareCheckCopy`(위조 불가 `VerifiedCheckCopy`) · `selfCheck`(실패 → 503) · `runCheck`.
 - 실측 판정기 수정이 먼저다: 판정 불가·누락은 불합격, `connect EPERM`도 정책 실패로 세고 실패 테스트별로 원인을 짝짓는다, HOME 임시 표식 파일로 읽기 차단을 대조한다. 실측 순서와 기대값은 토론 결론의 체크리스트. C 도우미나 탈출 경로 실측이 실패하면 PR2a 보류.
+- **탈출 경로 실측(2026-12-24, `npx tsx scripts/probe-escape.ts`, 결과 `data/probe/escape-<ts>/result.json`)**: 시도마다 대조군·느슨한 프로필·실제 프로필·원인 대조(실제에서 규칙 하나만 뺌)를 돌린다. 막혀야 하는 시도는 대조군 성공 + 실제 실패 + 원인 대조 성공일 때만 차단으로 인정한다. 원인 대조는 "실행 파일을 못 읽어서 실패"를 걸러 내려는 것이다.
+  - **막힘**:
+    - TCP: 127.0.0.1의 5173(Vite)·4317·잠금 포트·임의 포트, `::1`, 이 컴퓨터 LAN 주소. 모두 EPERM이고 서버 수신은 0회다.
+    - unix 소켓: 원래 `$TMPDIR`·`/tmp`·Docker·mDNSResponder. EPERM.
+    - `open -g`·`osascript … launch`: 시험 앱 표식 0개. mach 규칙이 막는다.
+    - `launchctl submit`·`bootstrap`·`kill`: 표식과 등록 작업 0개, 시험 작업은 살아 있다. `kill`은 signal 규칙이 막고, `submit`·`bootstrap`은 샌드박스 자체가 막는다.
+    - 외부 프로세스 `kill`: EPERM, 프로세스 생존. 내부 자식 `kill`은 된다.
+    - 중첩 `sandbox-exec`: `sandbox_apply` EPERM. 샌드박스 자체가 막는다.
+  - **프로필에 더한 규칙**:
+    - `(deny mach-lookup)` + libinfo만 허용(`com.apple.system.opendirectoryd.libinfo`, Node `os.userInfo`가 씀).
+    - `(deny signal)` + `(allow signal (target same-sandbox))`.
+    - unix 소켓은 사본·임시 HOME·TMPDIR만 허용한다. 이 규칙은 IP 규칙보다 **앞에** 둔다. 뒤에 두면 TCP까지 막힌다(실측).
+    - 이 규칙들을 넣고 `probe-sandbox`를 다시 돌려도 pass였다(typecheck 0, test 실패 21개 모두 정책 원인).
+  - **SBPL `localhost`의 범위**: `::1`과 이 컴퓨터 LAN 주소까지 포함한다(실측).
+  - **느슨한 프로필의 조건**: `(allow default)`만 있는 프로필은 샌드박스가 없는 것처럼 동작해서, 중첩 `sandbox-exec`까지 된다. 그래서 느슨한 프로필에는 무관한 deny를 하나 둔다.
+  - **남은 2건(사용자 결정 대기)**:
+    - ① `launchctl print gui/$UID`가 된다(launchd 상태 읽기). 바꾸는 조작은 모두 거부된다. 막는 후보 `(deny process-info*)`는 Node까지 깬다.
+    - ② 임시 TMPDIR 경로(실측 126바이트)가 unix 소켓 경로 한도 104바이트를 넘는다. TMPDIR에 소켓을 만드는 테스트는 EPERM이 아니라 EINVAL로 실패한다. 그래서 정책 원인으로 짝지어지지 않는다.
 - PR3 메모: 정책 차단 실패도 `failed`라 PR3 대상이 된다. `policyHint`가 있는 실패를 PR3에서 어떻게 다룰지는 PR3에서 정한다.
 
 ### 6.1 수정 1회 (P3 PR3)

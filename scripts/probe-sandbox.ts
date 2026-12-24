@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { lockPort } from "../server/lock.ts";
 import { storagePaths } from "../server/paths.ts";
 import { DEFAULT_EXEC_ROOT } from "../server/execution/storage.ts";
-import { judgeAttempts, pairTestFailures, passedTests, PASSING, type Attempt } from "./probe/sandbox.ts";
+import { judgeAttempts, pairTestFailures, passedTests, PASSING, profile, type Attempt } from "./probe/sandbox.ts";
 
 const args = new Set(process.argv.slice(2));
 const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -28,20 +28,6 @@ const NODE_PREFIX = dirname(dirname(process.execPath)); // nvm이면 HOME 아래
 const AI_PORT = Number(process.env.PORT ?? 4317);
 const LOCK_PORT = lockPort(storagePaths(REPO, false).sessionsDir);
 
-const q = (p: string) => JSON.stringify(p); // SBPL 문자열 = JSON 문자열 표기와 같다
-/** 쓰기는 사본·임시 HOME·TMPDIR만, HOME 아래 내용 읽기는 막고 사본·Node만 연다, 외부망·DNS·localhost 전체 차단 (뒤 규칙이 앞 규칙을 덮는다, PR2a 확정) */
-export function profile(p: { copy: string; home: string; tmp: string; realHome: string; nodePrefix: string; allowLocalhost?: boolean }): string {
-  return `(version 1)
-(allow default)
-(deny file-write* (subpath "/"))
-(allow file-write* (subpath ${q(p.copy)}) (subpath ${q(p.home)}) (subpath ${q(p.tmp)}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
-(deny file-read-data (subpath ${q(p.realHome)}))
-(allow file-read-data (subpath ${q(p.copy)}) (subpath ${q(p.home)}) (subpath ${q(p.tmp)}) (subpath ${q(p.nodePrefix)}))
-(deny network-outbound (remote ip "*:*"))
-(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
-(${p.allowLocalhost ? "allow" : "deny"} network-outbound (remote ip "localhost:*"))
-`;
-}
 
 /** 샌드박스 안에서 돌릴 시도 (자식·손자에서 반복해 상속 확인). 한 줄에 {id, depth, ok, code} */
 const PROBE = `
