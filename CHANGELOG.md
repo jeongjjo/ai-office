@@ -16,6 +16,21 @@
 
 ### 인프라
 
+- **P3 PR2a: 격리 테스트 실행기 (`server/execution/check/`, API·화면은 PR2b)**
+  서버가 고정된 후보를 일회용 사본에서 `sandbox-exec`로 격리해 루트 npm `typecheck`·`test`를 돌리는 모듈을 만들었다(계획 `docs/superpowers/plans/2026-12-24-p3-pr2a-check-runner.md`). 계획에서 정한 것: 프로필 바탕은 `(deny default)`다. C 도우미는 소스만 커밋하고, 첫 사용 때 `<root>/bin/sbreap-<소스 해시>`로 빌드한다. 탐침을 계속 바꿔치기하면 기존 규칙(자리·사본 유지)으로 처리한다. 짧은 tmp 경로는 runDir 소유 표시 `.comm-check`에 기록한다. 모듈은 다음과 같다.
+  - `checkDeps`: lockfile v3 대조(차단 사유 11종 모두 테스트)와 모듈 전체 해시. 해시는 워커에서 계산해 이벤트 루프를 막지 않는다.
+  - `prepareCheckCopy`: 후보 해시·모듈 해시를 대조하고, `node_modules` 밖 링크는 거부한다. 위조할 수 없는 `VerifiedCheckCopy`를 돌려준다.
+  - `selfCheck`: 매 실행 직전 실제 프로필로 쓰기·HOME 읽기·localhost·외부망·unix 소켓·signal·상속을 확인하고, 도우미 `scan`으로 자손 식별도 확인한다.
+  - `runCheck`: 결과 8종, 1MiB·5분 한도, 끝 32KB. 정리는 감시자(도우미 `watch`) → 그룹 SIGKILL → reap 순서다. 서버가 죽으면 stdin EOF로 도우미가 스스로 정리한다.
+  - `reapStaleChecks`: 재시작 정리. 서버 시작 순서에 연결하는 건 PR2b다.
+
+  구현 중 함정 세 가지:
+  - CLT clang을 직접 부르면 SDK를 몰라 `errno.h`도 못 찾는다. 그래서 `/usr/bin/xcrun clang`으로 부른다.
+  - 워커는 `execArgv: ["--import","tsx"]`가 필요하다. Node 자체 타입 제거는 매개변수 속성 때문에 실패한다.
+  - 자식 종료는 `exit`로 판정한다. 분리된 자손이 stdout을 물고 있으면 `close`가 오지 않는다.
+
+  comm 사본으로 실제 실행한 결과: 자가 점검은 통과했다. typecheck는 실행기 자신의 타입 오류를 실제로 잡았다(수정함). test는 `failed`였고 정책 원인 실패만 나왔으며, 정리는 성공했다. 새 check 테스트는 샌드박스 안에서 짧은 tmp를 만들 수 없을 때 건너뛴다(`shortTmpOk`). 그래야 `probe-sandbox`가 원인 미상 실패로 hold되지 않는다. 세 실측(`--deny-default`)은 모두 pass다.
+
 - **P3 PR2 선행 실측: `sandbox-exec` 테스트 격리**
   PR2(서버가 승인된 npm 테스트를 실행)는 격리가 실측으로 확인돼야 진행하기로 했다(사용자 결정 2026-12-23). `scripts/probe-sandbox.ts`는 프로필(`p.sb`)과 시도 스크립트(`probe.mjs`)를 만들어 대조군·실험군을 같은 시도로 돌리고, 대조군에서 성공한 시도만 판정한다. 결과는 `data/probe/sandbox-<ts>/result.json`이다. 외부망·DNS·4317·잠금 포트·사본 밖 쓰기·홈 비밀 파일 열기는 자식·손자 프로세스까지 모두 막혔다. 다른 localhost 포트와 사본·임시 HOME·TMPDIR 쓰기는 됐다. 사본이 HOME 아래여도 뒤 규칙 우선으로 읽기가 열려서 저장 루트를 옮기지 않아도 된다. comm 사본에서 `typecheck`는 통과했다. `test`는 `/tmp`에 직접 쓰는 2개만 정책대로 실패했다. 사용자 결정으로 `/tmp` 차단은 유지하고, 합격 기준을 "정책과 무관한 테스트는 통과"로 바꿨다(실패가 모두 사본 밖 EPERM이면 합격). 재실측 판정은 pass다. `node_modules` clonefile 복사는 1.7초, 복제 독립성도 확인했다.
 

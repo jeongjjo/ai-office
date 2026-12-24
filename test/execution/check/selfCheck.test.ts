@@ -4,9 +4,9 @@ import { afterAll, describe, expect, it } from "vitest";
 import { removeCheckRun } from "../../../server/execution/check/copy.ts";
 import { helperAvailable } from "../../../server/execution/check/helper.ts";
 import { selfCheck } from "../../../server/execution/check/selfCheck.ts";
-import { checkCopy, darwin, makeRoot } from "./fixture.ts";
+import { checkCopy, darwin, makeRoot, shortTmpOk } from "./fixture.ts";
 
-const ok = darwin && helperAvailable();
+const ok = darwin && helperAvailable() && shortTmpOk;
 
 describe.runIf(ok)("selfCheck", () => {
   const root = ok ? makeRoot() : "";

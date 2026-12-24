@@ -4,9 +4,9 @@ import { afterAll, describe, expect, it } from "vitest";
 import { removeCheckRun } from "../../../server/execution/check/copy.ts";
 import { helperAvailable } from "../../../server/execution/check/helper.ts";
 import { runCheck, TAIL_BYTES } from "../../../server/execution/check/run.ts";
-import { alive, checkCopy, darwin, makeRoot, outsider } from "./fixture.ts";
+import { alive, checkCopy, darwin, makeRoot, outsider, shortTmpOk } from "./fixture.ts";
 
-const ok = darwin && helperAvailable();
+const ok = darwin && helperAvailable() && shortTmpOk;
 const ORPHAN = `const cp=require("child_process"),fs=require("fs");
 cp.spawn(process.execPath,["-e","require('fs').writeFileSync('orphan.pid',String(process.pid));setInterval(()=>{},1000)"],{detached:true,stdio:"ignore"}).unref();
 const t=setInterval(()=>{if(fs.existsSync("orphan.pid")&&fs.readFileSync("orphan.pid","utf8")){clearInterval(t)}},10);`;

@@ -71,3 +71,6 @@ export async function checkCopy(root: string, runId: string, scripts: Record<str
   }
   return prepareCheckCopy({ root, id: "e1", runId, candidateDir: cand, candidateHash: candidateHashOf(cand), source, depsHash: hashEntries([]), script: "test" });
 }
+
+/** 짧은 tmp(/private/tmp/comm-XXXXXX)를 만들 수 있는지: 테스트 실행 격리 안(사본 test)에서는 EPERM이라 사본 준비 테스트를 건너뛴다 */
+export const shortTmpOk = (() => { try { rmSync(mkdtempSync("/private/tmp/comm-"), { recursive: true }); return true; } catch { return false; } })();

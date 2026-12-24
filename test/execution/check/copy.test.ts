@@ -6,7 +6,7 @@ import { hashModules } from "../../../server/execution/check/deps.ts";
 import { hashEntries, scanTree, WORKSPACE_MARKER } from "../../../server/execution/manifest.ts";
 import { executionPaths } from "../../../server/execution/storage.ts";
 import { WorkspaceOwnershipError } from "../../../server/execution/workspace.ts";
-import { makeRoot } from "./fixture.ts";
+import { makeRoot, shortTmpOk } from "./fixture.ts";
 
 const w = (f: string, v: string) => { mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(f, v); };
 
@@ -26,7 +26,7 @@ async function setup(name: string) {
 }
 const gone = (input: CheckInput) => !existsSync(executionPaths(input.root, input.id).check(input.runId));
 
-describe("prepareCheckCopy", () => {
+describe.runIf(shortTmpOk)("prepareCheckCopy", () => {
   it("후보·모듈을 복사하고 짧은 tmp·프로필·스크립트를 준비한다", async () => {
     const { input, source } = await setup("ok");
     const c = await prepareCheckCopy(input);
@@ -84,7 +84,7 @@ describe("prepareCheckCopy", () => {
   });
 });
 
-describe("removeCheckRun", () => {
+describe.runIf(shortTmpOk)("removeCheckRun", () => {
   it("없으면 false", async () => { const { input } = await setup("x"); expect(removeCheckRun(input.root, input.id, input.runId)).toBe(false); });
   it("표시의 tmp가 짧은 tmp 형식이 아니면 아무것도 지우지 않는다", async () => {
     const { input } = await setup("t");
