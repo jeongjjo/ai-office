@@ -49,7 +49,9 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **탈출 경로 실측(2026-12-24, `scripts/probe-escape.ts`)**: pass. 프로필에 mach·signal·unix 소켓 차단을 더했다(implementation-mode §6 "탈출 경로 실측"). 사용자 결정 두 가지: `launchctl print` 수용, TMPDIR은 짧은 `/private/tmp/comm-XXXXXX`. 다음 작업은 C 도우미(`sandbox_check`) 실측이다. 자손 식별, 분리된 자손 종료, 오인 종료 0건을 본다. 같이 `(deny default)`에서 Node·npm이 도는지도 본다. 그다음 PR2a 계획.
 
-다른 후보(미정): CLI↔comm 연결 방식 토론([discussions/2026-12-22-cli-comm-integration.md](discussions/2026-12-22-cli-comm-integration.md)), 이미지 입력, 에이전트 터미널 패널.
+**CLI↔comm 연동 설계 확정(2026-12-24)**: [discussions/2026-12-24-cli-comm-integration.md](discussions/2026-12-24-cli-comm-integration.md). CLI 스킬 `/comm`과 `scripts/comm-discuss.ts`(preview·start·wait)로 만들고, 서버는 바꾸지 않는다. 구현 시점은 **C 도우미 실측 뒤, PR2a 계획 전**이다(사용자 결정). `main`에서 별도 브랜치로 진행한다.
+
+다른 후보(미정): 이미지 입력, 에이전트 터미널 패널.
 
 ## 3. 다른 컴퓨터에서 이어 하기
 
