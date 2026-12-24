@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-24 (PR #18 실측 머지, `/comm` 스킬 `feat/comm-skill`)
+- 갱신: 2026-12-24 (`/comm` 스킬 PR #19 머지, P3 PR2a `feat/p3-pr2a`)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -49,11 +49,13 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **탈출 경로 실측(2026-12-24, `scripts/probe-escape.ts`)**: pass. 프로필에 mach·signal·unix 소켓 차단을 더했다(implementation-mode §6 "탈출 경로 실측"). 사용자 결정 두 가지: `launchctl print` 수용, TMPDIR은 짧은 `/private/tmp/comm-XXXXXX`. C 도우미 실측으로 이어졌다(아래).
 
-**C 도우미 실측(2026-12-24, `scripts/probe-reap.ts`, `scripts/probe/sbreap.c`, PR #18 머지)**: pass. `sandbox_check`로 분리된 자손을 빠짐없이 찾았고, 정리 뒤 잔존 0, 오인 종료 0, 판정 불가 0이었다. 탐침 바꿔치기도 막았다. `(deny default)` 바탕(`--deny-default`)에서도 세 실측이 모두 pass다(implementation-mode §6 "C 도우미 실측"·"`(deny default)` 실측"). PR2a 계획에서 정할 것은 세 가지다. 바탕 선택(권고: deny default), 도우미 빌드·배포, 탐침 바꿔치기가 계속될 때의 처리. 그다음 `/comm` 스킬 PR(아래), PR2a 계획 순이다.
+**C 도우미 실측(2026-12-24, `scripts/probe-reap.ts`, `server/execution/check/sbreap.c`, PR #18 머지)**: pass. `sandbox_check`로 분리된 자손을 빠짐없이 찾았고, 정리 뒤 잔존 0, 오인 종료 0, 판정 불가 0이었다. 탐침 바꿔치기도 막았다. `(deny default)` 바탕(`--deny-default`)에서도 세 실측이 모두 pass다(implementation-mode §6 "C 도우미 실측"·"`(deny default)` 실측"). PR2a 계획에서 정할 것은 세 가지다. 바탕 선택(권고: deny default), 도우미 빌드·배포, 탐침 바꿔치기가 계속될 때의 처리. 그다음 `/comm` 스킬 PR(아래), PR2a 계획 순이다.
 
 **CLI↔comm 연동 설계 확정(2026-12-24)**: [discussions/2026-12-24-cli-comm-integration.md](discussions/2026-12-24-cli-comm-integration.md). CLI 스킬 `/comm`과 `scripts/comm-discuss.ts`(preview·start·wait)로 만들고, 서버는 바꾸지 않는다. 구현 시점은 **C 도우미 실측 뒤, PR2a 계획 전**이다(사용자 결정). `main`에서 별도 브랜치로 진행한다.
 
 **`/comm` 스킬 구현(2026-12-24, `feat/comm-skill`)**: `.claude/skills/comm/SKILL.md` + `scripts/comm-discuss.ts`. 토론 참가자에게 스킬이 노출돼 Claude 어댑터에 `--disable-slash-commands`를 더했다. 다음은 PR2a 계획이다.
+
+**P3 PR2a 구현(2026-12-24, `feat/p3-pr2a`)**: `server/execution/check/`에 `checkDeps`·`prepareCheckCopy`·`selfCheck`·`runCheck`·`reapStaleChecks`와 도우미 `watch` 모드를 만들었다(implementation-mode §6 "PR2a 계획 결정·구현"). API·화면은 아직 없다. 다음은 PR2b다(승인 해시·상태·재시작 연결·API·화면).
 
 다른 후보(미정): 이미지 입력, 에이전트 터미널 패널.
 

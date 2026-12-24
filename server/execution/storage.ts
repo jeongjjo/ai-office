@@ -70,6 +70,7 @@ export function executionPaths(root: string, id: string) {
     workspace: (c: string) => join(root, "workspaces", safe(id, "실행"), safe(c, "후보")),
     applyJournal: join(run, "apply-journal.json"), // 원본 적용 기록 (P3, 쓰기 전에 남긴다)
     probe: join(root, "probe"),
+    check: (runId: string) => join(root, "checks", safe(id, "실행"), safe(runId, "테스트 실행")), // 테스트 사본 runDir (P3 PR2a)
   };
 }
 

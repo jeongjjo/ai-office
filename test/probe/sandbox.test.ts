@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { judgeAttempts, pairTestFailures, passedTests, policyCause, profile } from "../../scripts/probe/sandbox.ts";
+import { judgeAttempts, pairTestFailures, passedTests, policyCause } from "../../scripts/probe/sandbox.ts";
 
 describe("judgeAttempts", () => {
   const ok = (id: string, depth = 0) => ({ id, depth, ok: true });
@@ -57,16 +57,5 @@ describe("localhost 해제 재실행 짝짓기", () => {
     const r = pairTestFailures(fail, [], relaxed);
     expect(r.failures.map((f) => f.cause)).toEqual(["localhost (해제하면 통과)", null]);
     expect(r.ok).toBe(false);
-  });
-});
-
-describe("profile", () => {
-  const p = { copy: "/c", home: "/h", tmp: "/t", realHome: "/u", nodePrefix: "/n" };
-  it("denyDefault는 바탕만 바꾸고 제한 규칙은 그대로, extra는 바탕 바로 뒤", () => {
-    const allow = profile(p), deny = profile({ ...p, denyDefault: true, extra: "(allow lsopen)" });
-    expect(allow).toContain("(allow default)");
-    expect(deny).not.toContain("(allow default)");
-    expect(deny).toMatch(/\(deny default\)\n\(allow [^)]*network-bind[^)]*\)\n\(allow lsopen\)\n/);
-    expect(deny.split("\n").slice(4)).toEqual(allow.split("\n").slice(2));
   });
 });

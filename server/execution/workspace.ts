@@ -3,7 +3,7 @@
  * 순서: planHash 확인 → 저장 루트 겹침 재검사 → 복사 → 소유 표시 → 스냅샷 → 사본·스냅샷을 copyHash와 대조 → 원본을 baselineHash와 대조.
  * 하나라도 어긋나면 이번에 만든 사본·스냅샷을 지우고 예외.
  */
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { planHashOf, type Approval } from "./approval.ts";
 import { diffEntries, hashEntries, scanSource, scanTree, StaleApprovalError, WORKSPACE_MARKER, type Entry } from "./manifest.ts";
@@ -25,7 +25,8 @@ export const isVerifiedWorkspace = (x: unknown): x is VerifiedWorkspace => typeo
 /** 소유 표시 내용 (정리·정책 검사가 이 표시가 있는 사본만 다룬다) */
 export interface WorkspaceMarker { id: string; candidate: string; createdAt: string }
 
-function copyTree(src: string, dst: string, entries: readonly Entry[]) {
+/** entries를 src → dst로 복사한다(dst는 있어야 함). links: 링크를 대상 문자열 그대로 보존(테스트 사본의 node_modules, 대상 검사는 호출자) */
+export function copyTree(src: string, dst: string, entries: readonly Entry[], opts: { links?: boolean } = {}) {
   const dirs: Entry[] = [];
   for (const e of entries) {
     const to = join(dst, e.path);
@@ -36,6 +37,8 @@ function copyTree(src: string, dst: string, entries: readonly Entry[]) {
       // FICLONE: APFS면 clonefile(copy-on-write), 안 되면 일반 복사. 원본이 그새 링크로 바뀌면 따라가지만 뒤의 해시 대조에서 걸린다
       copyFileSync(join(src, e.path), to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       chmodSync(to, e.mode);
+    } else if (e.kind === "link" && opts.links) {
+      symlinkSync(e.target!, to);
     } else {
       throw new Error(`복사 대상이 될 수 없는 종류: ${e.path} (${e.kind})`);
     }
