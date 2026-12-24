@@ -22,6 +22,8 @@ describe("buildClaudeArgs", () => {
     expect(args.slice(args.indexOf("--append-system-prompt"), args.indexOf("--append-system-prompt") + 2)).toEqual(["--append-system-prompt", "SYS"]);
     expect(args.slice(args.indexOf("--setting-sources"), args.indexOf("--setting-sources") + 2)).toEqual(["--setting-sources", "project"]);
     expect(args).toContain("--strict-mcp-config");
+    expect(args).toContain("--disable-slash-commands");
+    expect(buildClaudeArgs({ ...base, mode: "execute" as const, execution: { role: "reviewer" as const, workspaceDir: "/w" }, cwd: "/w" })).toContain("--disable-slash-commands");
   });
 
   it("resumeId가 있을 때만 --resume을 붙인다", () => {

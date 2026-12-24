@@ -2,6 +2,18 @@
 
 ## 2026-12-24
 
+### 기능 추가
+
+- **`/comm` 스킬: CLI에서 ai-office 토론 시작·결론 회수**
+  토론을 맡기려면 화면에서 주제를 붙여 넣고 결론을 다시 복사해 와야 했다. 이제 사용자 전용 스킬 `.claude/skills/comm/SKILL.md`가 흐름을 맡는다: 초안 → 미리보기·승인 → 시작 → 백그라운드 대기 → 회수 → (채택 시) 문서 저장. 서버 호출은 `scripts/comm-discuss.ts`(`preview`·`start`·`wait`·`list`·`save`)만 한다. 서버 코드는 그대로다. 규칙은 다음과 같다(토론 결론 `docs/discussions/2026-12-24-cli-comm-integration.md`).
+  - 초안은 JSON 앞머리 + 주제다. 앞머리는 허용 필드만 받는다. 실행 모드·라운드마다 확인·모르는 필드는 거부하고, 주제는 4000자 상한이다.
+  - 승인 해시 = POST 본문 + 참고 폴더 실경로. 승인 ID는 rename으로 한 번만 쓴다. 그래서 동시 두 번 시작해도 POST는 1회다. 409·400·응답 유실 때도 다시 보내지 않는다(유실이면 `list`로 후보를 보고 사용자가 고른다).
+  - 요청은 127.0.0.1로만 보내고 리디렉션을 금지한다.
+  - `wait`는 상태 `done` + 마지막 `session_end`에 결론이 있을 때만 성공이다. 후속 질문이 실패했을 때 옛 결론을 새 결론으로 내지 않는다.
+  - `save`는 `docs/discussions` 실경로 안에 `O_EXCL|O_NOFOLLOW`로 새 파일만 만든다. 덮어쓰기·링크는 거부한다.
+  - 가짜 HTTP 테스트 13개(`test/scripts/comm-discuss.test.ts`), `COMM_FAKE=1` 서버로 전체 흐름 1회를 확인했다.
+  - 토론 참가자 Claude(`workspaces/<id>`, 저장소 안)의 init 목록에 이 스킬과 번들 스킬이 전부 보였다(실측). 그래서 Claude 어댑터 공통 인자에 `--disable-slash-commands`를 더했다. 실측으로 skills·slash commands·Skill 도구가 모두 빠지고 턴은 정상인 것을 확인했다.
+
 ### 인프라
 
 - **P3 PR2 선행 실측: `sandbox-exec` 테스트 격리**
