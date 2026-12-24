@@ -194,7 +194,7 @@ export function App() {
             {/* 근거 링크: 참고 폴더 세션의 발언·결론 속 `경로:라인`을 클릭하면 조각 패널 */}
             <EvidenceProvider key={`evidence-${selected}`} sessionId={selected} enabled={evidenceEnabled(sessions.find((s) => s.id === selected))}>
               <ChatLog key={selected} view={view} agents={agents} />
-              {view.exec && selected && <ChangesPanel key={`changes-${selected}`} sessionId={selected} view={view} onDiscard={async () => { await discardExecution(selected); await afterExec(); }} />}
+              {view.exec && selected && <ChangesPanel key={`changes-${selected}`} sessionId={selected} view={view} onDiscard={async () => { await discardExecution(selected); await afterExec(); }} onCheckStarted={afterExec} />}
               {!view.exec && <ResultCard key={`result-${selected}`} view={view} retryDisabled={running || deletePending}
                 onRetry={selected ? async (mode) => {
                   try {

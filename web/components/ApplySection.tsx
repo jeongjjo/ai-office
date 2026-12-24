@@ -15,6 +15,7 @@ export function ApplySection(props: { sessionId: string; data: ChangesView; canA
   const [preview, setPreview] = useState<ApplyPreview | null>(null);
   const [outOfPlanOk, setOutOfPlanOk] = useState(false);
   const [untestedOk, setUntestedOk] = useState(false);
+  const [failedOk, setFailedOk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reverted, setReverted] = useState<RevertResult | null>(null);
@@ -34,10 +35,11 @@ export function ApplySection(props: { sessionId: string; data: ChangesView; canA
     setPreview(await fetchApplyPreview(props.sessionId));
     setOutOfPlanOk(false);
     setUntestedOk(false);
+    setFailedOk(false);
   });
   const apply = () => run(async () => {
     if (!preview) return;
-    await applyExecution(props.sessionId, { changesHash: preview.changesHash, confirmOutOfPlan: outOfPlanOk, confirmUntested: untestedOk });
+    await applyExecution(props.sessionId, { changesHash: preview.changesHash, confirmOutOfPlan: outOfPlanOk, confirmUntested: untestedOk, confirmFailedChecks: failedOk });
     setPreview(null);
   });
   const revert = () => run(async () => {
@@ -86,9 +88,14 @@ export function ApplySection(props: { sessionId: string; data: ChangesView; canA
               {outOfPlan > 0 && (
                 <label><input type="checkbox" checked={outOfPlanOk} onChange={(e) => setOutOfPlanOk(e.target.checked)} /> 계획 밖 변경 {outOfPlan}개를 확인했다</label>
               )}
-              <label className="warn"><input type="checkbox" checked={untestedOk} onChange={(e) => setUntestedOk(e.target.checked)} /> 테스트를 실행하지 않은 변경임을 알고 적용한다</label>
+              {preview.untested
+                ? <label className="warn"><input type="checkbox" checked={untestedOk} onChange={(e) => setUntestedOk(e.target.checked)} /> 테스트를 통과하지 않은 변경임을 알고 적용한다 (미실행·실패·기준 변경·실행 뒤 의존성 바뀜 포함)</label>
+                : <p>✅ 감지한 테스트가 모두 지금 후보·의존성으로 통과했다.</p>}
+              {preview.failedChecks.length > 0 && (
+                <label className="warn"><input type="checkbox" checked={failedOk} onChange={(e) => setFailedOk(e.target.checked)} /> 최근 테스트가 실패했다 ({preview.failedChecks.join(", ")}). 알고 적용한다</label>
+              )}
               <p className="hint">파일마다 쓰기 직전에 다시 확인하지만, 확인과 쓰기 사이에 바뀐 파일은 덮어쓸 수 있다. 커밋은 하지 않는다.</p>
-              <button disabled={busy || !untestedOk || (outOfPlan > 0 && !outOfPlanOk)} onClick={apply}>원본에 적용</button>
+              <button disabled={busy || (preview.untested && !untestedOk) || (preview.failedChecks.length > 0 && !failedOk) || (outOfPlan > 0 && !outOfPlanOk)} onClick={apply}>원본에 적용</button>
             </>
           )}
           <button disabled={busy} onClick={loadPreview}>다시 판정</button>

@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentInfo, AgentStatus, ApplyPreview, ChangesView, CreateSessionInput, EvidenceSnippet, FollowupInput, SessionMeta } from "../server/types.ts";
+import type { AgentConfig, AgentInfo, AgentStatus, ApplyPreview, ChangesView, ChecksPreview, CreateSessionInput, EvidenceSnippet, FollowupInput, SessionMeta } from "../server/types.ts";
 import type { RoundsChoice } from "./components/RoundsSelect.tsx";
 
 export type { AgentInfo };
@@ -72,7 +72,13 @@ export const fetchChanges = (id: string) => fetch(`/api/sessions/${encodeURIComp
 export const discardExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/discard`).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 // 원본 적용 (P3): 충돌·확인 누락은 서버 오류 메시지로 throw
 export const fetchApplyPreview = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/apply/preview`).then((r) => json<ApplyPreview>(r));
-export const applyExecution = (id: string, body: { changesHash: string; confirmOutOfPlan: boolean; confirmUntested: boolean }) =>
+export const applyExecution = (id: string, body: { changesHash: string; confirmOutOfPlan: boolean; confirmUntested: boolean; confirmFailedChecks: boolean }) =>
   postJson(`/api/sessions/${encodeURIComponent(id)}/apply`, body).then((r) => json<{ applied: number; skipped: number }>(r));
 export interface RevertResult { restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
 export const revertExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/revert`).then((r) => json<RevertResult>(r));
+// 테스트 실행 (P3 PR2b): 시작은 202 → 화면이 스트림을 다시 연다. 중지는 stopSession
+export const fetchChecksPreview = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/checks/preview`).then((r) => json<ChecksPreview>(r));
+export const startCheck = (id: string, body: { script: "typecheck" | "test"; checkHash: string }) =>
+  postJson(`/api/sessions/${encodeURIComponent(id)}/checks`, body).then((r) => json<{ runId: string }>(r));
+export const fetchCheckLog = (id: string, runId: string) =>
+  fetch(`/api/sessions/${encodeURIComponent(id)}/checks/${encodeURIComponent(runId)}/log`).then((r) => json<{ size: number; truncated: boolean; text: string }>(r));

@@ -382,7 +382,7 @@ describe("변경 패널", () => {
     const { ChangesPanel } = await import("../../web/components/ChangesPanel.tsx");
     const exec = { phase: "failed", workspaceFiles: 3 } as NonNullable<SessionView["exec"]>;
     const render = (patch: Partial<SessionView>) =>
-      renderToStaticMarkup(createElement(ChangesPanel, { sessionId: "x", view: { ...initialView, participants: [], exec, ...patch }, onDiscard: async () => {} }));
+      renderToStaticMarkup(createElement(ChangesPanel, { sessionId: "x", view: { ...initialView, participants: [], exec, ...patch }, onDiscard: async () => {}, onCheckStarted: async () => {} }));
     expect(render({ status: "failed" })).toContain("사본 폐기");
     expect(render({ status: "running" })).toBe("");
     expect(render({ status: "failed", exec: { ...exec, discarded: true } })).not.toContain("<button");
