@@ -10,7 +10,8 @@ export interface ExecView {
   changes?: Ev<"changes_ready"> & { seq: number };
   review?: Ev<"review_end">;
   discarded?: true;
-  applySeq?: number; // 마지막 적용·되돌리기 이벤트 (변경 패널이 다시 읽는 신호)
+  applySeq?: number; // 마지막 적용·되돌리기·테스트 끝 이벤트 (변경 패널·테스트 영역이 다시 읽는 신호)
+  checkRun?: Ev<"checks_start">; // 진행 중인 테스트 실행 (checks_end가 오면 지움)
 }
 
 /** 발언 중 도구 사용 한 건 (읽은 파일·실행한 명령·웹 검색) */
@@ -215,5 +216,12 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
     case "apply_end":
     case "revert_end":
       return { ...base, exec: { ...v.exec, applySeq: e.seq } };
+    // 테스트 실행: 세션은 done 그대로지만 화면은 진행 중으로 (중지 버튼·SSE 유지). 끝은 checks_end + session_end
+    case "checks_start": {
+      const { type: _t, seq: _s, ts: _ts, ...run } = e;
+      return { ...base, status: "running", error: undefined, exec: { ...v.exec, checkRun: run } };
+    }
+    case "checks_end":
+      return { ...base, exec: { ...v.exec, checkRun: undefined, applySeq: e.seq } };
   }
 }

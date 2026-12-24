@@ -750,6 +750,19 @@ describe("실행 모드 HTTP", () => {
     const types = (await x.store.get(id))!.events.map((e) => e.type);
     expect(types.slice(-4)).toEqual(["apply_end", "session_end", "revert_end", "session_end"]);
     expect((await app.inject("/api/sessions/nope/apply/preview")).statusCode).toBe(404);
+    // 테스트 실행 경로 (P3 PR2b): 입력 검증·의존성 차단 사유·로그 없음
+    expect((await post(`/api/sessions/${id}/checks`, { script: "lint", checkHash: "x" })).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/checks`, { script: "test" })).statusCode).toBe(400);
+    const cp = await app.inject(`/api/sessions/${id}/checks/preview`);
+    expect(cp.statusCode).toBe(200);
+    expect(cp.json().deps).toMatchObject({ ok: false });
+    if (process.platform === "darwin") {
+      const blocked = await post(`/api/sessions/${id}/checks`, { script: "test", checkHash: "x" });
+      expect(blocked.statusCode).toBe(409);
+      expect(blocked.json().reasons.length).toBeGreaterThan(0);
+    }
+    expect((await app.inject(`/api/sessions/${id}/checks/nope/log`)).statusCode).toBe(404);
+    expect((await app.inject(`/api/sessions/${id}/checks/..%2Fx/log`)).statusCode).toBe(404);
     x.env.cleanup();
   });
 

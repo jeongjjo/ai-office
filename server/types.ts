@@ -105,6 +105,10 @@ export type SessionEvent =
   | { type: "apply_end"; candidate: string; changesHash: string; ok: boolean; applied?: number; skipped?: number; error?: string; path?: string }
   /** 되돌리기 끝. kept = 적용 뒤 바뀌어 그대로 둔 파일, baselineTampered = 기준 스냅샷이 손상돼 복원하지 않은 파일 */
   | { type: "revert_end"; candidate: string; restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
+  /** 테스트 실행 시작 (P3 PR2b). 세션 상태는 done 그대로 append(reopen 안 함): running이면 재시작 때 interrupted가 돼 적용이 막힌다 */
+  | { type: "checks_start"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test" }
+  /** 테스트 실행 끝. finishRequested(done, [checks_end])로 session_end와 같은 쓰기. cleanupOk false = 자손 정리 실패(passed여도 통과로 안 침) */
+  | { type: "checks_end"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test"; outcome: "passed" | "failed" | "timeout" | "output_limit" | "unavailable" | "stopped" | "interrupted" | "signaled"; exitCode?: number; signal?: string; durationMs: number; outputBytes: number; truncated: boolean; baselineChanged: string[]; cleanupOk: boolean; detail?: string }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }
@@ -221,5 +225,20 @@ export interface ApplyPreview {
   changesHash: string;
   conflicts: { path: string; reason: string }[];
   files: { path: string; action: "write" | "delete" | "mkdir" | "rmdir" | "skip"; unreviewed?: true; outOfPlan: boolean }[];
-  untested: true; // PR1은 테스트 실행이 없다: 화면이 항상 경고·별도 확인을 받는다
+  untested: boolean; // true = 미테스트 확인 필요 (감지한 스크립트가 모두 지금 해시로 통과 + 기준 변경 없음이면 false)
+  failedChecks: ("typecheck" | "test")[]; // 최신 결과가 실패 → confirmFailedChecks 필요
+}
+
+/** GET /api/sessions/:id/checks/preview (P3 PR2b) */
+export interface ChecksPreview {
+  scripts: { script: "typecheck" | "test"; body: string; pre?: string; post?: string; checkHash?: string }[];
+  deps: { ok: true } | { ok: false; reasons: string[] };
+  added: string[];
+  baselineChanged: string[];
+  latest: Partial<Record<"typecheck" | "test", Extract<SessionEvent, { type: "checks_end" }>>>;
+  untested: boolean;
+  failedChecks: ("typecheck" | "test")[];
+  limits: { timeoutMs: number; outputBytes: number };
+  /** 실행할 수 없는 이유 (전역 차단·적용한 세션 등). 있으면 시작 버튼을 끈다 */
+  blocked?: string;
 }

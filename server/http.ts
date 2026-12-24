@@ -1,19 +1,24 @@
 import { realpathSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { open } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import fastifyStatic from "@fastify/static";
 import type { AgentInfo, CreateExecutionInput, CreateSessionInput, FollowupInput, ReferencePin, Role } from "./types.ts";
 import { AgentInputError, type AgentRegistry } from "./agents/registry.ts";
 import { codexReadLimitArgs } from "./agents/codexCli.ts";
 import { usageOf } from "./agents/usage.ts";
-import { ApplyInputError, ApplyPendingError, BusyError, ExecStateError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
+import { ApplyInputError, ApplyPendingError, BusyError, ChecksDepsError, ChecksUnavailableError, ExecStateError, NotFoundError, RetryNotAllowedError, ShuttingDownError, type SessionManager } from "./sessionManager.ts";
 import { ApplyStateError, ApplyStoppedError } from "./execution/apply.ts";
 import { ApplyConflictError } from "./execution/applyCheck.ts";
 import { InvalidTransitionError, StaleApprovalError } from "./execution/approval.ts";
 import { CandidateRejectedError } from "./execution/changes.ts";
 import { PolicyError } from "./execution/policy.ts";
 import { WorkspaceOwnershipError } from "./execution/workspace.ts";
-import { changesView, RunRecordError } from "./execution/flow.ts";
+import { CheckCopyError } from "./execution/check/copy.ts";
+import { CHECK_SCRIPTS, type CheckScript } from "./execution/check/status.ts";
+import { TAIL_BYTES } from "./execution/check/run.ts";
+import { executionPaths } from "./execution/storage.ts";
+import { CANDIDATE, changesView, RunRecordError } from "./execution/flow.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS } from "./orchestrator/consensus.ts";
@@ -357,6 +362,9 @@ export function buildApp(deps: {
     if (e instanceof RunRecordError) return reply.code(500).send({ error: e.message });
     // 쓰는 중 멈춤: 원본 일부가 바뀌었을 수 있다 → 경로와 함께 되돌리기 안내
     if (e instanceof ApplyStoppedError) return reply.code(500).send({ error: e.message, path: e.path });
+    if (e instanceof ChecksUnavailableError) return reply.code(503).send({ error: e.message });
+    if (e instanceof ChecksDepsError) return reply.code(409).send({ error: e.message, reasons: e.reasons });
+    if (e instanceof CheckCopyError) return reply.code(409).send({ error: e.message });
     return execConflict(reply, e) ?? reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
   };
 
@@ -368,13 +376,58 @@ export function buildApp(deps: {
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { changesHash?: unknown; confirmOutOfPlan?: unknown; confirmUntested?: unknown } }>("/api/sessions/:id/apply", async (req, reply) => {
-    const { changesHash, confirmOutOfPlan, confirmUntested } = req.body ?? {};
+  app.post<{ Params: { id: string }; Body: { changesHash?: unknown; confirmOutOfPlan?: unknown; confirmUntested?: unknown; confirmFailedChecks?: unknown } }>("/api/sessions/:id/apply", async (req, reply) => {
+    const { changesHash, confirmOutOfPlan, confirmUntested, confirmFailedChecks } = req.body ?? {};
     if (typeof changesHash !== "string") return reply.code(400).send({ error: "changesHash(화면에 보인 값)가 필요합니다" });
     try {
-      return await manager.apply(req.params.id, { changesHash, confirmOutOfPlan: confirmOutOfPlan === true, confirmUntested: confirmUntested === true });
+      return await manager.apply(req.params.id, { changesHash, confirmOutOfPlan: confirmOutOfPlan === true, confirmUntested: confirmUntested === true, confirmFailedChecks: confirmFailedChecks === true });
     } catch (e) {
       return execError(reply, e);
+    }
+  });
+
+  // ---- 테스트 실행 (P3 PR2b, implementation-mode §6·§8). 중지는 기존 /stop ----
+  app.get<{ Params: { id: string } }>("/api/sessions/:id/checks/preview", async (req, reply) => {
+    try {
+      return await manager.checksPreview(req.params.id);
+    } catch (e) {
+      return execError(reply, e);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { script?: unknown; checkHash?: unknown } }>("/api/sessions/:id/checks", async (req, reply) => {
+    const { script, checkHash } = req.body ?? {};
+    if (!CHECK_SCRIPTS.includes(script as CheckScript)) return reply.code(400).send({ error: "script는 typecheck 또는 test여야 합니다" });
+    if (typeof checkHash !== "string") return reply.code(400).send({ error: "checkHash(화면에 보인 값)가 필요합니다" });
+    try {
+      return reply.code(202).send(await manager.startCheck(req.params.id, { script: script as CheckScript, checkHash }));
+    } catch (e) {
+      return execError(reply, e);
+    }
+  });
+
+  app.get<{ Params: { id: string; runId: string } }>("/api/sessions/:id/checks/:runId/log", async (req, reply) => {
+    const rec = await store.get(req.params.id);
+    const exec = rec?.meta.execution;
+    if (!rec || !exec) return reply.code(404).send({ error: "세션 없음" });
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(req.params.runId) || !rec.events.some((e) => e.type === "checks_start" && e.runId === req.params.runId)) return reply.code(404).send({ error: "테스트 실행 없음" });
+    const file = join(executionPaths(exec.root, req.params.id).candidate(CANDIDATE), "checks", `${req.params.runId}.log`);
+    try {
+      const fh = await open(file, "r");
+      try {
+        const { size } = await fh.stat();
+        const len = Math.min(size, TAIL_BYTES);
+        const buf = Buffer.alloc(len);
+        await fh.read(buf, 0, len, size - len);
+        let i = 0;
+        if (size > len) while (i < buf.length && (buf[i]! & 0xc0) === 0x80) i++; // 앞에서 잘린 UTF-8 이어지는 바이트
+        return { size, truncated: size > len, text: buf.subarray(i).toString("utf8") };
+      } finally {
+        await fh.close();
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send({ error: "로그 없음" });
+      throw e;
     }
   });
 
