@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-23 (P2 PR2 후속 수정 PR #13 main 머지 기준)
+- 갱신: 2026-12-24 (probe-sandbox 판정기 수정·재실측 pass 기준, `probe/sandbox-exec`)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -43,7 +43,17 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **P3 PR1 구현(2026-12-23, `feat/p3-apply`)**: 계획 [superpowers/plans/2026-12-23-p3-pr1-apply.md](superpowers/plans/2026-12-23-p3-pr1-apply.md), API는 implementation-mode §8. 미리보기·적용·journal·되돌리기·삭제 거부·화면 완료. 실제 프로젝트 적용은 데모로만 확인. 다음 작업은 PR2 선행 실측(`sandbox-exec`).
 
-다른 후보(미정): CLI↔comm 연결 방식 토론([discussions/2026-12-22-cli-comm-integration.md](discussions/2026-12-22-cli-comm-integration.md)), 이미지 입력, 에이전트 터미널 패널.
+**PR2 선행 실측(2026-12-24, `probe/sandbox-exec`)**: `scripts/probe-sandbox.ts`. 격리 항목은 전부 의도대로 나왔고(자손 상속 포함, HOME 아래 사본 가능), comm 사본 `typecheck`도 통과했다. `test`는 `/tmp`에 직접 쓰는 테스트 2개만 정책대로 실패했다. 사용자 결정(2026-12-24)으로 `/tmp` 차단은 유지하고 정책 실패를 합격으로 본다 → 판정 **pass**. 그 뒤 PR2·PR2a 설계를 토론으로 확정했다(implementation-mode §6 "PR2 확정"·"PR2a 확정", localhost 전체 차단·C 도우미).
+
+**판정기 수정(2026-12-24, `probe/sandbox-exec`)**: 판정 불가·누락은 불합격으로 처리한다. localhost는 전체 차단한다. 테스트 실패는 테스트마다 원인을 짝짓는다(문구 → 없으면 localhost만 연 프로필로 재실행). 재실측 결과 **pass**.
+
+**탈출 경로 실측(2026-12-24, `scripts/probe-escape.ts`)**: pass. 프로필에 mach·signal·unix 소켓 차단을 더했다(implementation-mode §6 "탈출 경로 실측"). 사용자 결정 두 가지: `launchctl print` 수용, TMPDIR은 짧은 `/private/tmp/comm-XXXXXX`. C 도우미 실측으로 이어졌다(아래).
+
+**C 도우미 실측(2026-12-24, `scripts/probe-reap.ts`, `scripts/probe/sbreap.c`)**: pass. `sandbox_check`로 분리된 자손을 빠짐없이 찾았고, 정리 뒤 잔존 0, 오인 종료 0, 판정 불가 0이었다. 탐침 바꿔치기도 막았다. `(deny default)` 바탕(`--deny-default`)에서도 세 실측이 모두 pass다(implementation-mode §6 "C 도우미 실측"·"`(deny default)` 실측"). PR2a 계획에서 정할 것은 세 가지다. 바탕 선택(권고: deny default), 도우미 빌드·배포, 탐침 바꿔치기가 계속될 때의 처리. 다음 작업은 `/comm` 스킬 PR이다(`main`에서 새 브랜치). 그다음 PR2a 계획.
+
+**CLI↔comm 연동 설계 확정(2026-12-24)**: [discussions/2026-12-24-cli-comm-integration.md](discussions/2026-12-24-cli-comm-integration.md). CLI 스킬 `/comm`과 `scripts/comm-discuss.ts`(preview·start·wait)로 만들고, 서버는 바꾸지 않는다. 구현 시점은 **C 도우미 실측 뒤, PR2a 계획 전**이다(사용자 결정). `main`에서 별도 브랜치로 진행한다.
+
+다른 후보(미정): 이미지 입력, 에이전트 터미널 패널.
 
 ## 3. 다른 컴퓨터에서 이어 하기
 
