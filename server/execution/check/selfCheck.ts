@@ -51,7 +51,7 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
   let bin: string;
   try { bin = ensureHelper(opts.root); } catch (e) { return { ok: false, failures: [`도우미: ${(e as Error).message}`] }; }
 
-  const realHome = realpathSync(homedir());
+  const realHome = realpathSync.native(homedir());
   const markDir = join(realHome, "Library", "Caches", "comm");
   mkdirSync(markDir, { recursive: true });
   const homeMarker = join(markDir, "selfcheck-marker");

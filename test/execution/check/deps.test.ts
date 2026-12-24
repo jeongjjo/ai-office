@@ -89,6 +89,23 @@ describe("checkDeps 차단 사유", () => {
     symlinkSync(mk(), join(p.src, "node_modules", "x"));
     expect(await reasons(p)).toContain("link 항목: node_modules/x");
   });
+  // 미룬 minor M5: 예외(500) 대신 차단 사유, 링크를 따라 밖을 읽지 않음
+  it("@scope가 파일이면 사유로", async () => {
+    const p = project(); writeFileSync(join(p.src, "node_modules", "@s"), "x");
+    expect(await reasons(p)).toContain("폴더가 아닌 항목: node_modules/@s");
+  });
+  it("@scope가 링크면 따라가지 않고 link 항목", async () => {
+    const p = project(); const out = mk(); w(join(out, "y", "package.json"), { name: "@s/y", version: "1.0.0" });
+    symlinkSync(out, join(p.src, "node_modules", "@s"));
+    const r = await reasons(p);
+    expect(r).toContain("link 항목: node_modules/@s");
+    expect(r.some((x) => x.includes("@s/y"))).toBe(false);
+  });
+  it("node_modules 자체가 링크면 link 항목", async () => {
+    const p = project({ installed: {}, hidden: null }); const out = mk(); w(join(out, "x", "package.json"), { name: "x", version: "1.0.0" });
+    symlinkSync(out, join(p.src, "node_modules"));
+    expect(await reasons(p)).toContain("link 항목: node_modules");
+  });
 });
 
 describe("checkDeps 통과·모듈 해시", () => {

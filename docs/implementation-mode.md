@@ -215,6 +215,22 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
   - runDir은 `<root>/checks/<id>/<runId>`이고, 짧은 tmp 경로는 runDir의 `.comm-check`에 기록한다. tmp는 이름 형식·폴더·내 소유를 확인한 뒤에만 지운다.
   - 후보 최상위에 `node_modules`가 있으면 사본을 거부한다(원본 모듈 해시 대조를 우회하므로).
   - PR2b로 넘긴 것: `checks_start`·`checks_end` 저장, 승인 해시(`candidateHashOf`·`depsHash`·`CHECK_POLICY_VERSION`), 실행 자리, API·화면, 서버 시작 때 `reapStaleChecks` 연결, `interrupted` 표시, 화면에 스크립트 본문·`pre`·`post` 훅 표시(`VerifiedCheckCopy.scriptBody`·`hooks`).
+- **PR2b 결정·구현(2026-12-24, `feat/p3-pr2b`)**
+  - **사용자 결정 2건**:
+    - ① 미테스트 면제는 적용 미리보기·적용 때마다 의존성 해시를 **다시 계산**해 판정한다. 테스트 뒤 `npm install`로 바뀐 의존성도 잡는다(워커 해시라 몇 초 걸림).
+    - ② 재시작 정리에 실패하면 다음 재시작까지 테스트 실행만 **전역으로** 막는다(메모리, 503). 남은 프로세스가 어느 실행 것인지 확실하지 않아서다. 그 세션은 삭제도 거부한다(409).
+  - `checkHash = sha256(changesHash, 후보 전체 해시, depsHash, CHECK_POLICY_VERSION, script)`(`server/execution/check/status.ts`). 미리보기마다 계산하고 시작할 때 다시 계산해 대조한다(다르면 409).
+  - 기록: `checks_start`는 done 세션에 `append`로 남긴다(reopen 안 함). 끝은 `finishRequested(done, [checks_end])`다. 화면은 `checks_start`를 보면 진행 중으로 보이고 `session_end`로 닫는다.
+  - 순서(`SessionManager.startCheck`): 자리 → 상태(적용한 세션·변조·전역 차단) → 의존성(409 + reasons) → 해시 대조 → 사본 → 자가 점검(503) → `checks_start` → 202 → 백그라운드 `runCheck`.
+  - 정리 실패(`cleanup.ok=false`): `checks_end.cleanupOk=false`를 남기고 자리·사본을 쥔다(`heldCheck`). `/stop`은 abort 대신 `reapCheckRun`으로 다시 정리하고, 성공하면 자리를 놓는다. 서버 종료 중이면 자리를 놓고 재시작 정리에 맡긴다.
+  - 재시작: `main.ts`가 잠금·`markInterrupted` 뒤, listen 전에 `recoverChecks`를 부른다. 실행 세션 루트마다 `reapStaleChecks`(`deletePending` 제외)를 돌리고, 끝나지 않은 runId는 `checks_end{outcome: interrupted}`로 닫는다.
+  - 면제: 감지한 스크립트(typecheck·test)가 **모두** 이 변경의 최신 결과로 `passed` + `cleanupOk` + 지금 `checkHash` 일치이고 기준 변경이 없을 때만 `untested=false`다. 최신 결과가 실패(`failed`·`timeout`·`output_limit`·`signaled`)면 `confirmFailedChecks`를 따로 받는다.
+  - 기준 변경 중 "스크립트가 부르는 파일"은 본문·훅을 공백·셸 기호로 자른 토큰과 바뀐 경로의 일치로만 본다(일반 소스 헬퍼는 놓칠 수 있음, 화면에 표시).
+  - 미룬 minor 포함:
+    - M5: `node_modules`·`@scope`가 링크이거나 폴더가 아니면 예외 대신 차단 사유로 돌린다. 1-A가 미리보기마다 `checkDeps`를 불러 이게 없으면 500이었다.
+    - M6: `realish`·원본을 `realpathSync.native`로 바꿔 저장 루트를 디스크 표기로 맞춘다. 대소문자가 다르면 프로필 subpath·소유 표시가 어긋나, 2-A에서 매 재시작 전역 차단이 굳는다.
+    - M4: 상대 링크 문자열 검사를 없애고 사본 실경로 검사 하나로 판정한다.
+    - M7: `runCheck`가 사본을 쓰면 등록을 지운다(재사용 거부).
 - PR3 메모: 정책 차단 실패도 `failed`라 PR3 대상이 된다. `policyHint`가 있는 실패를 PR3에서 어떻게 다룰지는 PR3에서 정한다.
 
 ### 6.1 수정 1회 (P3 PR3)
@@ -246,13 +262,13 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 | `POST /api/sessions/:id/plan/reject` | `phase discarded` + `stopped` |
 | `POST /api/sessions/:id/plan/replan` | 저장된 입력(`meta.execution.requirement`·`conclusion`)으로 새 세션을 만든 뒤 기존 계획 거부 → `{id}`. 생성 실패면 기존은 승인 대기 그대로. 끝난 세션(중단·실패·중지·완료)은 기존 기록을 그대로 두고 새 세션만 만든다 |
 | `GET /api/sessions/:id/changes` | `ChangesView`: 파일별 diff·계획 밖 표시, `tampered`(기준 스냅샷·사본 재스캔), 리뷰 상태 `ok`·`partial`(부분 리뷰: diff가 검토 상한에서 잘림)·`none`(리뷰 없음)·`invalid`(리뷰 무효)·`unstructured`(구조화 실패), `patchSkipped`(`changes.patch`에 넣지 못한 변경의 `{ path, reason }[]`, 옛 기록엔 없음), `sourceWarning`, `discarded`. 고정 전에 끝났으면 404 |
-| `GET /api/sessions/:id/apply/preview` | 쓰기 없이 판정 → `ApplyPreview { changesHash, conflicts: {path, reason}[], files: {path, action: write·delete·mkdir·rmdir·skip, unreviewed?, outOfPlan}[], untested: true }`. conflicts의 `path: ""`는 전체 사유(사본 변조·원본 폴더). 404: 세션 없음. 409: 실행 세션 아님·끝나지 않음·부분 구현·폐기·고정 전 |
-| `POST /api/sessions/:id/apply` `{ changesHash, confirmOutOfPlan?, confirmUntested }` | 원본 적용 (판정·절차 §5) → `{ applied, skipped }`. 400: changesHash 없음, 미테스트 확인 없음, 계획 밖 변경이 있는데 확인 없음. 409: `{ error, conflicts }` 사전 충돌·사본 변조(쓰기 0회, 기록 없음), changesHash 불일치, 이미 적용(journal `done`), 끝나지 않은 journal(`started`·`reverting`), 진행 중·삭제 중. 500: `{ error, path }` 쓰는 중 멈춤(원본 일부가 바뀌었을 수 있음, `apply_end ok:false` 기록, 되돌리기 안내) |
+| `GET /api/sessions/:id/apply/preview` | 쓰기 없이 판정 → `ApplyPreview { changesHash, conflicts: {path, reason}[], files: {path, action: write·delete·mkdir·rmdir·skip, unreviewed?, outOfPlan}[], untested: boolean, failedChecks }`. conflicts의 `path: ""`는 전체 사유(사본 변조·원본 폴더). 404: 세션 없음. 409: 실행 세션 아님·끝나지 않음·부분 구현·폐기·고정 전 |
+| `POST /api/sessions/:id/apply` `{ changesHash, confirmOutOfPlan?, confirmUntested?, confirmFailedChecks? }` (PR2b: `untested`일 때만 confirmUntested, 최신 실패면 confirmFailedChecks) | 원본 적용 (판정·절차 §5) → `{ applied, skipped }`. 400: changesHash 없음, 미테스트 확인 없음, 계획 밖 변경이 있는데 확인 없음. 409: `{ error, conflicts }` 사전 충돌·사본 변조(쓰기 0회, 기록 없음), changesHash 불일치, 이미 적용(journal `done`), 끝나지 않은 journal(`started`·`reverting`), 진행 중·삭제 중. 500: `{ error, path }` 쓰는 중 멈춤(원본 일부가 바뀌었을 수 있음, `apply_end ok:false` 기록, 되돌리기 안내) |
 | `POST /api/sessions/:id/revert` | 이번에 쓴 파일 중 아직 C인 것만 B로 → `{ restored, kept: {path, reason}[], baselineTampered: string[] }`. 다시 실행해도 결과가 같다. 409: 적용 기록 없음·이미 되돌림·진행 중 |
 | `DELETE /api/sessions/:id` (추가 규칙) | journal이 `started`·`reverting`이면 409(복구 자료 보호) |
-| `GET /api/sessions/:id/checks/preview` | (P3 PR2) 감지한 스크립트별 pre 훅·본문·post 훅, `checkHash`, 의존성 상태, 기준 변경 경로, 실행 제한. 404 없음, 409 상태 |
-| `POST /api/sessions/:id/checks` `{ script, checkHash }` | (P3 PR2) 비동기 시작 → 202 `{ runId }`. 400 입력, 404 없음, 409 상태·해시 충돌·의존성 차단·적용한 세션·진행 중·삭제 중, 503 격리 자가 점검 실패. 중지는 기존 `/stop` |
-| `GET /api/sessions/:id/checks/:runId/log` | (P3 PR2) 저장된 출력(끝 32KB 화면용) |
+| `GET /api/sessions/:id/checks/preview` | (P3 PR2b) `ChecksPreview { scripts: {script, body, pre?, post?, checkHash?}[], deps, added, baselineChanged, latest, untested, failedChecks, limits, blocked? }`. 의존성이 막히면 `checkHash` 없음. 404 없음, 409 상태 |
+| `POST /api/sessions/:id/checks` `{ script, checkHash }` | (P3 PR2b) 비동기 시작 → 202 `{ runId }`. 400 입력, 404 없음, 409 상태·해시 충돌·의존성 차단(`reasons`)·사본 거부·적용한 세션·진행 중·삭제 중, 503 격리 자가 점검 실패·재시작 정리 실패·macOS 아님. 중지는 기존 `/stop`(정리 실패로 쥔 자리면 정리 재시도) |
+| `GET /api/sessions/:id/checks/:runId/log` | (P3 PR2b) `{ size, truncated, text }` 끝 32KB. 404: 그 세션의 `checks_start`에 없는 runId·로그 없음 |
 | `POST /api/sessions/:id/discard` | 사본만 삭제(소유 표시 확인), `runs/<id>` 보존. 409: 진행 중·승인 대기·이미 폐기. 500: 소유 표시 불일치(경로 표시) |
 
 정책·상태 예외(`StaleApprovalError`·`PolicyError`·`CandidateRejectedError`·`InvalidTransitionError`·`ExecStateError`)는 409다. 실행 세션에 후속 질문·재시도는 409, 결론 요청·지시·다음 라운드는 거부한다.
@@ -267,7 +283,8 @@ SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_en
 - `review_end { candidate, changesHash, ok, text?, partial? }`
 - `apply_end { candidate, changesHash, ok, applied?, skipped?, error?, path? }` (P3 PR1, ok false = 쓰는 중 멈춤)
 - `revert_end { candidate, restored, kept, baselineTampered }` (P3 PR1)
-- `checks_end { runId, candidate, changesHash, checkHash, script, outcome, exitCode?, signal?, durationMs, outputBytes, truncated, baselineChanged[], policyHint? }` (P3 PR2, 시작 기록 형식은 PR2 계획에서 정한다)
+- `checks_start { runId, candidate, changesHash, checkHash, script }` (P3 PR2b, done 세션에 append)
+- `checks_end { runId, candidate, changesHash, checkHash, script, outcome, exitCode?, signal?, durationMs, outputBytes, truncated, baselineChanged[], cleanupOk, detail? }` (P3 PR2b, `policyHint`는 PR3에서 정함)
 - `ChangesView.apply?: { state: started·done·reverting·reverted, files: {path, now: applied·base·changed·unknown}[] }`: journal 파일 목록 + 지금 원본 해시 판정(재시작 뒤 표시, 자동 복원 없음)
 
 외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, apply-journal.json, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`, 테스트 사본 `<root>/checks/<id>/`(P3 PR2)를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.

@@ -34,18 +34,30 @@ function matches(list: string[] | undefined, v: string): boolean {
 const forThisPlatform = (e: LockEntry) => matches(e.os, process.platform) && matches(e.cpu, process.arch);
 const nameOf = (key: string, e: LockEntry) => e.name ?? key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
 
-/** 실제 설치된 패키지 폴더 키(lockfile 형식 "node_modules/a/node_modules/b"). 링크는 links로 */
-function installedKeys(root: string, rel: string, out: Set<string>, links: string[]) {
+/** 실제 설치된 패키지 폴더 키(lockfile 형식 "node_modules/a/node_modules/b"). 링크는 links, 폴더가 아닌 항목은 odd로 (따라가거나 readdir하면 밖을 읽거나 ENOTDIR로 터짐) */
+function installedKeys(root: string, rel: string, out: Set<string>, links: string[], odd: string[]) {
   const dir = join(root, rel);
-  if (!existsSync(dir)) return;
+  const kind = (p: string) => { const st = lstatSync(p); return st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : "other"; };
+  let k: string;
+  try { k = kind(dir); } catch { return; }
+  if (k === "link") { links.push(rel); return; }
+  if (k !== "dir") { odd.push(rel); return; }
   for (const name of readdirSync(dir)) {
     if (name.startsWith(".")) continue; // .bin·.package-lock.json·.cache
-    const scoped = name.startsWith("@");
-    for (const sub of scoped ? readdirSync(join(dir, name)).map((n) => `${name}/${n}`) : [name]) {
+    let subs = [name];
+    if (name.startsWith("@")) {
+      const sk = kind(join(dir, name));
+      if (sk === "link") { links.push(`${rel}/${name}`); continue; }
+      if (sk !== "dir") { odd.push(`${rel}/${name}`); continue; }
+      subs = readdirSync(join(dir, name)).map((n) => `${name}/${n}`);
+    }
+    for (const sub of subs) {
       const key = `${rel}/${sub}`;
-      if (lstatSync(join(root, key)).isSymbolicLink()) { links.push(key); continue; }
+      const kk = kind(join(root, key));
+      if (kk === "link") { links.push(key); continue; }
+      if (kk !== "dir") { odd.push(key); continue; }
       out.add(key);
-      installedKeys(root, `${key}/node_modules`, out, links);
+      installedKeys(root, `${key}/node_modules`, out, links, odd);
     }
   }
 }
@@ -68,9 +80,10 @@ export async function checkDeps(source: string, candidateDir: string): Promise<D
     else if (!k.startsWith("node_modules/")) reasons.push(`workspaces 사용`);
   }
   const nm = join(source, "node_modules");
-  const installed = new Set<string>(), links: string[] = [];
-  installedKeys(source, "node_modules", installed, links);
+  const installed = new Set<string>(), links: string[] = [], odd: string[] = [];
+  installedKeys(source, "node_modules", installed, links, odd);
   for (const l of links) reasons.push(`link 항목: ${l}`);
+  for (const o of odd) reasons.push(`폴더가 아닌 항목: ${o}`);
   let hidden: Lock["packages"] = {};
   if (keys.length) {
     try { hidden = (readJson(join(nm, ".package-lock.json")) as Lock).packages ?? {}; } catch { reasons.push(".package-lock.json 없음"); }

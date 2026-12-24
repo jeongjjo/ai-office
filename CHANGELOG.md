@@ -4,6 +4,9 @@
 
 ### 기능 추가
 
+- **P3 PR2b: 격리 테스트 실행 승인·상태·재시작 정리·API·화면**
+  PR2a 실행기는 함수뿐이라 화면에서 테스트를 돌릴 수 없었고, 적용은 항상 "테스트 안 함" 확인을 받았다. 이제 변경 패널의 테스트 영역에서 실제 스크립트 본문과 pre/post 훅을 보고 `typecheck`·`test`를 돌린다(`ChecksSection`, `GET checks/preview`·`POST checks`(202)·`GET checks/:runId/log`). 승인은 `checkHash`(변경·후보 전체·의존성 해시·격리 정책 버전·스크립트)에 묶이고, 시작 때 다시 계산해 다르면 409다(`server/execution/check/status.ts`). 시작 기록 `checks_start`는 done 세션에 append하고, 끝은 `finishRequested(done, [checks_end])`로 저장한다. 자손 정리에 실패하면 자리·사본을 쥐고, 중지가 정리를 다시 시도한다(`heldCheck`). 서버 시작 때 `recoverChecks`가 남은 실행을 정리하고 끝나지 않은 실행을 interrupted로 닫는다. 정리에 실패하면 다음 재시작까지 테스트 실행을 전역으로 막는다(사용자 결정). 적용 미리보기는 의존성 해시를 매번 다시 계산한다(사용자 결정). 감지한 스크립트가 모두 지금 해시로 통과하고 기준 변경이 없을 때만 미테스트 확인을 면제하고, 최신 결과가 실패면 `confirmFailedChecks`를 따로 받는다.
+
 - **`/comm` 스킬: CLI에서 ai-office 토론 시작·결론 회수**
   토론을 맡기려면 화면에서 주제를 붙여 넣고 결론을 다시 복사해 와야 했다. 이제 사용자 전용 스킬 `.claude/skills/comm/SKILL.md`가 흐름을 맡는다: 초안 → 미리보기·승인 → 시작 → 백그라운드 대기 → 회수 → (채택 시) 문서 저장. 서버 호출은 `scripts/comm-discuss.ts`(`preview`·`start`·`wait`·`list`·`save`)만 한다. 서버 코드는 그대로다. 규칙은 다음과 같다(토론 결론 `docs/discussions/2026-12-24-cli-comm-integration.md`).
   - 초안은 JSON 앞머리 + 주제다. 앞머리는 허용 필드만 받는다. 실행 모드·라운드마다 확인·모르는 필드는 거부하고, 주제는 4000자 상한이다.
@@ -13,6 +16,20 @@
   - `save`는 `docs/discussions` 실경로 안에 `O_EXCL|O_NOFOLLOW`로 새 파일만 만든다. 덮어쓰기·링크는 거부한다.
   - 가짜 HTTP 테스트 13개(`test/scripts/comm-discuss.test.ts`), `COMM_FAKE=1` 서버로 전체 흐름 1회를 확인했다.
   - 토론 참가자 Claude(`workspaces/<id>`, 저장소 안)의 init 목록에 이 스킬과 번들 스킬이 전부 보였다(실측). 그래서 Claude 어댑터 공통 인자에 `--disable-slash-commands`를 더했다. 실측으로 skills·slash commands·Skill 도구가 모두 빠지고 턴은 정상인 것을 확인했다.
+
+### 버그 수정
+
+- **테스트 실행기 미룬 minor 4건 (PR2a M4~M7)**
+  - M5: 원본 `node_modules/@scope`가 파일이면 `checkDeps`가 ENOTDIR로 터졌다(PR2b에선 적용 미리보기 500). `@scope`·`node_modules` 자체가 링크면 밖을 따라 읽었다. → lstat으로 판정해 차단 사유로 돌린다.
+  - M6: `realish`가 JS `realpathSync`라 입력 대소문자·NFD를 그대로 뒀다. 프로필 subpath·소유 표시가 디스크 표기와 어긋날 수 있었다. → `realpathSync.native`.
+  - M4: `node_modules` 상대 링크를 문자열로 먼저 판정하던 검사를 없앴다. 판정은 사본 실경로 검사 하나로 한다(절대 링크 거부는 유지).
+  - M7: 같은 `VerifiedCheckCopy`로 `runCheck`를 두 번 부를 수 있었다. → 실행 때 등록을 지운다(`consumeCheckCopy`).
+
+- **테스트 실행 적대적 리뷰(Codex) 3건: 저장 실패 뒤 옛 통과 면제·루트 목록 실패·의존성 읽기 예외**
+  ① 같은 해시로 통과한 뒤 다시 돌린 실행의 `checks_end` 저장이 실패하면 시작 기록만 남았다. `latestEnds`가 끝 기록만 봐서, 재시작 전까지 옛 통과로 미테스트 확인이 면제됐다. → 끝나지 않은 `checks_start`가 뒤에 있으면 그 스크립트는 결과 없음으로 본다. ② `reapStaleChecks`는 루트 `checks/` 목록 실패를 id ""로 돌려준다. `recoverChecks`가 이를 세션과 짝짓지 못해 미종료 실행을 `cleanupOk: true`로 닫았고 삭제 보호도 빠졌다. → 그 루트의 실행 세션 전부를 정리 실패로 보고 삭제를 막는다. ③ `checkDeps`의 readdir·lstat·해시 워커 예외가 그대로 올라가 적용 미리보기·적용이 500이었다. 미테스트 확인으로도 적용할 수 없었다. → `checkState`에서 `의존성 검사 실패` 차단 사유로 바꾼다(면제 없음). 세 경우 모두 회귀 테스트를 추가했고, 수정 전 코드에서 실패하는 것을 확인했다.
+
+- **테스트 실행 적대적 리뷰(Codex) 2차 2건: 옛 실행 복구가 최신 결과를 덮음·저장 실패 시 실행 중에 갇힘**
+  ① 첫 실행의 결과 저장이 실패한 뒤 다시 돌려 실패를 저장한 경우가 문제였다. 재시작 정리가 첫 실행의 `interrupted`를 기록 끝에 덧붙이면, `latestEnds`가 마지막 `checks_end`를 채택해 최신 실패가 가려졌다. 그래서 `confirmFailedChecks` 없이 적용됐다. → 스크립트별로 마지막에 시작한 runId의 끝만 최신 결과로 인정한다. ② `checks_end` 저장이 실패하면 마지막 이벤트가 `checks_start`로 남았다. 화면이 실행 중에 갇혀 SSE 재접속을 반복했고 테스트 버튼도 꺼졌다. → 저장을 한 번 더 시도하고, 그래도 실패하면 `endInMemory(id, done, [checks_end unavailable])`로 메모리에서만 닫는다(면제 근거 아님, 디스크는 재시작 때 interrupted). `endInMemory`는 종료 앞 이벤트를 같이 받게 했다. 두 경우 모두 회귀 테스트를 추가했고, 수정 전 코드에서 실패하는 것을 확인했다.
 
 ### 인프라
 
@@ -71,6 +88,13 @@
 
 - **실측 리뷰(Codex) 4건 반영: STOP 실제 정지 확인·소켓 서버 구성 실패·skipped 오인·시그널 종료 합격**
   ① `sbreap`은 `kill(SIGSTOP)`의 반환값을 보지 않았다. 정지를 확인하지 않고 바로 재확인·KILL했다. 그래서 신호가 처리되기 전에 대상이 끝나 PID가 재사용될 틈이 있었다. 이제 STOP이 실패하면 ESRCH는 끝난 것으로, 그 외는 판정 불가로 본다. 그리고 `p_stat == SSTOP`을 최대 0.5초 기다린다. 멈춘 프로세스는 끝나지 않아 PID가 바뀌지 않으므로, 그 뒤에만 시작 시각·소속을 재확인한다. 멈추지 않으면 판정 불가다. ② `probe-escape`의 `unixProbe`는 직접 여는 시험 서버의 listen 실패도 skip → `absent`(합격)로 셌다. 이제 구성 실패는 `indeterminate`다. ③ 차등 재실행의 "제한 재실행에서 실패"가 통과하지 않은 모든 테스트였다. 그래서 skipped·pending도 포함됐다. 이제 `status === "failed"`만 센다. ④ `testOk`는 종료 코드가 null(시간 초과 SIGKILL·시그널)이어도 정책 실패가 짝지어지면 합격으로 봤다. 이제 0, 또는 1 + 실패 있음만 합격이다. 세 실측 모두 두 바탕에서 다시 pass다.
+
+### 관련 커밋 (P3 PR2b)
+- `[fix] 테스트 실행기 미룬 minor 4건: 링크 실경로 판정·node_modules 링크/@scope 사유·루트 표기 정규화·사본 1회 실행`
+- `[feat] 테스트 실행 승인 해시·상태·재시작 정리·API`
+- `[feat] 테스트 실행 화면·적용 연동·문서`
+- `[fix] 테스트 실행 적대적 리뷰 3건: 저장 실패 뒤 옛 통과 면제·루트 목록 실패·의존성 읽기 예외`
+- `[fix] 테스트 실행 적대적 리뷰 2차 2건: 최신 결과 판정·저장 실패 시 메모리 종료`
 
 ## 2026-12-23
 

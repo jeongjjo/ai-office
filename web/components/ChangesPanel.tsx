@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ChangesView } from "../../server/types.ts";
 import { fetchChanges } from "../api.ts";
 import { ApplySection } from "./ApplySection.tsx";
+import { ChecksSection } from "./ChecksSection.tsx";
 import type { SessionView } from "../sessionView.ts";
 
 const TYPE_MARK = { added: "A", modified: "M", deleted: "D" } as const;
@@ -10,7 +11,7 @@ const REVIEW_LABEL: Record<ChangesView["review"]["status"], string> = {
 };
 
 /** 파일별 diff·계획 밖 변경·리뷰·경고·폐기. 리뷰·diff는 텍스트로만 보인다(마크다운 렌더링 없음) */
-export function ChangesPanel(props: { sessionId: string; view: SessionView; onDiscard: () => Promise<void> }) {
+export function ChangesPanel(props: { sessionId: string; view: SessionView; onDiscard: () => Promise<void>; onCheckStarted: () => Promise<void> }) {
   const { view } = props;
   const changesSeq = view.exec?.changes?.seq;
   const [data, setData] = useState<ChangesView | null>(null);
@@ -54,7 +55,9 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
   if (!data) return <section className="changes-panel"><p>{error ?? "변경 내용을 불러오는 중…"}</p></section>;
   const { review } = data;
   const noFindings = review.status === "ok" && review.findings.length === 0;
-  const canApply = view.status === "done" && !data.discarded && !data.partial;
+  const testing = !!view.exec?.checkRun;
+  // 테스트 실행 중에도 화면 status는 running(중지 버튼): 적용 대상 판정은 테스트를 빼고 본다
+  const canApply = (view.status === "done" || testing) && !data.discarded && !data.partial;
   return (
     <section className="changes-panel" aria-labelledby="changes-title">
       <h2 id="changes-title">🧾 변경 {data.files.length}개{data.partial ? " · 부분 diff (구현이 끝나지 않음)" : ""}{data.discarded ? " · 사본 폐기됨" : ""}</h2>
@@ -74,6 +77,7 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
           <ul>{data.patchSkipped.map((s) => <li key={s.path}><code>{s.path}</code> — {s.reason}</li>)}</ul>
         </details>
       )}
+      {canApply && <ChecksSection sessionId={props.sessionId} view={view} onStarted={props.onCheckStarted} />}
       {(canApply || data.apply) && <ApplySection sessionId={props.sessionId} data={data} canApply={canApply} />}
       <ul className="file-list">
         {data.files.map((f) => (

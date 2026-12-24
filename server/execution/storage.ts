@@ -27,7 +27,8 @@ export function realish(p: string): string {
   const rest: string[] = [];
   for (let cur = resolve(p); ; cur = dirname(cur)) {
     try {
-      return join(realpathSync(cur), ...rest);
+      // .native: 대소문자·NFD를 디스크 표기로 맞춘다(JS 구현은 입력 표기를 그대로 둬 프로필 subpath·within이 어긋남)
+      return join(realpathSync.native(cur), ...rest);
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR") throw e;
@@ -46,7 +47,7 @@ export function realish(p: string): string {
  */
 export function resolveStorageRoot(config: { root?: string; commRepo?: string }, source: string): string {
   const root = realish(config.root ?? process.env.COMM_EXEC_ROOT ?? DEFAULT_EXEC_ROOT);
-  const src = realpathSync(source);
+  const src = realpathSync.native(source);
   const comm = realish(config.commRepo ?? COMM_REPO);
   if (within(src, root) || within(root, src)) throw new StorageRootError(`저장 위치가 원본과 겹친다: ${root} ↔ ${src}`);
   if (within(comm, root)) throw new StorageRootError(`저장 위치가 comm 저장소 안이다: ${root}`);

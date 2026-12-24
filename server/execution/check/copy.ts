@@ -7,7 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { hashEntries, scanTree, WORKSPACE_MARKER, type Entry } from "../manifest.ts";
 import { executionPaths, within } from "../storage.ts";
 import { copyTree, WorkspaceOwnershipError } from "../workspace.ts";
@@ -49,6 +49,8 @@ export class CheckCopyError extends Error {}
 
 const VERIFIED = new WeakSet<object>();
 export const isVerifiedCheckCopy = (x: unknown): x is VerifiedCheckCopy => typeof x === "object" && x !== null && VERIFIED.has(x);
+/** 실행은 사본당 한 번: 검증된 사본이면 등록을 지우고 true (재사용하면 앞 실행의 산출물 위에서 돈다) */
+export const consumeCheckCopy = (x: unknown): x is VerifiedCheckCopy => typeof x === "object" && x !== null && VERIFIED.delete(x);
 
 /** 후보 전체 해시 (소유 표시 제외). PR2b가 승인에 묶는다 */
 export const candidateHashOf = (dir: string): string => hashEntries(scanTree(dir).filter((e) => e.path !== WORKSPACE_MARKER));
@@ -65,7 +67,7 @@ export async function prepareCheckCopy(input: CheckInput): Promise<VerifiedCheck
   }
   let tmp: string | undefined;
   try {
-    tmp = realpathSync(mkdtempSync("/private/tmp/comm-"));
+    tmp = realpathSync.native(mkdtempSync("/private/tmp/comm-"));
     const marker: CheckMarker = { id: input.id, runId: input.runId, tmp, createdAt: new Date().toISOString() };
     writeFileSync(join(runDir, CHECK_MARKER), JSON.stringify(marker), { flag: "wx" });
     const copy = join(runDir, "copy"), home = join(runDir, "home");
@@ -86,8 +88,9 @@ export async function prepareCheckCopy(input: CheckInput): Promise<VerifiedCheck
     const hasModules = (() => { try { return lstatSync(nmSrc).isDirectory(); } catch { return false; } })();
     if (hasModules) {
       const mods = scanTree(nmSrc, (e) => (MODULE_SKIP.has(e.path.split("/").pop()!) ? "skip" : undefined)).filter((e) => !skipped(e));
-      // 절대 링크는 원본 안을 가리켜도 거부: 링크 문자열을 그대로 복사하므로 사본에서도 원본을 가리킨다
-      const outside = mods.find((e) => e.kind === "link" && (isAbsolute(e.target!) || !within(nmSrc, resolve(dirname(join(nmSrc, e.path)), e.target!))));
+      // 절대 링크는 원본 안을 가리켜도 거부: 링크 문자열을 그대로 복사하므로 사본에서도 원본을 가리킨다.
+      // 상대 링크는 문자열로 판정하지 않는다(대소문자·NFD·중간 링크로 어긋남): 아래 사본 실경로 검사 하나로 본다
+      const outside = mods.find((e) => e.kind === "link" && isAbsolute(e.target!));
       if (outside) throw new CheckCopyError(`node_modules 밖을 가리키는 링크: ${outside.path}`);
       const other = mods.find((e) => e.kind === "other");
       if (other) throw new CheckCopyError(`node_modules에 특수 파일: ${other.path}`);
@@ -113,7 +116,7 @@ export async function prepareCheckCopy(input: CheckInput): Promise<VerifiedCheck
     const hooks = Object.fromEntries(Object.entries({ pre: hook(`pre${input.script}`), post: hook(`post${input.script}`) }).filter(([, v]) => v !== undefined));
 
     const profilePath = join(runDir, "profile.sb");
-    writeFileSync(profilePath, checkProfile({ copy, home, tmp, realHome: realpathSync(homedir()), nodePrefix: dirname(dirname(process.execPath)) }), { flag: "wx" });
+    writeFileSync(profilePath, checkProfile({ copy, home, tmp, realHome: realpathSync.native(homedir()), nodePrefix: dirname(dirname(process.execPath)) }), { flag: "wx" });
     const c: VerifiedCheckCopy = Object.freeze({
       id: input.id, runId: input.runId, runDir, copy, home, tmp, profilePath,
       homeProbe: join(home, ".reap-probe"), sibProbe: join(runDir, ".reap-sibling"),

@@ -386,3 +386,19 @@ describe("reduceView 실행 모드", () => {
     expect(started().exec).toBeUndefined();
   });
 });
+
+describe("테스트 실행 이벤트 (P3 PR2b)", () => {
+  it("checks_start는 진행 중으로, checks_end + session_end면 done과 다시 읽기 신호", () => {
+    seq = 0;
+    const base = { runId: "r1", candidate: "a", changesHash: "c", checkHash: "h", script: "test" as const };
+    let v = run(ev({ type: "session_start", topic: "t", participants: ps, rounds: 1, mode: "execute" }), ev({ type: "session_end", status: "done" }));
+    v = reduceView(v, ev({ type: "checks_start", ...base }));
+    expect(v.status).toBe("running");
+    expect(v.exec?.checkRun).toEqual(base);
+    v = reduceView(v, ev({ type: "checks_end", ...base, outcome: "passed", durationMs: 1, outputBytes: 0, truncated: false, baselineChanged: [], cleanupOk: true }));
+    v = reduceView(v, ev({ type: "session_end", status: "done" }));
+    expect(v.status).toBe("done");
+    expect(v.exec?.checkRun).toBeUndefined();
+    expect(v.exec?.applySeq).toBe(4); // checks_end의 seq
+  });
+});

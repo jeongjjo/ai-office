@@ -300,7 +300,8 @@ fieldset.field legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
 @media (max-width: 760px) {
   .exec-phases, .plan-card, .changes-panel { margin: 0 10px 8px; }
 }
-.apply-section { margin: 10px 0; padding: 8px 12px; border: 1px solid #dde1ea; border-radius: 8px; }
-.apply-section h3 { margin: 0 0 6px; font-size: 14px; }
+.apply-section, .checks-section { margin: 10px 0; padding: 8px 12px; border: 1px solid #dde1ea; border-radius: 8px; }
+.apply-section h3, .checks-section h3 { margin: 0 0 6px; font-size: 14px; }
 .apply-section label { display: block; margin: 6px 0; }
-.apply-section button + button { margin-left: 8px; }
+.apply-section button + button, .checks-section button + button { margin-left: 8px; }
+.check-scripts { padding-left: 18px; }

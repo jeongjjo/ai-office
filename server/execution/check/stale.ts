@@ -27,28 +27,39 @@ export async function reapStaleChecks(root: string, opts: { skipIds?: ReadonlySe
   let bin: string | undefined, binError: string | undefined;
   for (const id of dirsIn(base, out)) {
     for (const runId of dirsIn(join(base, id), out, id)) {
-      const runDir = join(base, id, runId);
       if (opts.skipIds?.has(id)) { out.push({ id, runId, cleaned: false, reason: "삭제 대기 세션" }); continue; }
-      let m: Partial<CheckMarker> = {};
-      try { m = JSON.parse(readFileSync(join(runDir, CHECK_MARKER), "utf8")); } catch { /* 아래에서 거부 */ }
-      if (m.id !== id || m.runId !== runId) { out.push({ id, runId, cleaned: false, reason: "소유 표시 없음" }); continue; }
-      // home은 테스트가 지우거나 링크로 바꿀 수 있다(프로필이 쓰기 허용, 실측): 있음 여부로 "시작 전"을 판정하지 않고 항상 reap한다.
-      // 탐침 판정은 경로 기준이라, 진짜 폴더로 다시 만들면 그 경로 권한을 받은 자손이 그대로 잡힌다
-      const home = join(runDir, "home");
-      try {
-        if (!lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) { rmSync(home, { force: true }); mkdirSync(home, { mode: 0o700 }); }
-      } catch (e) { out.push({ id, runId, cleaned: false, reason: `home 복구 실패: ${(e as Error).message}` }); continue; }
-      if (!bin && !binError) { try { bin = ensureHelper(root); } catch (e) { binError = (e as Error).message; } }
-      if (!bin) { out.push({ id, runId, cleaned: false, reason: `도우미: ${binError}` }); continue; }
-      const r = await reapOnce(bin, join(home, ".reap-probe"), join(runDir, ".reap-sibling"));
-      if (!r.ok) { out.push({ id, runId, cleaned: false, reason: `자손 정리 실패 (종료 ${r.code})` }); continue; }
-      try {
-        removeCheckRun(root, id, runId);
-        out.push({ id, runId, cleaned: true });
-      } catch (e) {
-        out.push({ id, runId, cleaned: false, reason: (e as Error).message });
-      }
+      out.push(await reapCheckRun(root, id, runId, () => {
+        if (!bin && !binError) { try { bin = ensureHelper(root); } catch (e) { binError = (e as Error).message; } }
+        return bin ?? new Error(binError);
+      }));
     }
   }
   return out;
+}
+
+/**
+ * runDir 하나: 소유 표시 확인 → home 복구 → 도우미 reap → 사본·tmp 삭제. 중지 재시도(SessionManager)도 같은 순서를 쓴다.
+ * helper: 도우미 경로(실패면 Error). 여러 runDir에서 한 번만 빌드하려고 지연 호출로 받는다
+ */
+export async function reapCheckRun(root: string, id: string, runId: string, helper: () => string | Error = () => { try { return ensureHelper(root); } catch (e) { return e as Error; } }): Promise<StaleResult> {
+  const runDir = join(root, "checks", id, runId);
+  let m: Partial<CheckMarker> = {};
+  try { m = JSON.parse(readFileSync(join(runDir, CHECK_MARKER), "utf8")); } catch { /* 아래에서 거부 */ }
+  if (m.id !== id || m.runId !== runId) return { id, runId, cleaned: false, reason: "소유 표시 없음" };
+  // home은 테스트가 지우거나 링크로 바꿀 수 있다(프로필이 쓰기 허용, 실측): 있음 여부로 "시작 전"을 판정하지 않고 항상 reap한다.
+  // 탐침 판정은 경로 기준이라, 진짜 폴더로 다시 만들면 그 경로 권한을 받은 자손이 그대로 잡힌다
+  const home = join(runDir, "home");
+  try {
+    if (!lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) { rmSync(home, { force: true }); mkdirSync(home, { mode: 0o700 }); }
+  } catch (e) { return { id, runId, cleaned: false, reason: `home 복구 실패: ${(e as Error).message}` }; }
+  const bin = helper();
+  if (bin instanceof Error) return { id, runId, cleaned: false, reason: `도우미: ${bin.message}` };
+  const r = await reapOnce(bin, join(home, ".reap-probe"), join(runDir, ".reap-sibling"));
+  if (!r.ok) return { id, runId, cleaned: false, reason: `자손 정리 실패 (종료 ${r.code})` };
+  try {
+    removeCheckRun(root, id, runId);
+    return { id, runId, cleaned: true };
+  } catch (e) {
+    return { id, runId, cleaned: false, reason: (e as Error).message };
+  }
 }

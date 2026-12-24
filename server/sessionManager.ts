@@ -1,8 +1,8 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import type { AgentAdapter, AgentConfig, ApplyPreview, CreateExecutionInput, ExecFile, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "./types.ts";
+import type { AgentAdapter, AgentConfig, ApplyPreview, ChecksPreview, CreateExecutionInput, ExecFile, CreateSessionInput, FollowupInput, SessionEvent, SessionMeta, SessionRecord, SessionStatus, StoredEvent } from "./types.ts";
 import { approvePlan, StaleApprovalError, transition } from "./execution/approval.ts";
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
@@ -18,6 +18,11 @@ import type { SessionStore } from "./store/sessionStore.ts";
 import { assignSlots } from "./orchestrator/participants.ts";
 import { runSession, type RunSessionOptions } from "./orchestrator/runSession.ts";
 import { restoreHistory } from "./orchestrator/history.ts";
+import { prepareCheckCopy, removeCheckRun, type VerifiedCheckCopy } from "./execution/check/copy.ts";
+import { selfCheck } from "./execution/check/selfCheck.ts";
+import { DEFAULT_LIMITS, runCheck, type CheckResult } from "./execution/check/run.ts";
+import { reapCheckRun, reapStaleChecks, type StaleResult } from "./execution/check/stale.ts";
+import { checkState, openRuns, type CheckScript } from "./execution/check/status.ts";
 import { planRetry, type RetryMode } from "./orchestrator/retry.ts";
 
 export class BusyError extends Error {
@@ -53,6 +58,15 @@ export class ApplyInputError extends Error {}
 /** 끝나지 않은 적용·되돌리기 기록이 있어 세션을 지울 수 없음 (HTTP 409, 복구 자료 보호) */
 export class ApplyPendingError extends Error {}
 
+/** 테스트 실행 불가 (격리 자가 점검 실패·재시작 정리 실패·macOS 아님) → 503 */
+export class ChecksUnavailableError extends Error {}
+/** 의존성 차단 → 409 + reasons */
+export class ChecksDepsError extends Error {
+  constructor(readonly reasons: string[]) {
+    super(`의존성 때문에 테스트를 실행할 수 없습니다: ${reasons.slice(0, 5).join(", ")}${reasons.length > 5 ? ` 외 ${reasons.length - 5}개` : ""}`);
+  }
+}
+
 export class ShuttingDownError extends Error {
   constructor() {
     super("서버가 종료 중입니다");
@@ -77,6 +91,8 @@ interface Running {
   /** 라운드마다 확인: 라운드 끝에서 선택을 기다리는 중 (round = 멈춘 라운드, 예전 화면의 계속을 가려낸다) */
   paused: { round: number; resolve: (action: "continue" | "conclude") => void } | null;
   execute?: true; // 실행 모드: 결론 요청·지시·다음 라운드를 받지 않는다
+  /** 테스트 실행의 자손 정리 실패: 자리·사본을 쥔 채 남는다. 중지(stop)가 정리를 다시 시도한다 */
+  heldCheck?: { root: string; runId: string; retrying: boolean };
   storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -84,6 +100,9 @@ export class SessionManager {
   private running: Running | null = null;
   private closing = false; // shutdown 시작 후 새 실행 거부 (shutdown은 처음 잡은 실행만 기다리므로)
   private deleting = new Set<string>(); // 삭제 중인 세션: 후속 질문·재시도·구독·보관을 막는다
+  /** 재시작 정리 실패 사유: 있으면 다음 재시작까지 테스트 실행만 전역으로 막는다(사용자 결정 2026-12-24, 남은 프로세스가 어느 실행 것인지 확실치 않음) */
+  private checksBlocked: string | null = null;
+  private uncleanChecks = new Set<string>(); // 재시작 정리에 실패한 세션 id: 삭제 거부 (남은 프로세스가 사본을 쓰는 중일 수 있음)
 
   constructor(
     private deps: {
@@ -446,19 +465,169 @@ export class SessionManager {
     if (rec.meta.mode !== "execute" || !rec.meta.execution) throw new ExecStateError("실행 세션이 아닙니다");
     const ctx = this.applyContext(rec);
     const { actions, conflicts } = checkApply(ctx.input);
+    const checks = await this.checksOf(rec, ctx);
     return {
       changesHash: ctx.changesHash,
       conflicts: [...this.tamperConflict(ctx), ...conflicts],
       files: actions.map((a) => ({ path: a.path, action: a.op, outOfPlan: ctx.outOfPlan(a.path), ...(ctx.unreviewed(a.path) ? { unreviewed: true as const } : {}) })),
-      untested: true,
+      untested: checks.untested,
+      failedChecks: checks.failedChecks,
     };
+  }
+
+  /** 테스트 판정 (적용 면제·미리보기 공용). 의존성 해시는 매번 다시 계산한다 */
+  private checksOf(rec: SessionRecord, ctx: ReturnType<SessionManager["applyContext"]>) {
+    return checkState({ candidateDir: ctx.input.workspace, source: ctx.input.source, changes: ctx.input.changes, changesHash: ctx.changesHash, candidate: CANDIDATE, events: rec.events });
+  }
+
+  /** 테스트를 시작할 수 없는 이유 (없으면 null) */
+  private checkBlockedReason(ctx: ReturnType<SessionManager["applyContext"]>): string | null {
+    if (process.platform !== "darwin") return "테스트 실행은 macOS에서만 됩니다";
+    if (this.checksBlocked) return this.checksBlocked;
+    if (ctx.tampered) return "고정 이후 사본이나 변경 기록이 바뀌었습니다";
+    const j = readJournal(ctx.paths.applyJournal);
+    if (j && j.state !== "reverted") return "원본에 적용한 세션은 테스트할 수 없습니다 (되돌린 뒤 다시 할 수 있습니다)";
+    return null;
+  }
+
+  /** GET checks/preview: 스크립트 본문·훅, checkHash, 의존성 상태, 기준 변경, 최근 결과 (쓰기 없음) */
+  async checksPreview(id: string): Promise<ChecksPreview> {
+    if (this.deleting.has(id)) throw new BusyError();
+    const rec = await this.deps.store.get(id);
+    if (!rec) throw new NotFoundError();
+    if (rec.meta.mode !== "execute" || !rec.meta.execution) throw new ExecStateError("실행 세션이 아닙니다");
+    const ctx = this.applyContext(rec);
+    const { candidateHash: _c, depsHash: _d, ...state } = await this.checksOf(rec, ctx);
+    const held = this.running?.id === id ? this.running.heldCheck : undefined;
+    const blocked = held ? "자손 정리에 실패했습니다: 중지를 눌러 다시 정리하세요" : this.checkBlockedReason(ctx);
+    return { ...state, limits: DEFAULT_LIMITS, ...(blocked ? { blocked } : {}) };
+  }
+
+  /**
+   * 테스트 시작 (P3 PR2b): 자리 → 상태·해시 대조 → 의존성(409) → 사본 → 자가 점검(503) → checks_start 저장 → 202.
+   * 실행은 뒤에서 돌고 끝나면 finishRequested(done, [checks_end]). 자손 정리가 실패하면 자리·사본을 쥔 채 남는다(heldCheck).
+   */
+  async startCheck(id: string, req: { script: CheckScript; checkHash: string }): Promise<{ runId: string }> {
+    const { run, rec, exec } = await this.occupyExecution(id);
+    let copy: VerifiedCheckCopy | undefined;
+    try {
+      const ctx = this.applyContext(rec);
+      const blocked = this.checkBlockedReason(ctx);
+      if (blocked) throw process.platform !== "darwin" || blocked === this.checksBlocked ? new ChecksUnavailableError(blocked) : new ExecStateError(blocked);
+      const state = await this.checksOf(rec, ctx);
+      if (!state.deps.ok) throw new ChecksDepsError(state.deps.reasons);
+      const s = state.scripts.find((x) => x.script === req.script);
+      if (!s?.checkHash) throw new ExecStateError(`package.json에 ${req.script} 스크립트가 없습니다`);
+      if (s.checkHash !== req.checkHash) throw new StaleApprovalError("테스트를 승인한 뒤 후보·의존성·격리 정책이 바뀌었습니다 (화면을 새로고침하세요)");
+      const runId = nanoid();
+      copy = await prepareCheckCopy({ root: exec.root, id, runId, candidateDir: ctx.input.workspace, candidateHash: state.candidateHash!, source: exec.projectDir, depsHash: state.depsHash!, script: req.script });
+      const sc = await selfCheck(copy, { root: exec.root });
+      if (!sc.ok) throw new ChecksUnavailableError(`격리 자가 점검 실패: ${sc.failures.join(", ")}`);
+      const logDir = join(ctx.paths.candidate(CANDIDATE), "checks");
+      await mkdir(logDir, { recursive: true });
+      const base = { runId, candidate: CANDIDATE, changesHash: ctx.changesHash, checkHash: s.checkHash, script: req.script };
+      await this.record(run, { type: "checks_start", ...base });
+      const started = copy;
+      copy = undefined; // 여기부터 정리는 runChecks가 맡는다
+      void this.runChecks(run, started, { root: exec.root, logPath: join(logDir, `${runId}.log`), base, baselineChanged: state.baselineChanged });
+      return { runId };
+    } catch (e) {
+      if (copy) { try { removeCheckRun(exec.root, id, copy.runId); } catch (err) { console.error("[check] 사본 정리 실패", err); } }
+      this.release(run);
+      throw e;
+    }
+  }
+
+  private async runChecks(run: Running, copy: VerifiedCheckCopy, a: { root: string; logPath: string; base: { runId: string; candidate: string; changesHash: string; checkHash: string; script: CheckScript }; baselineChanged: string[] }) {
+    let r: CheckResult;
+    try {
+      r = await runCheck({ copy, root: a.root, logPath: a.logPath, signal: run.controller.signal });
+    } catch (e) {
+      // 시작 전 예외(로그 열기 등)여도 자손이 없다고 단정하지 않는다: 정리 실패로 두고 중지로 다시 정리
+      r = { outcome: "unavailable", detail: e instanceof Error ? e.message : String(e), durationMs: 0, outputBytes: 0, truncated: false, tail: "", cleanup: { ok: false, code: null, events: [], groupKilled: false } };
+    }
+    const outcome = run.interrupted && r.outcome === "stopped" ? "interrupted" : r.outcome;
+    const end: SessionEvent = {
+      type: "checks_end", ...a.base, outcome, durationMs: r.durationMs, outputBytes: r.outputBytes, truncated: r.truncated, baselineChanged: a.baselineChanged, cleanupOk: r.cleanup.ok,
+      ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), ...(r.signal ? { signal: r.signal } : {}), ...(r.detail ? { detail: r.detail } : {}),
+    };
+    // 저장 실패: 한 번 더 시도하고, 그래도 실패하면 메모리에서만 닫는다. 마지막 이벤트가 checks_start로 남으면
+    // 화면이 실행 중에 갇혀 SSE 재접속을 반복한다. 메모리 결과는 unavailable(면제 근거 아님), 디스크는 재시작 때 interrupted로 닫힌다
+    const saved = await this.finishRequested(run, "done", [end]).then(() => true, () => this.finishRequested(run, "done", [end]).then(() => true, (err) => {
+      console.error("[check] 결과 저장 실패 — 메모리에서만 종료", err);
+      return false;
+    }));
+    if (!saved) {
+      const lost: SessionEvent = { ...end, outcome: "unavailable", detail: "결과를 저장하지 못했습니다 (서버를 다시 시작하면 중단으로 기록됩니다)" };
+      const stored = this.deps.store.endInMemory(run.id, "done", [lost]);
+      if (stored) { this.broadcast(run, { ...lost, seq: stored.seq - 1, ts: stored.ts }); this.broadcast(run, stored); }
+    }
+    if (r.cleanup.ok || run.interrupted) {
+      // 서버 종료 중 정리 실패는 재시작 정리(reapStaleChecks)가 맡는다
+      if (r.cleanup.ok) { try { removeCheckRun(a.root, run.id, a.base.runId); } catch (err) { console.error("[check] 사본 정리 실패 (재시작 때 다시 정리)", err); } }
+      this.release(run);
+      return;
+    }
+    run.heldCheck = { root: a.root, runId: a.base.runId, retrying: false };
+  }
+
+  /** 정리 실패로 쥔 자리: 다시 reap하고 성공하면 사본을 지우고 놓는다 */
+  private async retryHeldCheck(run: Running) {
+    const h = run.heldCheck!;
+    if (h.retrying) return;
+    h.retrying = true;
+    try {
+      const r = await reapCheckRun(h.root, run.id, h.runId);
+      if (r.cleaned) { run.heldCheck = undefined; this.release(run); }
+      else console.error("[check] 자손 정리 재시도 실패", r.reason);
+    } finally {
+      h.retrying = false;
+    }
+  }
+
+  /**
+   * 서버 시작 때 (잠금·markInterrupted 뒤, listen 전): 실행 세션 루트마다 남은 테스트 실행을 정리하고, 끝나지 않은 runId를 interrupted로 닫는다.
+   * 정리 실패가 하나라도 있으면 다음 재시작까지 테스트 실행을 전역으로 막는다. deletePending 세션은 건드리지 않는다.
+   */
+  async recoverChecks(): Promise<{ results: StaleResult[]; interrupted: number }> {
+    const metas = (await this.deps.store.list()).filter((m) => m.mode === "execute" && m.execution);
+    const skip = new Set(metas.filter((m) => m.deletePending).map((m) => m.id));
+    const results: StaleResult[] = [];
+    const failed: StaleResult[] = [];
+    for (const root of new Set(metas.map((m) => m.execution!.root))) {
+      const rs = await reapStaleChecks(root, { skipIds: skip });
+      results.push(...rs);
+      for (const r of rs) {
+        if (r.cleaned || skip.has(r.id)) continue;
+        // id ""= 루트 checks/ 목록 실패: 어느 세션 것이 남았는지 모르므로 그 루트의 실행 세션 전부를 정리 실패로 본다
+        if (r.id === "") failed.push(...metas.filter((m) => m.execution!.root === root && !skip.has(m.id)).map((m) => ({ ...r, id: m.id, runId: "" })));
+        failed.push(r);
+      }
+    }
+    for (const f of failed) if (f.id) this.uncleanChecks.add(f.id);
+    if (failed.length) this.checksBlocked = `재시작 정리 실패 ${failed.length}건 (${failed[0]!.id}/${failed[0]!.runId}: ${failed[0]!.reason}) — 확인 후 서버를 다시 시작하세요`;
+    let interrupted = 0;
+    for (const m of metas) {
+      if (m.deletePending) continue;
+      const rec = await this.deps.store.get(m.id);
+      const open = rec ? openRuns(rec.events) : [];
+      if (!rec || !open.length) continue;
+      const ends: SessionEvent[] = open.map((s) => ({
+        type: "checks_end", runId: s.runId, candidate: s.candidate, changesHash: s.changesHash, checkHash: s.checkHash, script: s.script,
+        outcome: "interrupted", durationMs: 0, outputBytes: 0, truncated: false, baselineChanged: [],
+        cleanupOk: !failed.some((f) => f.id === m.id && (f.runId === s.runId || f.runId === "")),
+      }));
+      await this.deps.store.finish(m.id, rec.meta.status, undefined, ends);
+      interrupted += open.length;
+    }
+    return { results, interrupted };
   }
 
   /**
    * 원본 적용 (implementation-mode §5). 사전 충돌이면 쓰기 0회 + ApplyConflictError, 기록도 안 남긴다.
    * 쓰는 중 멈추면 apply_end(ok:false)를 남기고 예외를 올린다 (journal이 started로 남아 되돌리기·삭제 거부의 근거가 된다).
    */
-  async apply(id: string, req: { changesHash: string; confirmOutOfPlan?: boolean; confirmUntested?: boolean }): Promise<{ applied: number; skipped: number }> {
+  async apply(id: string, req: { changesHash: string; confirmOutOfPlan?: boolean; confirmUntested?: boolean; confirmFailedChecks?: boolean }): Promise<{ applied: number; skipped: number }> {
     const { run, rec } = await this.occupyExecution(id);
     try {
       const ctx = this.applyContext(rec);
@@ -467,7 +636,9 @@ export class SessionManager {
         throw new ExecStateError(j.state === "done" ? "이미 적용했습니다 (되돌린 뒤 다시 적용할 수 있습니다)" : "끝나지 않은 적용·되돌리기 기록이 있습니다 (되돌리기로 복구하세요)");
       }
       if (req.changesHash !== ctx.changesHash) throw new StaleApprovalError("적용하려는 변경이 고정된 후보와 다릅니다 (화면을 새로고침하세요)");
-      if (!req.confirmUntested) throw new ApplyInputError("테스트를 실행하지 않았다는 경고를 확인해야 합니다");
+      const checks = await this.checksOf(rec, ctx);
+      if (checks.untested && !req.confirmUntested) throw new ApplyInputError("테스트를 통과하지 않은 변경이라는 경고를 확인해야 합니다");
+      if (checks.failedChecks.length && !req.confirmFailedChecks) throw new ApplyInputError(`최근 테스트가 실패했다는 경고를 확인해야 합니다 (${checks.failedChecks.join(", ")})`);
       const tampered = this.tamperConflict(ctx);
       if (tampered.length) throw new ApplyConflictError(tampered);
       if (ctx.input.changes.some((c) => ctx.outOfPlan(c.path)) && !req.confirmOutOfPlan) throw new ApplyInputError("계획 밖 변경을 확인해야 합니다");
@@ -657,6 +828,7 @@ export class SessionManager {
       if (rec.meta.status === "running") throw new BusyError();
       const state = rec.meta.execution && readJournal(executionPaths(rec.meta.execution.root, id).applyJournal)?.state;
       if (state === "started" || state === "reverting") throw new ApplyPendingError("끝나지 않은 원본 적용 기록이 있어 지울 수 없습니다 (되돌리기로 복구한 뒤 삭제하세요)");
+      if (this.uncleanChecks.has(id)) throw new ApplyPendingError("정리하지 못한 테스트 실행이 남아 있어 지울 수 없습니다 (확인 후 서버를 다시 시작하세요)");
       // 파일을 지우기 전에 삭제 시작을 디스크에 남긴다: 중간에 실패하거나 서버가 죽어도 반쯤 지운 세션을
       // 후속 질문·재시도로 다시 돌리지 않게 (작업 폴더·대화 맥락이 이미 없을 수 있다). 다시 삭제만 허용
       if (!rec.meta.deletePending) await this.deps.store.setDeletePending(id);
@@ -666,6 +838,10 @@ export class SessionManager {
         // 사본은 소유 표시가 맞을 때만 지운다. 못 지우면(불일치·권한 등) 예외를 그대로 올린다: 세션·실행 기록·deletePending을
         // 남겨 경로·이유를 보이고 다시 삭제할 수 있게 (예전엔 경고만 하고 성공 → 사본이 고아로 남았다)
         removeWorkspace(exec.root, id, CANDIDATE);
+        // 테스트 사본: 끝난 실행은 이미 지웠다. 남은 것(정리 중 서버 종료 등)도 소유 표시가 맞을 때만
+        const checksDir = join(exec.root, "checks", id);
+        for (const runId of existsSync(checksDir) ? readdirSync(checksDir) : []) removeCheckRun(exec.root, id, runId);
+        await rm(checksDir, { recursive: true, force: true });
         await rm(executionPaths(exec.root, id).run, { recursive: true, force: true });
       }
       const { threadsDir } = this.deps;
@@ -686,8 +862,10 @@ export class SessionManager {
   }
 
   stop(id: string): boolean {
-    if (this.running?.id !== id) return false;
-    this.running.controller.abort();
+    const run = this.running;
+    if (run?.id !== id) return false;
+    if (run.heldCheck) void this.retryHeldCheck(run).catch((err) => console.error("[check] 정리 재시도 실패", err));
+    else run.controller.abort();
     return true;
   }
 
@@ -725,6 +903,7 @@ export class SessionManager {
     if (!run) return;
     run.interrupted = true;
     run.controller.abort();
+    if (run.heldCheck) this.release(run); // 정리 실패로 쥔 자리: 기다릴 실행이 없다 (재시작 정리가 맡는다)
     await run.done;
   }
 

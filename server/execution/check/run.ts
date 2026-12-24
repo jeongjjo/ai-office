@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PolicyError } from "../policy.ts";
-import { isVerifiedCheckCopy, type VerifiedCheckCopy } from "./copy.ts";
+import { consumeCheckCopy, type VerifiedCheckCopy } from "./copy.ts";
 import { checkEnv } from "./env.ts";
 import { ensureHelper, startWatcher, type ReapResult, type Watcher } from "./helper.ts";
 
@@ -47,7 +47,7 @@ const NO_CLEANUP: CheckResult["cleanup"] = { ok: true, code: null, events: [], g
 
 /** npmCli: 테스트용 (npm이 없는 환경 재현) */
 export async function runCheck(a: { copy: VerifiedCheckCopy; root: string; logPath: string; signal?: AbortSignal; limits?: CheckLimits; npmCli?: string }): Promise<CheckResult> {
-  if (!isVerifiedCheckCopy(a.copy)) throw new PolicyError("검증된 테스트 사본이 아니다");
+  if (!consumeCheckCopy(a.copy)) throw new PolicyError("검증된 테스트 사본이 아니거나 이미 실행한 사본이다");
   const { copy } = a;
   const limits = a.limits ?? DEFAULT_LIMITS;
   const started = Date.now();
