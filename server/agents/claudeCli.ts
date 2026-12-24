@@ -55,6 +55,8 @@ export function buildClaudeArgs(input: ClaudeArgsInput, model?: string): string[
     "--output-format", "stream-json", "--verbose", "--include-partial-messages",
     // 사용자 훅·플러그인·MCP를 불러오지 않는다 (부작용·비용 차단, 실측)
     "--setting-sources", "project", "--strict-mcp-config",
+    // 저장소 .claude/skills(/comm 등)·번들 스킬이 참가자에게 노출된다(작업 폴더가 저장소 안, 실측) → 스킬·커맨드 전부 끔
+    "--disable-slash-commands",
     ...(input.mode === "execute" ? executionArgs(input) : discussArgs(input)),
     "--append-system-prompt", input.systemPrompt,
   ];
