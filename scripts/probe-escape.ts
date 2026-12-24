@@ -1,6 +1,6 @@
 /**
  * P3 PR2a 선행 실측: sandbox-exec 프로필의 탈출 경로 (사용량 없음, CLI 호출 없음).
- *   npx tsx scripts/probe-escape.ts [--keep]
+ *   npx tsx scripts/probe-escape.ts [--keep] [--deny-default]
  * 결과: data/probe/escape-<ts>/result.json. 체크리스트: docs/discussions/2026-12-24-p3-pr2a.md "추가 실측 체크리스트".
  * 시도마다 대조군(샌드박스 없음) · 느슨한 프로필((allow default)만) · 실제 프로필 · 원인 대조(실제에서 규칙 하나 뺌)를 돌린다.
  * 판정: 막혀야 하는 시도는 대조군 성공 + 실제 실패 + (규칙이 있으면) 그 규칙만 뺀 프로필에서 성공이어야 blocked.
@@ -29,6 +29,9 @@ const dirs = { copy: join(base, "copy"), home: join(base, "home"), tmp: mkdtempS
 for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
 const paths = { ...dirs, realHome: HOME, nodePrefix: dirname(dirname(process.execPath)) };
 const tag = `comm.sbprobe.${process.pid}`;
+const DENY_DEFAULT = process.argv.includes("--deny-default"); // 실제·원인 대조 프로필 바탕을 (deny default)로
+// (deny default)는 lsopen도 막아 open·osascript가 mach 규칙과 무관하게 실패한다(실측) → mach 원인 대조에서만 lsopen을 열어 mach 규칙 단독 효과를 본다
+const LSOPEN = "(allow lsopen)";
 
 type Config = "control" | "loose" | "real" | "ablated";
 type Run = { code: number | null; out: string; ms: number };
@@ -179,11 +182,11 @@ const probes: Probe[] = [
 ];
 
 const sbFile = (name: string, text: string) => { const f = join(base, `${name}.sb`); writeFileSync(f, text); return f; };
-const REAL = sbFile("real", profile(paths));
+const REAL = sbFile("real", profile({ ...paths, denyDefault: DENY_DEFAULT }));
 const LOOSE = sbFile("loose", '(version 1)\n(allow default)\n(deny file-write* (literal "/comm-probe-nonexistent"))\n');
 
 async function attempt(p: Probe, config: Config, observeMs: number) {
-  const sandbox = config === "control" ? undefined : config === "loose" ? LOOSE : config === "real" ? REAL : sbFile(`omit-${p.rule}`, profile({ ...paths, omit: p.rule! }));
+  const sandbox = config === "control" ? undefined : config === "loose" ? LOOSE : config === "real" ? REAL : sbFile(`omit-${p.rule}`, profile({ ...paths, omit: p.rule!, denyDefault: DENY_DEFAULT, extra: DENY_DEFAULT && p.rule === "mach" ? LSOPEN : undefined }));
   const ctx = (await p.setup?.()) ?? {};
   try {
     const r = await exec(p.argv(ctx), { sandbox });
@@ -213,7 +216,7 @@ for (const s of servers) s.close();
 
 const bad = results.filter((r) => !["blocked", "allowed", "absent", "accepted"].includes(r.verdict));
 const result = {
-  ts, node: process.version, base, uid: UID, lan: lan ?? null, ports: { ai: AI_PORT, lock: LOCK_PORT },
+  ts, node: process.version, denyDefault: DENY_DEFAULT, base, uid: UID, lan: lan ?? null, ports: { ai: AI_PORT, lock: LOCK_PORT },
   verdict: bad.length ? "hold" : "pass", results, profile: readFileSync(REAL, "utf8"),
 };
 const outDir = join(REPO, "data", "probe", `escape-${ts}`);

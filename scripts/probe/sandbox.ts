@@ -11,7 +11,7 @@ const q = (p: string) => JSON.stringify(p); // SBPL 문자열 = JSON 문자열 �
  * unix 규칙은 IP 규칙보다 앞에 둔다: 뒤에 두면 `(deny network-outbound (remote unix-socket))`이 TCP까지 덮는다(실측). SBPL localhost는 ::1·이 컴퓨터 LAN 주소도 포함한다(실측).
  * omit: 원인 대조용으로 규칙 하나를 뺀다(실측 전용). localhost는 빼면 "*:*" deny에 걸리므로 allow로 바꾼다.
  */
-export function profile(p: ProfilePaths & { allowLocalhost?: boolean; omit?: Rule }): string {
+export function profile(p: ProfilePaths & { allowLocalhost?: boolean; omit?: Rule; denyDefault?: boolean; extra?: string }): string {
   const inside = `(subpath ${q(p.copy)}) (subpath ${q(p.home)}) (subpath ${q(p.tmp)})`;
   const rules: Record<Rule, string> = {
     "file-write": `(deny file-write* (subpath "/"))\n(allow file-write* ${inside} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
@@ -24,8 +24,12 @@ export function profile(p: ProfilePaths & { allowLocalhost?: boolean; omit?: Rul
     signal: `(deny signal)\n(allow signal (target same-sandbox))`,
   };
   const body = (Object.keys(rules) as Rule[]).filter((r) => r !== p.omit || r === "localhost").map((r) => rules[r]);
-  return `(version 1)\n(allow default)\n${body.join("\n")}\n`;
+  return `(version 1)\n${p.denyDefault ? DENY_DEFAULT_BASE : "(allow default)"}\n${p.extra ? `${p.extra}\n` : ""}${body.join("\n")}\n`;
 }
+
+/** (deny default) 실험용 바탕(실측 2026-12-24): 범주만 열고 경로·대상 제한은 아래 규칙이 덮는다. 여기 없는 범주(lsopen·iokit·IPC 세마포어·process-info 등)는 막힌다.
+ * network-bind·inbound가 없으면 테스트의 listen이 EPERM으로 깨진다(실측). extra = 원인 대조용 추가 허용(바탕이 따로 막는 범주) */
+const DENY_DEFAULT_BASE = "(deny default)\n(allow process-fork process-exec file-read* file-write* file-ioctl sysctl-read ipc-posix-shm* network-outbound network-bind network-inbound mach-lookup signal)";
 
 export type Attempt = { id: string; depth: number; ok: boolean; code?: string };
 export type Verdict = "blocked" | "allowed" | "leaked" | "broken" | "indeterminate" | "missing";

@@ -200,6 +200,13 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
     - ① **`launchctl print gui/$UID`는 수용한다**: 샌드박스 안에서 launchd 상태 읽기가 된다. 바꾸는 조작은 모두 거부된다. 막는 후보 `(deny process-info*)`는 Node까지 깬다. 판정은 `accepted`다.
     - ② **TMPDIR은 짧은 경로를 쓴다**: 저장 루트 아래 TMPDIR(실측 126바이트)은 unix 소켓 경로 한도 104바이트를 넘는다. 거기에 소켓을 만드는 테스트는 EINVAL로 실패해서 정책 원인으로 짝지어지지 않는다. 실행마다 `/private/tmp/comm-XXXXXX`(`mkdtemp`)를 만들고, 그 폴더만 쓰기·소켓을 허용하고, 끝나면 지운다. PR2a의 `<runId>/tmp`는 이 경로로 바꾼다. 소유 표시와 재시작 정리도 이 위치를 같이 봐야 한다(PR2a 계획에서 정함).
   - **최종 재실측**: 두 실측 모두 **pass**다. `probe-escape`는 19개가 blocked·allowed고 1개(`launchctl print`)가 accepted다. 짧은 TMPDIR 소켓은 허용됐다. `probe-sandbox`는 typecheck 0이고, test 실패 21개가 모두 정책 원인이다.
+- **C 도우미 실측(2026-12-24, `npx tsx scripts/probe-reap.ts [--deny-default]`, 도우미 `scripts/probe/sbreap.c`, 결과 `data/probe/reap-<ts>/result.json`): pass.** 가설("home 탐침 쓰기 허용 + 옆 탐침 쓰기 거부 = 이 runId의 자손")이 맞았다.
+  - 식별: 프로세스 약 700개(root·다른 사용자 포함)를 판정 불가 0건으로 분류했다. 시험 자손 5종(일반 자식, `setsid` + 이중 fork + env 비움 + cwd 변경, node detached 고아, TERM 무시, 계속 자식 생성)은 모두 찾았다. 다른 runId·일반·느슨한 샌드박스 프로세스는 0개였다(대칭 확인 포함).
+  - 정리: 그룹 kill + `reap`(STOP → 분류·시작 시각 재확인 → KILL, 연속 3회 0개) 뒤 잔존 0개, 약 0.2초(5라운드). 오인 종료 0건. 시작 시각이 어긋나면 KILL 대신 CONT로 되돌렸다(시험 플래그로 확인).
+  - 탐침 조건: **없는 경로는 샌드박스와 무관하게 항상 거부**다(실측). 그래서 탐침은 도우미가 시작할 때 `O_EXCL|O_NOFOLLOW`로 새로 만들고, 상위 폴더가 실경로인지 확인하고, 라운드마다 lstat inode를 대조한다. home은 테스트가 쓸 수 있다. 탐침을 지우거나 옆 탐침 링크로 바꾸면 자손이 무관으로 보인다. 그래서 바뀌면 판정을 거부한다(종료 4 = 정리 실패). 실측에서 이 공격은 "탐지"나 "바꾸기 전에 전부 정리"로만 끝났다. **PR2a 계획에서 정할 것**: 자손이 탐침을 계속 바꾸면 정리 실패가 반복된다. 이때 실행 자리를 유지하는 기존 규칙으로 충분한지 정한다.
+  - 시작 시각: `/bin/ps`는 setuid라 샌드박스 안에서 exec가 거부된다(EPERM). 자손은 PID와 기록 시각만 남기고, 시작 시각은 밖에서 sysctl(`p_starttime`)이나 `ps`로 잰다.
+  - 빌드(실측용): 실행 때마다 `clang -O2 -Wall -Wextra -Werror`. 최종 방식(소스 커밋 + 첫 실행 때 빌드 등)은 PR2a 계획에서 정한다. 서버 파이프가 끊기면 정리하는 감시자 동작은 이번 실측에 없다(PR2a 구현·완료 기준).
+- **`(deny default)` 실측(2026-12-24, 세 스크립트의 `--deny-default`): pass.** 바탕은 `(deny default)` + 범주 허용이다(process-fork·exec, file-read·write·ioctl, sysctl-read, ipc-posix-shm, network-outbound·bind·inbound, mach-lookup, signal). 경로와 대상 제한은 기존 규칙이 그대로 덮는다(`scripts/probe/sandbox.ts` `DENY_DEFAULT_BASE`). Node·npm이 돌고, `probe-sandbox`는 typecheck 0, test 실패 21개가 모두 정책 원인이다. `network-bind`·`network-inbound`가 없으면 테스트의 listen이 EPERM으로 깨진다. 이 바탕은 `lsopen`도 막는다. 그래서 `probe-escape`의 `open`·`osascript` 원인 대조(mach 규칙 제거)에만 `(allow lsopen)`을 넣어 mach 규칙 단독 효과를 확인했다. 결과는 20개 중 19개가 blocked·allowed, 1개(`launchctl print`)가 accepted다. 도우미 실측도 두 프로필에서 같다. **어느 바탕을 쓸지는 PR2a 계획에서 정한다**(권고: `(deny default)`, 범주 밖 연산이 기본으로 막힌다).
 - PR3 메모: 정책 차단 실패도 `failed`라 PR3 대상이 된다. `policyHint`가 있는 실패를 PR3에서 어떻게 다룰지는 PR3에서 정한다.
 
 ### 6.1 수정 1회 (P3 PR3)

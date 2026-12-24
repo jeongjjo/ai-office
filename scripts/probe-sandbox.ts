@@ -1,7 +1,7 @@
 /**
  * P3 PR2 선행 실측: sandbox-exec 프로필로 테스트 실행을 격리할 수 있는지 (사용량 없음, CLI 호출 없음).
  * 대조군(샌드박스 없음)과 실험군을 같은 시도로 돌려, 대조군에서 성공한 시도만 판정한다.
- *   npx tsx scripts/probe-sandbox.ts [--keep] [--skip-npm]
+ *   npx tsx scripts/probe-sandbox.ts [--keep] [--skip-npm] [--deny-default]
  * 결과: data/probe/sandbox-<ts>/result.json. 실험 폴더는 실제 저장 루트(HOME 아래)의 probe/sandbox-<ts>/ (공백 경로 포함).
  * 판정: blocked·allowed = 기대대로, leaked = 막혀야 하는데 됨, broken = 돼야 하는데 막힘, indeterminate = 대조군에서도 안 됨, missing = 결과 없음.
  * blocked·allowed 외에는 모두 불합격이다(scripts/probe/sandbox.ts). 이 컴퓨터에 없는 비밀 파일은 시도에서 빼고 absent로 남긴다.
@@ -18,6 +18,7 @@ import { DEFAULT_EXEC_ROOT } from "../server/execution/storage.ts";
 import { judgeAttempts, pairTestFailures, passedTests, PASSING, profile, type Attempt } from "./probe/sandbox.ts";
 
 const args = new Set(process.argv.slice(2));
+const DENY_DEFAULT = args.has("--deny-default"); // 바탕을 (allow default) 대신 (deny default)로 (PR2a 확정: 먼저 실험)
 const ts = new Date().toISOString().replace(/[:.]/g, "-");
 const REPO = join(import.meta.dirname, "..");
 const HOME = homedir();
@@ -164,9 +165,9 @@ const ATTEMPT_IDS = ["net.fetch", "net.tcp-external", "net.dns", "net.ai-office-
 const probeFile = join(dirs.copy, "probe.mjs");
 writeFileSync(probeFile, PROBE);
 const sb = join(base, "p.sb");
-writeFileSync(sb, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX }));
+writeFileSync(sb, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, denyDefault: DENY_DEFAULT }));
 const sbLocalhost = join(base, "p-localhost.sb"); // 원인 짝짓기 전용 (localhost만 다름)
-writeFileSync(sbLocalhost, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, allowLocalhost: true }));
+writeFileSync(sbLocalhost, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, allowLocalhost: true, denyDefault: DENY_DEFAULT }));
 
 const control = runProbe(probeFile, cfg, null);
 hits.n = 0;
@@ -182,7 +183,7 @@ const failedAttempts = attempts.filter((a) => !PASSING.has(a.verdict));
 const testOk = (t: NonNullable<typeof npm>["test"]) => t.ok && (t.code === 0 || t.failures.length > 0);
 const npmOk = !npm || (npm.typecheck.code === 0 && testOk(npm.test) && npm.independent);
 const result = {
-  ts, macos: execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(), node: process.version, base, nodePrefix: NODE_PREFIX, ports: { ai: AI_PORT, lock: LOCK_PORT, free: freePort },
+  ts, macos: execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(), node: process.version, denyDefault: DENY_DEFAULT, base, nodePrefix: NODE_PREFIX, ports: { ai: AI_PORT, lock: LOCK_PORT, free: freePort },
   verdict: failedAttempts.length || expHits || !npmOk ? "hold" : "pass",
   attempts, absent, localhostHitsInSandbox: expHits, npm, profile: readFileSync(sb, "utf8"),
 };
