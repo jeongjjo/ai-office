@@ -105,6 +105,10 @@ describe.runIf(ok)("runCheck", () => {
     expect(r.cleanup.ok).toBe(true);
   }, 60_000);
 
+  it("같은 사본은 한 번만 실행 (M7)", async () => {
+    const { copy } = await run(`node -e "0"`);
+    await expect(runCheck({ copy, root, logPath: join(root, "again.log") })).rejects.toThrow(/이미 실행한 사본/);
+  });
   it("tail은 마지막 32KB", async () => {
     const { r } = await run(`node -e "process.stdout.write('a'.repeat(40000)+'END')"`);
     expect(Buffer.byteLength(r.tail)).toBeLessThanOrEqual(TAIL_BYTES);

@@ -46,6 +46,14 @@ describe("resolveStorageRoot", () => {
   });
 });
 
+// 미룬 minor M6: 대소문자만 다른 경로로 줘도 디스크 표기로 (프로필 subpath·within이 어긋나지 않게)
+describe.runIf(process.platform === "darwin")("저장 루트 표기 정규화", () => {
+  it("대소문자 다른 입력 → 디스크 표기", () => {
+    const real = join(env.base, "ExecRoot"); mkdirSync(real);
+    expect(resolveStorageRoot({ root: join(env.base, "execroot") }, env.src)).toBe(real);
+  });
+});
+
 describe("executionPaths", () => {
   it("실행·후보 이름에 경로 문자를 받지 않는다", () => {
     expect(() => executionPaths(env.root, "../x")).toThrow(StorageRootError);
