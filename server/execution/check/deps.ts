@@ -20,7 +20,9 @@ const readJson = (f: string): unknown => JSON.parse(readFileSync(f, "utf8"));
 const ROOT_KEYS = ["name", "version", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 /** 빈 객체·없음은 같게 본다 (npm은 빈 의존성 목록을 lockfile에 안 쓴다) */
 const norm = (v: unknown) => (v && typeof v === "object" && Object.keys(v).length === 0 ? undefined : v);
-const sameRoot = (pkg: Record<string, unknown>, root: Record<string, unknown>) => ROOT_KEYS.every((k) => JSON.stringify(norm(pkg[k])) === JSON.stringify(norm(root[k])));
+/** 의존성 목록은 키 순서가 달라도 같다 (package.json 손편집 순서 ≠ lockfile 정렬) */
+const canon = (v: unknown) => JSON.stringify(v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v);
+const sameRoot = (pkg: Record<string, unknown>, root: Record<string, unknown>) => ROOT_KEYS.every((k) => canon(norm(pkg[k])) === canon(norm(root[k])));
 
 /** npm os·cpu 목록 일치 ("!x"는 제외) */
 function matches(list: string[] | undefined, v: string): boolean {

@@ -1,4 +1,4 @@
-import { readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hashEntries, scanTree } from "../../../server/execution/manifest.ts";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -14,6 +14,12 @@ describe.runIf(ok)("selfCheck", () => {
   const made: string[] = [];
   afterAll(() => { for (const r of made) removeCheckRun(root, "e1", r); });
   const copy = async (r: string) => { made.push(r); return checkCopy(root, r); };
+
+  it("시험 프로세스를 띄우지 못하면 서버를 죽이지 않고 실패로 끝난다", async () => {
+    const c = await copy("s6");
+    rmSync(c.copy, { recursive: true }); // cwd가 없으면 spawn이 error 이벤트를 낸다
+    expect((await selfCheck(c, { root })).ok).toBe(false);
+  }, 30_000);
 
   it("실제 프로필이면 통과", async () => {
     const c = await copy("s1");

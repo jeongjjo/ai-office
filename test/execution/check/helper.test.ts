@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, statSync } from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
-import { ensureHelper, helperAvailable, HelperError, startWatcher } from "../../../server/execution/check/helper.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ensureHelper, helperAvailable, HelperError, reapOnce, startWatcher } from "../../../server/execution/check/helper.ts";
 import { alive, darwin, dropRun, makeRoot, makeRun, orphan, outsider, type Run } from "./fixture.ts";
 
 const ok = darwin && helperAvailable();
@@ -23,6 +23,23 @@ describe.runIf(ok)("ensureHelper", () => {
 describe.runIf(ok)("watch", () => {
   const root = ok ? makeRoot() : "";
   const bin = () => ensureHelper(root);
+
+  it("reapOnce: 도우미를 실행할 수 없으면 서버를 죽이지 않고 실패로 끝난다", async () => {
+    const r = makeRun(root, "x"); runs.push(r);
+    expect((await reapOnce(`${root}/bin/missing`, r.homeProbe, r.sibProbe)).ok).toBe(false);
+  });
+
+  it("reap()이 끝나면 상한 타이머가 남지 않는다", async () => {
+    const r = makeRun(root, "t"); runs.push(r);
+    const set = vi.spyOn(globalThis, "setTimeout"), clear = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const w = await startWatcher(bin(), r.homeProbe, r.sibProbe);
+      expect((await w.reap()).ok).toBe(true);
+      const made = set.mock.calls.map((c, i) => [c[1], set.mock.results[i].value] as const).filter(([ms]) => ms === 60_000).map(([, h]) => h);
+      expect(made.length).toBe(1);
+      expect(clear.mock.calls.map((c) => c[0])).toContain(made[0]);
+    } finally { set.mockRestore(); clear.mockRestore(); }
+  }, 60_000);
 
   it("reap: 분리된 고아를 정리하고 밖 프로세스는 건드리지 않는다", async () => {
     const r = makeRun(root, "a"); runs.push(r);

@@ -65,6 +65,11 @@ describe.runIf(shortTmpOk)("prepareCheckCopy", () => {
     symlinkSync("../../../outside.js", join(source, "node_modules", ".bin", "evil"));
     await rejects({ ...input, depsHash: await hashModules(join(source, "node_modules")) });
   });
+  it("node_modules 안 절대 링크는 원본 안을 가리켜도 거부 (사본에서 원본을 가리킴)", async () => {
+    const { input, source } = await setup("a");
+    symlinkSync(join(source, "node_modules", "x", "cli.js"), join(source, "node_modules", ".bin", "abs"));
+    await rejects({ ...input, depsHash: await hashModules(join(source, "node_modules")) });
+  });
   it("후보에 node_modules가 있으면 거부", async () => {
     const { input, cand } = await setup("n");
     w(join(cand, "node_modules", "y", "a.js"), "y");

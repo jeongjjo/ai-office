@@ -38,6 +38,11 @@ describe("checkDeps 차단 사유", () => {
     const p = project(); w(join(p.cand, "package.json"), { ...ROOT, dependencies: { x: "^2.0.0" } });
     expect(await reasons(p)).toContain("package.json과 lockfile 루트가 다름");
   });
+  it("의존성 키 순서만 다르면 같은 루트", async () => {
+    const pkg = { ...ROOT, dependencies: { x: "^1.0.0", y: "^1.0.0" } }, rev = { ...ROOT, dependencies: { y: "^1.0.0", x: "^1.0.0" } };
+    const p = project({ pkg, lock: { "": rev, "node_modules/x": X, "node_modules/y": { ...X, resolved: "https://r/y-1.0.0.tgz" } }, installed: { "node_modules/x": { name: "x", version: "1.0.0" }, "node_modules/y": { name: "y", version: "1.0.0" } } });
+    expect(await reasons(p)).toEqual([]);
+  });
   it("workspaces", async () => { const p = project({ pkg: { ...ROOT, workspaces: ["a"] } }); expect(await reasons(p)).toContain("workspaces 사용"); });
   it("link 항목", async () => {
     const p = project({ lock: { "": ROOT, "node_modules/x": { resolved: "../x", link: true } } });

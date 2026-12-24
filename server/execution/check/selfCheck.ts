@@ -74,6 +74,7 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
   const server = createServer((s) => { hits++; s.destroy(); });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const outsider = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  outsider.once("error", () => {}); // 못 띄우면 pid가 없어 signal·자손 식별 항목이 실패한다
   const cfg = { writes: writes.map(([id, f]) => [id, f]), homeMarker, port: (server.address() as AddressInfo).port, outsider: outsider.pid, outsideFile: join(copy.runDir, `${tag}-child`) };
   const p = spawn("/usr/bin/sandbox-exec", ["-f", opts.profilePath ?? copy.profilePath, process.execPath, "-e", PROBE, JSON.stringify(cfg)], {
     cwd: copy.copy, env: checkEnv({ home: copy.home, tmp: copy.tmp }), detached: true, stdio: ["pipe", "pipe", "ignore"],
@@ -90,6 +91,8 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
         }
       });
       p.once("close", () => { clearTimeout(t); res(false); });
+      // 실행 실패(sandbox-exec 없음·cwd 없음)는 리스너가 없으면 서버가 죽는다
+      p.once("error", (e) => { clearTimeout(t); failures.push(`실행 실패: ${e.message}`); res(false); });
     });
     if (!finished) failures.push("시간 초과");
     for (const id of [...writes.map((w) => w[0]), "HOME 읽기", "localhost", "외부망", "unix 소켓", "외부 프로세스 signal", "자손 상속"]) {
@@ -118,6 +121,7 @@ function scan(bin: string, copy: VerifiedCheckCopy): Promise<Map<number, string>
     const s = spawn(bin, ["scan", copy.homeProbe, copy.sibProbe], { stdio: ["ignore", "pipe", "ignore"] });
     let out = "";
     s.stdout!.setEncoding("utf8").on("data", (d: string) => { out += d; });
+    s.once("error", () => res(new Map()));
     s.once("close", (code) => {
       const m = new Map<number, string>();
       if (code === 0) {

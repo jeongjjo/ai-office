@@ -73,6 +73,8 @@ function exited(p: ReturnType<typeof spawn>, events: Record<string, unknown>[], 
   return new Promise((res) => {
     const t = limitMs === undefined ? undefined : setTimeout(() => { p.kill("SIGKILL"); res({ ok: false, code: null, events }); }, limitMs);
     p.once("close", (code) => { clearTimeout(t); res({ ok: code === 0, code, events }); });
+    // 실행 실패(바이너리 없음 등)는 리스너가 없으면 서버가 죽는다: 정리 실패로 돌려준다
+    p.once("error", () => { clearTimeout(t); res({ ok: false, code: null, events }); });
   });
 }
 
@@ -92,7 +94,9 @@ export function startWatcher(bin: string, homeProbe: string, sibProbe: string): 
         pid: p.pid!,
         reap: () => {
           if (p.exitCode === null && p.signalCode === null) p.stdin!.end("reap\n");
-          return Promise.race([done, new Promise<ReapResult>((r) => setTimeout(() => { p.kill("SIGKILL"); r({ ok: false, code: null, events }); }, REAP_MS))]);
+          let t: NodeJS.Timeout | undefined;
+          const limit = new Promise<ReapResult>((r) => { t = setTimeout(() => { p.kill("SIGKILL"); r({ ok: false, code: null, events }); }, REAP_MS); });
+          return Promise.race([done, limit]).finally(() => clearTimeout(t));
         },
       });
     });

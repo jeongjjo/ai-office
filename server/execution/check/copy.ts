@@ -7,7 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { hashEntries, scanTree, WORKSPACE_MARKER, type Entry } from "../manifest.ts";
 import { executionPaths, within } from "../storage.ts";
 import { copyTree, WorkspaceOwnershipError } from "../workspace.ts";
@@ -86,7 +86,8 @@ export async function prepareCheckCopy(input: CheckInput): Promise<VerifiedCheck
     const hasModules = (() => { try { return lstatSync(nmSrc).isDirectory(); } catch { return false; } })();
     if (hasModules) {
       const mods = scanTree(nmSrc, (e) => (MODULE_SKIP.has(e.path.split("/").pop()!) ? "skip" : undefined)).filter((e) => !skipped(e));
-      const outside = mods.find((e) => e.kind === "link" && !within(nmSrc, resolve(dirname(join(nmSrc, e.path)), e.target!)));
+      // 절대 링크는 원본 안을 가리켜도 거부: 링크 문자열을 그대로 복사하므로 사본에서도 원본을 가리킨다
+      const outside = mods.find((e) => e.kind === "link" && (isAbsolute(e.target!) || !within(nmSrc, resolve(dirname(join(nmSrc, e.path)), e.target!))));
       if (outside) throw new CheckCopyError(`node_modules 밖을 가리키는 링크: ${outside.path}`);
       const other = mods.find((e) => e.kind === "other");
       if (other) throw new CheckCopyError(`node_modules에 특수 파일: ${other.path}`);
