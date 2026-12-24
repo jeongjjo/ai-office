@@ -551,8 +551,17 @@ export class SessionManager {
       type: "checks_end", ...a.base, outcome, durationMs: r.durationMs, outputBytes: r.outputBytes, truncated: r.truncated, baselineChanged: a.baselineChanged, cleanupOk: r.cleanup.ok,
       ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), ...(r.signal ? { signal: r.signal } : {}), ...(r.detail ? { detail: r.detail } : {}),
     };
-    // 실패하면 checks_start만 남고, 재시작 때 interrupted로 닫힌다
-    await this.finishRequested(run, "done", [end]).catch((err) => console.error("[check] 결과 저장 실패", err));
+    // 저장 실패: 한 번 더 시도하고, 그래도 실패하면 메모리에서만 닫는다. 마지막 이벤트가 checks_start로 남으면
+    // 화면이 실행 중에 갇혀 SSE 재접속을 반복한다. 메모리 결과는 unavailable(면제 근거 아님), 디스크는 재시작 때 interrupted로 닫힌다
+    const saved = await this.finishRequested(run, "done", [end]).then(() => true, () => this.finishRequested(run, "done", [end]).then(() => true, (err) => {
+      console.error("[check] 결과 저장 실패 — 메모리에서만 종료", err);
+      return false;
+    }));
+    if (!saved) {
+      const lost: SessionEvent = { ...end, outcome: "unavailable", detail: "결과를 저장하지 못했습니다 (서버를 다시 시작하면 중단으로 기록됩니다)" };
+      const stored = this.deps.store.endInMemory(run.id, "done", [lost]);
+      if (stored) { this.broadcast(run, { ...lost, seq: stored.seq - 1, ts: stored.ts }); this.broadcast(run, stored); }
+    }
     if (r.cleanup.ok || run.interrupted) {
       // 서버 종료 중 정리 실패는 재시작 정리(reapStaleChecks)가 맡는다
       if (r.cleanup.ok) { try { removeCheckRun(a.root, run.id, a.base.runId); } catch (err) { console.error("[check] 사본 정리 실패 (재시작 때 다시 정리)", err); } }

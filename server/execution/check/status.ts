@@ -79,10 +79,12 @@ export function classifyChanges(changes: Pick<Change, "path" | "type">[], script
  */
 export function latestEnds(events: SessionEvent[], candidate: string, changesHash: string): Partial<Record<CheckScript, ChecksEnd>> {
   const out: Partial<Record<CheckScript, ChecksEnd>> = {};
+  const lastStart: Partial<Record<CheckScript, string>> = {};
   for (const e of events) {
     if ((e.type !== "checks_start" && e.type !== "checks_end") || e.candidate !== candidate || e.changesHash !== changesHash) continue;
-    if (e.type === "checks_start") delete out[e.script];
-    else out[e.script] = e;
+    if (e.type === "checks_start") { lastStart[e.script] = e.runId; delete out[e.script]; }
+    // 마지막으로 시작한 실행의 끝만: 재시작 정리가 옛 실행의 interrupted를 기록 끝에 덧붙여도 최신 결과를 덮지 않는다
+    else if (e.runId === lastStart[e.script]) out[e.script] = e;
   }
   return out;
 }

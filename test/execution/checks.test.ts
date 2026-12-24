@@ -131,6 +131,22 @@ describe("테스트 실행 상태 (P3 PR2b)", () => {
     await expect(s.manager.apply(id, { changesHash, confirmOutOfPlan: true })).rejects.toBeInstanceOf(ApplyInputError);
   });
 
+  it("재시작 정리가 옛 실행의 interrupted를 덧붙여도 더 최근의 실패 결과를 덮지 않는다", async () => {
+    project({ test: "node -e 0" });
+    const s = setup();
+    const id = await done(s);
+    const { changesHash } = await s.manager.applyPreview(id);
+    const checkHash = (await s.manager.checksPreview(id)).scripts[0]!.checkHash!;
+    const base = { candidate: "a", changesHash, checkHash, script: "test" as const };
+    await s.store.append(id, { type: "checks_start", runId: "r1", ...base }); // 결과 저장 실패
+    await s.store.append(id, { type: "checks_start", runId: "r2", ...base });
+    await s.store.append(id, { type: "checks_end", runId: "r2", ...base, outcome: "failed", exitCode: 1, durationMs: 1, outputBytes: 0, truncated: false, baselineChanged: [], cleanupOk: true });
+    expect((await s.manager.recoverChecks()).interrupted).toBe(1); // r1이 기록 끝에 interrupted로
+    const p = await s.manager.checksPreview(id);
+    expect(p.latest.test).toMatchObject({ runId: "r2", outcome: "failed" });
+    expect(p.failedChecks).toEqual(["test"]);
+  });
+
   it.runIf(process.getuid?.() !== 0)("루트 checks/ 목록 실패는 그 루트의 실행 세션 전부를 정리 실패로 (cleanupOk false·삭제 거부)", async () => {
     project({ test: "node -e 0" });
     const s = setup();
