@@ -63,6 +63,8 @@ export async function runCheck(a: { copy: VerifiedCheckCopy; root: string; logPa
     } catch (e) {
       return unavailable(`자손 정리 도우미: ${(e as Error).message}`);
     }
+    // 감시자를 기다리는 동안 들어온 중지: 테스트 프로세스를 띄우지 않는다(띄운 뒤 죽이면 그 사이 테스트 코드가 돌 수 있다)
+    if (a.signal?.aborted) return { ...unavailable("시작 전에 중지됨", { ...(await watcher.reap()), groupKilled: true }), outcome: "stopped" };
 
     const child = spawn("/usr/bin/sandbox-exec", ["-f", copy.profilePath, process.execPath, npmCli, "run", copy.script], {
       cwd: copy.copy, env: checkEnv({ home: copy.home, tmp: copy.tmp }), detached: true, stdio: ["ignore", "pipe", "pipe"],
@@ -92,7 +94,6 @@ export async function runCheck(a: { copy: VerifiedCheckCopy; root: string; logPa
     const timer = setTimeout(() => stop("timeout"), limits.timeoutMs);
     const onAbort = () => stop("stopped");
     a.signal?.addEventListener("abort", onAbort, { once: true });
-    if (a.signal?.aborted) onAbort(); // 감시자를 기다리는 동안 들어온 중지는 이벤트가 이미 지나갔다
 
     // close가 아니라 exit: 분리된 자손이 stdout을 물고 있으면 close는 오지 않는다
     const end = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((res) => {

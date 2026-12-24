@@ -10,14 +10,23 @@ import { ensureHelper, reapOnce } from "./helper.ts";
 
 export type StaleResult = { id: string; runId: string; cleaned: boolean; reason?: string };
 
-const dirsIn = (d: string) => { try { return readdirSync(d).filter((n) => lstatSync(join(d, n)).isDirectory()); } catch { return []; } };
+/** 하위 폴더 이름. 목록 실패는 삼키지 않고 결과에 실패로 남긴다(빈 결과 = 정리 완료로 오인). 없는 최상위만 빈 목록 */
+function dirsIn(d: string, out: StaleResult[], id?: string): string[] {
+  try {
+    return readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch (e) {
+    if (id === undefined && (e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    out.push({ id: id ?? "", runId: "", cleaned: false, reason: `목록 실패: ${(e as Error).message}` });
+    return [];
+  }
+}
 
 export async function reapStaleChecks(root: string, opts: { skipIds?: ReadonlySet<string> } = {}): Promise<StaleResult[]> {
   const base = join(root, "checks");
   const out: StaleResult[] = [];
   let bin: string | undefined, binError: string | undefined;
-  for (const id of dirsIn(base)) {
-    for (const runId of dirsIn(join(base, id))) {
+  for (const id of dirsIn(base, out)) {
+    for (const runId of dirsIn(join(base, id), out, id)) {
       const runDir = join(base, id, runId);
       if (opts.skipIds?.has(id)) { out.push({ id, runId, cleaned: false, reason: "삭제 대기 세션" }); continue; }
       let m: Partial<CheckMarker> = {};

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { removeCheckRun } from "../../../server/execution/check/copy.ts";
@@ -47,6 +47,20 @@ describe.runIf(ok)("reapStaleChecks", () => {
     expect(existsSync(c.runDir)).toBe(true);
     process.kill(pid, "SIGKILL");
     removeCheckRun(root, "e1", "z2");
+  }, 60_000);
+
+  it("폴더 목록을 못 읽으면 빈 결과가 아니라 실패로 알린다", async () => {
+    const root = makeRoot();
+    const c = await checkCopy(root, "z5");
+    const ids = join(root, "checks"), runs = join(ids, "e1");
+    try {
+      chmodSync(runs, 0);
+      expect(await reapStaleChecks(root)).toEqual([expect.objectContaining({ id: "e1", cleaned: false })]);
+      chmodSync(runs, 0o700); chmodSync(ids, 0);
+      expect(await reapStaleChecks(root)).toEqual([expect.objectContaining({ cleaned: false })]);
+    } finally { chmodSync(ids, 0o700); chmodSync(runs, 0o700); }
+    expect(existsSync(c.runDir)).toBe(true);
+    removeCheckRun(root, "e1", "z5");
   }, 60_000);
 
   it("소유 표시 없는 폴더는 남긴다", async () => {

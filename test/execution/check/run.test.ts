@@ -79,6 +79,10 @@ describe.runIf(ok)("runCheck", () => {
     const r = await p;
     expect(r.outcome).toBe("stopped");
     expect(r.durationMs).toBeLessThan(15_000);
+    // 테스트 프로세스를 아예 띄우지 않는다 (띄웠다 죽이면 SIGKILL 종료가 남는다)
+    expect(r.signal).toBeUndefined();
+    expect(r.exitCode).toBeUndefined();
+    expect(r.cleanup.ok).toBe(true);
   }, 60_000);
 
   it("signaled: npm이 신호로 죽음", async () => {

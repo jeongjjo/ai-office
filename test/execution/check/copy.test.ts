@@ -74,6 +74,7 @@ describe.runIf(shortTmpOk)("prepareCheckCopy", () => {
     const { input, source } = await setup("c");
     symlinkSync(".", join(source, "node_modules", "self"));
     symlinkSync("self/../package.json", join(source, "node_modules", "esc")); // 문자열로는 node_modules/package.json, 실제는 루트 package.json
+    w(join(source, "node_modules", "package.json"), "{}"); // 문자열 정규화 대상도 있게 해서 JS realpath가 안쪽 경로를 돌려주게 한다
     await rejects({ ...input, depsHash: await hashModules(join(source, "node_modules")) });
   });
   it("후보에 node_modules가 있으면 거부", async () => {
