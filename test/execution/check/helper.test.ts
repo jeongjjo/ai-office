@@ -48,6 +48,26 @@ describe.runIf(ok)("watch", () => {
     expect(alive(pid)).toBe(false);
   }, 60_000);
 
+  it("서버(중간 프로세스)가 SIGKILL로 죽어도 감시자가 고아를 모두 정리한다", async () => {
+    const r = makeRun(root, "e"); runs.push(r);
+    // 중간 프로세스가 watch를 띄우고(stdin·stdout 파이프) ready를 받은 뒤 그대로 있다 = 서버 흉내
+    const mid = spawn(process.execPath, ["-e", `const p=require("child_process").spawn(process.argv[1],["watch",process.argv[2],process.argv[3]],{detached:true,stdio:["pipe","pipe","ignore"]});p.stdout.once("data",()=>process.stdout.write("ready\\n"));setInterval(()=>{},1000)`, bin(), r.homeProbe, r.sibProbe], { stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise<void>((res) => mid.stdout!.once("data", () => res()));
+    const pids = [await orphan(r), await orphan(r), await orphan(r)];
+    mid.kill("SIGKILL");
+    for (let i = 0; i < 100 && pids.some(alive); i++) await new Promise((res) => setTimeout(res, 50));
+    expect(pids.map(alive)).toEqual([false, false, false]);
+  }, 60_000);
+
+  it("감시자가 먼저 죽어 있어도 reap()은 예외 없이 실패로 끝난다", async () => {
+    const r = makeRun(root, "f"); runs.push(r);
+    const w = await startWatcher(bin(), r.homeProbe, r.sibProbe);
+    process.kill(w.pid, "SIGKILL");
+    await new Promise((res) => setTimeout(res, 200));
+    const res = await w.reap();
+    expect(res.ok).toBe(false);
+  }, 60_000);
+
   it("reap 전에 탐침을 링크로 바꿔도 다시 만들어 정리한다", async () => {
     const r = makeRun(root, "c"); runs.push(r);
     const w = await startWatcher(bin(), r.homeProbe, r.sibProbe);

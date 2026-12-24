@@ -70,6 +70,17 @@ describe.runIf(ok)("runCheck", () => {
     expect(r.cleanup.ok).toBe(true);
   }, 60_000);
 
+  it("감시자 준비 중에 들어온 중지도 stopped", async () => {
+    const runId = `k${n++}`; made.push(runId);
+    const copy = await checkCopy(root, runId, { test: `node -e "setInterval(()=>{},1000)"` });
+    const ac = new AbortController();
+    const p = runCheck({ copy, root, logPath: join(root, `${runId}.log`), signal: ac.signal, limits: { timeoutMs: 20_000, outputBytes: 1 << 20 } });
+    ac.abort(); // runCheck는 이미 aborted 확인을 지나 감시자를 기다리는 중
+    const r = await p;
+    expect(r.outcome).toBe("stopped");
+    expect(r.durationMs).toBeLessThan(15_000);
+  }, 60_000);
+
   it("signaled: npm이 신호로 죽음", async () => {
     const { r } = await run("kill -9 $PPID");
     expect(r.outcome).toBe("signaled");

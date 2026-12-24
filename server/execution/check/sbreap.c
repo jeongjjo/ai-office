@@ -124,6 +124,8 @@ static int reap_loop(int reap) {
 
 int main(int argc, char **argv) {
   if (argc != 4 || (strcmp(argv[1], "scan") && strcmp(argv[1], "reap") && strcmp(argv[1], "watch"))) { fprintf(stderr, "usage: sbreap scan|reap|watch <home-probe> <sibling-probe>\n"); return 64; }
+  /* 서버가 죽으면 stdout 읽는 쪽도 닫힌다: SIGPIPE 기본 동작(종료)이면 reap 중 첫 printf에서 죽어 자손이 남는다(리뷰 실측) */
+  signal(SIGPIPE, SIG_IGN);
   home = argv[2]; sib = argv[3]; skew = getenv("SBREAP_TEST_SKEW") != NULL;
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (!strcmp(argv[1], "watch")) {

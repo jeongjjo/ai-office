@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { candidateHashOf, CheckCopyError, isVerifiedCheckCopy, prepareCheckCopy, removeCheckRun, type CheckInput } from "../../../server/execution/check/copy.ts";
@@ -86,6 +86,15 @@ describe.runIf(shortTmpOk)("prepareCheckCopy", () => {
 
 describe.runIf(shortTmpOk)("removeCheckRun", () => {
   it("없으면 false", async () => { const { input } = await setup("x"); expect(removeCheckRun(input.root, input.id, input.runId)).toBe(false); });
+  it("사본 안에 쓰기 금지 폴더가 있어도 지운다", async () => {
+    const { input } = await setup("ro");
+    const c = await prepareCheckCopy(input);
+    w(join(c.copy, "ro", "f"), "x");
+    chmodSync(join(c.copy, "ro"), 0o555);
+    expect(removeCheckRun(input.root, input.id, input.runId)).toBe(true);
+    expect(existsSync(c.runDir)).toBe(false);
+  });
+
   it("표시의 tmp가 짧은 tmp 형식이 아니면 아무것도 지우지 않는다", async () => {
     const { input } = await setup("t");
     const c = await prepareCheckCopy(input);

@@ -4,7 +4,8 @@
  * 소유 표시 .comm-check는 runDir에 둔다(프로필상 테스트가 못 씀). tmp 경로도 여기에 기록한다: tmp 안 표시는 테스트가 바꿀 수 있어 믿지 않는다.
  * 순서: runDir(배타) → tmp → 표시 → 후보 복사·해시 대조 → node_modules 링크 검사·복사·해시 대조 → 스크립트 확인 → 프로필. 실패하면 이번에 만든 것만 지운다.
  */
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { hashEntries, scanTree, WORKSPACE_MARKER, type Entry } from "../manifest.ts";
@@ -117,6 +118,21 @@ export async function prepareCheckCopy(input: CheckInput): Promise<VerifiedCheck
   }
 }
 
+/** 테스트가 쓰기 금지(0555)·변경 금지(uchg)로 만든 폴더도 지운다. 링크는 따라가지 않는다 */
+function forceRemove(dir: string) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return;
+  } catch { /* 권한 복구 뒤 재시도 */ }
+  spawnSync("/usr/bin/chflags", ["-R", "-P", "nouchg", dir]);
+  const walk = (d: string) => {
+    chmodSync(d, 0o700);
+    for (const n of readdirSync(d)) { const p = join(d, n); if (lstatSync(p).isDirectory()) walk(p); }
+  };
+  walk(dir);
+  rmSync(dir, { recursive: true, force: true });
+}
+
 /** 소유 표시가 맞을 때만 runDir과 표시의 tmp를 지운다. 없으면 false. 표시가 안 맞으면 아무것도 지우지 않고 WorkspaceOwnershipError */
 export function removeCheckRun(root: string, id: string, runId: string): boolean {
   const runDir = executionPaths(root, id).check(runId);
@@ -146,7 +162,9 @@ export function removeCheckRun(root: string, id: string, runId: string): boolean
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     tmpExists = false;
   }
-  if (tmpExists) rmSync(m.tmp, { recursive: true, force: true });
+  if (tmpExists) forceRemove(m.tmp);
+  // 테스트가 쓸 수 있는 곳부터 지우고 소유 표시는 마지막에: 중간에 실패해도 표시가 남아 다시 정리할 수 있다
+  for (const d of ["copy", "home"]) forceRemove(join(runDir, d));
   rmSync(runDir, { recursive: true, force: true });
   try { if (readdirSync(dirname(runDir)).length === 0) rmdirSync(dirname(runDir)); } catch { /* 이미 없음 */ }
   return true;

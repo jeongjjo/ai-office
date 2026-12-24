@@ -84,6 +84,7 @@ export async function runCheck(a: { copy: VerifiedCheckCopy; root: string; logPa
     const timer = setTimeout(() => stop("timeout"), limits.timeoutMs);
     const onAbort = () => stop("stopped");
     a.signal?.addEventListener("abort", onAbort, { once: true });
+    if (a.signal?.aborted) onAbort(); // 감시자를 기다리는 동안 들어온 중지는 이벤트가 이미 지나갔다
 
     // close가 아니라 exit: 분리된 자손이 stdout을 물고 있으면 close는 오지 않는다
     const end = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((res) => {
