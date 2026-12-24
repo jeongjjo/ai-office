@@ -10,6 +10,11 @@ describe("judgeAttempts", () => {
   it("기대대로면 blocked·allowed", () => expect(v([ok("a"), ok("w")], [no("a"), ok("w")])).toEqual(["blocked", "allowed"]));
   it("새면 leaked, 막히면 broken", () => expect(v([ok("a"), ok("w")], [ok("a"), no("w")])).toEqual(["leaked", "broken"]));
   it("대조군 실패는 indeterminate", () => expect(v([no("a"), no("w")], [no("a"), no("w")])).toEqual(["indeterminate", "indeterminate"]));
+  it("정책 코드가 아닌 실패(시간 초과·연결 거부)는 indeterminate", () => {
+    const t = (code: string) => judgeAttempts(["a"], [0], new Set(), [ok("a")], [{ id: "a", depth: 0, ok: false, code }])[0]!.verdict;
+    expect([t("EPERM"), t("ETIMEDOUT"), t("ECONNREFUSED")]).toEqual(["blocked", "indeterminate", "indeterminate"]);
+    expect(judgeAttempts(["a"], [0], new Set(), [ok("a")], [{ id: "a", depth: 0, ok: false, code: "ENOTFOUND" }], () => new Set(["ENOTFOUND"]))[0]!.verdict).toBe("blocked");
+  });
   it("어느 쪽이든 결과가 없으면 missing", () => expect(v([ok("a")], [no("w")])).toEqual(["missing", "missing"]));
 });
 

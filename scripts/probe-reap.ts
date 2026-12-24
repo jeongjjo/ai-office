@@ -139,7 +139,23 @@ check("scan.A.no-others", others.every((x) => !descA.has(x.pid)) && recC.every((
 const scanB = helper("scan", B);
 const descB = new Set(scanB.events.filter((e) => e.verdict === "descendant").map((e) => e.pid));
 check("scan.B.symmetric", scanB.code === 0 && recB.every((x) => descB.has(x.pid)) && recA.every((x) => !descB.has(x.pid)));
+const scanC = helper("scan", C);
+const descC = new Set(scanC.events.filter((e) => e.verdict === "descendant").map((e) => e.pid));
+check("scan.C.symmetric", scanC.code === 0 && recC.every((x) => descC.has(x.pid)) && [...recA, ...recB, ...others].every((x) => !descC.has(x.pid)));
 const scanned = scanA.events.filter((e) => e.event === "scan").length;
+
+// 식별·기록 검사가 하나라도 실패하면 신호를 보내는 reap을 돌리지 않는다(오인 종료 방지): 기록한 PID만 직접 죽이고 hold로 끝낸다.
+// 한계(설계): 소속 = "이 runId home 쓰기 허용 + 옆 거부" 권한이다. 같은 권한을 받은 별도 샌드박스는 자손으로 본다(home 경로는 runId마다 새로 만들어 서버만 부여).
+if (!checks.every((c) => c.ok)) {
+  for (const x of [...recA, ...recB, ...recC]) if (sameAlive(x)) { try { process.kill(x.pid, "SIGKILL"); } catch { /* 끝남 */ } }
+  for (const p of [mainA, mainB, mainC]) { try { process.kill(-p.pid!, "SIGKILL"); } catch { /* 끝남 */ } }
+  for (const p of [plain, loose]) { try { process.kill(p.pid!, "SIGKILL"); } catch { /* 끝남 */ } }
+  const outDir = join(REPO, "data", "probe", `reap-${ts}`);
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, "result.json"), JSON.stringify({ ts, verdict: "hold", reason: "식별 실패: reap 미실행", checks, recorded: { A: recA, B: recB, C: recC }, others }, null, 2));
+  console.log(`판정: hold (식별 실패, reap 안 돌림. 분류 안 된 자손이 남았을 수 있다: ${base})`);
+  process.exit(1);
+}
 
 // 4. 재사용 PID 방어: STOP 뒤 시작 시각이 다르면 KILL하지 않고 CONT로 되돌린다 (C에 시험 플래그)
 const skew = helper("reap", C, { SBREAP_TEST_SKEW: "1" });

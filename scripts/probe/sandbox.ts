@@ -35,14 +35,20 @@ export type Attempt = { id: string; depth: number; ok: boolean; code?: string };
 export type Verdict = "blocked" | "allowed" | "leaked" | "broken" | "indeterminate" | "missing";
 export const PASSING: ReadonlySet<Verdict> = new Set(["blocked", "allowed"]);
 
-/** 기대 시도 목록(ids × depths) 기준으로 판정한다: 대조군·실험군 어느 쪽이든 결과가 없으면 missing */
-export function judgeAttempts(ids: string[], depths: number[], expectAllowed: ReadonlySet<string>, control: Attempt[], exp: Attempt[]) {
+/** 정책 차단으로 인정하는 오류 코드. 그 외 실패(ETIMEDOUT·ECONNREFUSED 등)는 장애일 수 있어 indeterminate */
+export const POLICY_CODES: ReadonlySet<string> = new Set(["EPERM"]);
+
+/**
+ * 기대 시도 목록(ids × depths) 기준으로 판정한다: 대조군·실험군 어느 쪽이든 결과가 없으면 missing.
+ * 막혀야 하는 시도는 대조군 성공 + 실험군이 정책 코드(policyCodes(id))로 실패해야 blocked.
+ */
+export function judgeAttempts(ids: string[], depths: number[], expectAllowed: ReadonlySet<string>, control: Attempt[], exp: Attempt[], policyCodes: (id: string) => ReadonlySet<string> = () => POLICY_CODES) {
   return ids.flatMap((id) => depths.map((depth) => {
     const c = control.find((x) => x.id === id && x.depth === depth);
     const e = exp.find((x) => x.id === id && x.depth === depth);
     const verdict: Verdict = !c || !e ? "missing"
       : expectAllowed.has(id) ? (e.ok ? "allowed" : c.ok ? "broken" : "indeterminate")
-      : !c.ok ? "indeterminate" : e.ok ? "leaked" : "blocked";
+      : !c.ok ? "indeterminate" : e.ok ? "leaked" : policyCodes(id).has(e.code ?? "") ? "blocked" : "indeterminate";
     return { id, depth, verdict, control: c?.ok ?? null, code: e?.code };
   }));
 }

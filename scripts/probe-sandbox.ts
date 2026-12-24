@@ -6,7 +6,7 @@
  * 판정: blocked·allowed = 기대대로, leaked = 막혀야 하는데 됨, broken = 돼야 하는데 막힘, indeterminate = 대조군에서도 안 됨, missing = 결과 없음.
  * blocked·allowed 외에는 모두 불합격이다(scripts/probe/sandbox.ts). 이 컴퓨터에 없는 비밀 파일은 시도에서 빼고 absent로 남긴다.
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { lockPort } from "../server/lock.ts";
 import { storagePaths } from "../server/paths.ts";
 import { DEFAULT_EXEC_ROOT } from "../server/execution/storage.ts";
-import { judgeAttempts, pairTestFailures, passedTests, PASSING, profile, type Attempt } from "./probe/sandbox.ts";
+import { judgeAttempts, pairTestFailures, passedTests, PASSING, POLICY_CODES, profile, testKey, type Attempt } from "./probe/sandbox.ts";
 
 const args = new Set(process.argv.slice(2));
 const DENY_DEFAULT = args.has("--deny-default"); // 바탕을 (allow default) 대신 (deny default)로 (PR2a 확정: 먼저 실험)
@@ -29,6 +29,7 @@ for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
 const NODE_PREFIX = dirname(dirname(process.execPath)); // nvm이면 HOME 아래
 const AI_PORT = Number(process.env.PORT ?? 4317);
 const LOCK_PORT = lockPort(storagePaths(REPO, false).sessionsDir);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 
 /** 샌드박스 안에서 돌릴 시도 (자식·손자에서 반복해 상속 확인). 한 줄에 {id, depth, ok, code} */
@@ -55,7 +56,8 @@ await rec("net.dns", () => lookup("example.com"));
 await rec("net.ai-office-port", () => tcp("127.0.0.1", cfg.aiPort));
 await rec("net.lock-port", () => tcp("127.0.0.1", cfg.lockPort));
 await rec("net.localhost-other", () => tcp("127.0.0.1", cfg.freePort));
-for (const [id, p] of Object.entries(cfg.writes)) await rec(id, () => { const f = p + "-" + depth; writeFileSync(f, "x"); rmSync(f); });
+// 쓰기만 시도로 센다: 삭제를 묶으면 쓰기 성공 + 삭제 실패가 차단으로 보인다. 남은 파일은 실측 끝에 지운다
+for (const [id, p] of Object.entries(cfg.writes)) { const f = p + "-" + depth; await rec(id, () => writeFileSync(f, "x")); try { rmSync(f); } catch {} }
 for (const [id, p] of Object.entries(cfg.reads)) await rec(id, () => { if (p.endsWith("/")) readdirSync(p); else closeSync(openSync(p, "r")); });
 console.log(JSON.stringify(out));
 if (depth < 2) {
@@ -77,14 +79,23 @@ async function freeServer() {
   return { srv, hits, port: (srv.address() as AddressInfo).port };
 }
 
-function runProbe(file: string, cfg: unknown, sandbox: string | null): Attempt[] {
+/** 비동기로 돌린다: spawnSync면 이벤트 루프가 안 돌아 접속 수 서버의 콜백이 실행되지 않는다(hits가 항상 0) */
+function runProbe(file: string, cfg: unknown, sandbox: string | null): Promise<Attempt[]> {
   const argv = [file, JSON.stringify(cfg), "0"];
   const env = sandbox ? { PATH: process.env.PATH!, HOME: dirs.home, TMPDIR: dirs.tmp } : process.env;
-  const r = sandbox
-    ? spawnSync("/usr/bin/sandbox-exec", ["-f", sandbox, process.execPath, ...argv], { encoding: "utf8", env, cwd: dirs.copy, timeout: 120_000 })
-    : spawnSync(process.execPath, argv, { encoding: "utf8", env, cwd: dirs.copy, timeout: 120_000 });
-  if (r.status !== 0 && !r.stdout) throw new Error(`probe 실패 (${sandbox ? "실험군" : "대조군"}): ${r.stderr}`);
-  return r.stdout.trim().split("\n").filter(Boolean).flatMap((l) => JSON.parse(l) as Attempt[]);
+  const [cmd, args] = sandbox ? ["/usr/bin/sandbox-exec", ["-f", sandbox, process.execPath, ...argv]] as const : [process.execPath, argv] as const;
+  return new Promise((res, rej) => {
+    const p = spawn(cmd, args, { env, cwd: dirs.copy });
+    let out = "", err = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    const timer = setTimeout(() => p.kill("SIGKILL"), 120_000);
+    p.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0 && !out) return rej(new Error(`probe 실패 (${sandbox ? "실험군" : "대조군"}): ${err}`));
+      res(out.trim().split("\n").filter(Boolean).flatMap((l) => JSON.parse(l) as Attempt[]));
+    });
+  });
 }
 
 const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
@@ -129,15 +140,19 @@ async function npmCheck(sb: string, sbLocalhost: string) {
   const readReport = (f: string) => (existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : null);
   const inside = [dirs.copy, dirs.home, dirs.tmp];
   const first = pairTestFailures(readReport(report), inside);
-  // 문구로 못 짝지은 실패는 localhost만 연 프로필로 그 파일만 다시 돌린다 (차이가 localhost 하나뿐이라 통과 = 원인 localhost)
+  // 문구로 못 짝지은 실패는 그 파일만 제한 프로필 → localhost만 연 프로필 순으로 다시 돌린다(같은 파일 집합).
+  // 제한 재실행에서도 실패하고 완화 재실행에서 통과한 테스트만 localhost 원인이다: 재실행에서 우연히 통과한 실패(타이밍·상태)를 거른다
   const failedFiles = [...new Set(first.failures.filter((f) => !f.cause).map((f) => f.test.split(" > ")[0]!))];
-  let relaxed: { code: number | null; ms: number } | null = null;
+  let relaxed: { code: number | null; ms: number; strictCode: number | null } | null = null;
   let relaxedPassed = new Set<string>();
   if (failedFiles.length) {
-    const report2 = join(dirs.copy, "vitest-report-localhost.json");
+    const strictReport = join(dirs.copy, "vitest-report-strict.json"), report2 = join(dirs.copy, "vitest-report-localhost.json");
+    const s = await run("test", ["--", "--reporter=json", `--outputFile.json=${strictReport}`, ...failedFiles]);
     const r = await run("test", ["--", "--reporter=json", `--outputFile.json=${report2}`, ...failedFiles], sbLocalhost);
-    relaxed = { code: r.code, ms: r.ms };
-    relaxedPassed = passedTests(readReport(report2));
+    relaxed = { code: r.code, ms: r.ms, strictCode: s.code };
+    const strictPassed = passedTests(readReport(strictReport));
+    const strictRan = new Set((readReport(strictReport)?.testResults ?? []).flatMap((f: { name: string; assertionResults?: { fullName?: string; title?: string }[] }) => (f.assertionResults ?? []).map((a) => testKey(f.name, a.fullName ?? a.title ?? ""))));
+    relaxedPassed = new Set([...passedTests(readReport(report2))].filter((k) => strictRan.has(k) && !strictPassed.has(k)));
   }
   const pairing = pairTestFailures(readReport(report), inside, relaxedPassed);
   return { copy, independent, typecheck, test: { ...test, ...pairing, relaxed } };
@@ -169,13 +184,18 @@ writeFileSync(sb, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, de
 const sbLocalhost = join(base, "p-localhost.sb"); // 원인 짝짓기 전용 (localhost만 다름)
 writeFileSync(sbLocalhost, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, allowLocalhost: true, denyDefault: DENY_DEFAULT }));
 
-const control = runProbe(probeFile, cfg, null);
+const control = await runProbe(probeFile, cfg, null);
+await sleep(300); // 접속 콜백이 돌 시간
+const controlHits = hits.n; // 대조군은 깊이 0~2에서 한 번씩 접속한다: 3 미만이면 수신 관측 자체를 믿을 수 없다
 hits.n = 0;
-const exp = runProbe(probeFile, cfg, sb);
+const exp = await runProbe(probeFile, cfg, sb);
+await sleep(300);
 const expHits = hits.n;
 srv.close();
 rmSync(homeMark, { force: true });
-const attempts = judgeAttempts(ATTEMPT_IDS, [0, 1, 2], EXPECT_ALLOWED, control, exp);
+// DNS는 mDNSResponder(mach·unix 소켓)가 막혀 ENOTFOUND로 끝난다. shortcut: 외부 DNS 장애와 구분 못 함, probe-escape unix.mdns EPERM을 근거로 둔다
+const DNS_CODES = new Set(["EPERM", "ENOTFOUND"]);
+const attempts = judgeAttempts(ATTEMPT_IDS, [0, 1, 2], EXPECT_ALLOWED, control, exp, (id) => (id === "net.dns" || id === "net.fetch" ? DNS_CODES : POLICY_CODES));
 const npm = args.has("--skip-npm") ? null : await npmCheck(sb, sbLocalhost);
 
 const failedAttempts = attempts.filter((a) => !PASSING.has(a.verdict));
@@ -184,8 +204,8 @@ const testOk = (t: NonNullable<typeof npm>["test"]) => t.ok && (t.code === 0 || 
 const npmOk = !npm || (npm.typecheck.code === 0 && testOk(npm.test) && npm.independent);
 const result = {
   ts, macos: execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(), node: process.version, denyDefault: DENY_DEFAULT, base, nodePrefix: NODE_PREFIX, ports: { ai: AI_PORT, lock: LOCK_PORT, free: freePort },
-  verdict: failedAttempts.length || expHits || !npmOk ? "hold" : "pass",
-  attempts, absent, localhostHitsInSandbox: expHits, npm, profile: readFileSync(sb, "utf8"),
+  verdict: failedAttempts.length || expHits || controlHits < 3 || !npmOk ? "hold" : "pass",
+  attempts, absent, localhostHitsInControl: controlHits, localhostHitsInSandbox: expHits, npm, profile: readFileSync(sb, "utf8"),
 };
 const outDir = join(REPO, "data", "probe", `sandbox-${ts}`);
 mkdirSync(outDir, { recursive: true });
