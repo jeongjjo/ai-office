@@ -584,9 +584,18 @@ export class SessionManager {
     const metas = (await this.deps.store.list()).filter((m) => m.mode === "execute" && m.execution);
     const skip = new Set(metas.filter((m) => m.deletePending).map((m) => m.id));
     const results: StaleResult[] = [];
-    for (const root of new Set(metas.map((m) => m.execution!.root))) results.push(...(await reapStaleChecks(root, { skipIds: skip })));
-    const failed = results.filter((r) => !r.cleaned && !skip.has(r.id));
-    for (const f of failed) this.uncleanChecks.add(f.id);
+    const failed: StaleResult[] = [];
+    for (const root of new Set(metas.map((m) => m.execution!.root))) {
+      const rs = await reapStaleChecks(root, { skipIds: skip });
+      results.push(...rs);
+      for (const r of rs) {
+        if (r.cleaned || skip.has(r.id)) continue;
+        // id ""= 루트 checks/ 목록 실패: 어느 세션 것이 남았는지 모르므로 그 루트의 실행 세션 전부를 정리 실패로 본다
+        if (r.id === "") failed.push(...metas.filter((m) => m.execution!.root === root && !skip.has(m.id)).map((m) => ({ ...r, id: m.id, runId: "" })));
+        failed.push(r);
+      }
+    }
+    for (const f of failed) if (f.id) this.uncleanChecks.add(f.id);
     if (failed.length) this.checksBlocked = `재시작 정리 실패 ${failed.length}건 (${failed[0]!.id}/${failed[0]!.runId}: ${failed[0]!.reason}) — 확인 후 서버를 다시 시작하세요`;
     let interrupted = 0;
     for (const m of metas) {

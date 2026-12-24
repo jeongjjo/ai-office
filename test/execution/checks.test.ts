@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -113,6 +113,60 @@ describe("테스트 실행 상태 (P3 PR2b)", () => {
     if (process.platform === "darwin") await expect(s.manager.startCheck(id, { script: "test", checkHash: p.scripts[0]!.checkHash! })).rejects.toBeInstanceOf(ChecksUnavailableError);
     await expect(s.manager.delete(id)).rejects.toBeInstanceOf(ApplyPendingError);
     expect((await s.manager.recoverChecks()).interrupted).toBe(0); // 다시 돌려도 중복으로 닫지 않는다
+  });
+
+  // Codex 적대적 리뷰 회귀 (PR #21)
+  it("재실행 결과 저장이 실패해 시작만 남으면 앞의 통과 기록으로 면제하지 않는다", async () => {
+    project({ test: "node -e 0" });
+    const s = setup();
+    const id = await done(s);
+    const { changesHash } = await s.manager.applyPreview(id);
+    const checkHash = (await s.manager.checksPreview(id)).scripts[0]!.checkHash!;
+    const base = { candidate: "a", changesHash, checkHash, script: "test" as const };
+    await s.store.append(id, { type: "checks_start", runId: "r1", ...base });
+    await s.store.append(id, { type: "checks_end", runId: "r1", ...base, outcome: "passed", durationMs: 1, outputBytes: 0, truncated: false, baselineChanged: [], cleanupOk: true });
+    expect((await s.manager.applyPreview(id)).untested).toBe(false);
+    await s.store.append(id, { type: "checks_start", runId: "r2", ...base }); // 재실행 → checks_end 저장 실패
+    expect((await s.manager.applyPreview(id)).untested).toBe(true);
+    await expect(s.manager.apply(id, { changesHash, confirmOutOfPlan: true })).rejects.toBeInstanceOf(ApplyInputError);
+  });
+
+  it.runIf(process.getuid?.() !== 0)("루트 checks/ 목록 실패는 그 루트의 실행 세션 전부를 정리 실패로 (cleanupOk false·삭제 거부)", async () => {
+    project({ test: "node -e 0" });
+    const s = setup();
+    const id = await done(s);
+    const checkHash = (await s.manager.checksPreview(id)).scripts[0]!.checkHash!;
+    await s.store.append(id, { type: "checks_start", runId: "r1", candidate: "a", changesHash: "h", checkHash, script: "test" });
+    const checks = join(env.root, "checks");
+    mkdirSync(join(checks, id, "r1"), { recursive: true });
+    chmodSync(checks, 0o000);
+    try {
+      const r = await s.manager.recoverChecks();
+      expect(r.results).toMatchObject([{ id: "", cleaned: false }]);
+      expect((await s.store.get(id))!.events.at(-2)).toMatchObject({ type: "checks_end", runId: "r1", outcome: "interrupted", cleanupOk: false });
+    } finally {
+      chmodSync(checks, 0o755); // 권한이 돌아와도 같은 서버 수명 동안은 삭제 거부
+    }
+    await expect(s.manager.delete(id)).rejects.toBeInstanceOf(ApplyPendingError);
+    expect(existsSync(join(checks, id, "r1"))).toBe(true);
+  });
+
+  it.runIf(process.getuid?.() !== 0)("의존성을 읽지 못하면 차단 사유로, 미테스트 확인으로는 적용된다", async () => {
+    project({ test: "node -e 0" });
+    const s = setup();
+    const id = await done(s);
+    const nm = join(env.src, "node_modules");
+    mkdirSync(nm);
+    chmodSync(nm, 0o000);
+    try {
+      const p = await s.manager.checksPreview(id);
+      expect(p.deps).toMatchObject({ ok: false, reasons: [expect.stringContaining("의존성 검사 실패")] });
+      const preview = await s.manager.applyPreview(id);
+      expect(preview.untested).toBe(true);
+      expect(await s.manager.apply(id, { changesHash: preview.changesHash, confirmUntested: true, confirmOutOfPlan: true })).toMatchObject({ applied: 1 });
+    } finally {
+      chmodSync(nm, 0o755);
+    }
   });
 });
 

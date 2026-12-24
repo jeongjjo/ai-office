@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { SessionEvent } from "../../types.ts";
 import type { Change } from "../changes.ts";
 import { candidateHashOf } from "./copy.ts";
-import { checkDeps } from "./deps.ts";
+import { checkDeps, type DepsResult } from "./deps.ts";
 import { CHECK_POLICY_VERSION } from "./profile.ts";
 
 export const CHECK_SCRIPTS = ["typecheck", "test"] as const;
@@ -73,10 +73,17 @@ export function classifyChanges(changes: Pick<Change, "path" | "type">[], script
   return { added, baselineChanged };
 }
 
-/** 이 변경의 스크립트별 마지막 결과 */
+/**
+ * 이 변경의 스크립트별 마지막 결과. 뒤에 끝나지 않은 checks_start가 있으면 그 스크립트는 결과 없음이다:
+ * 재실행 결과(checks_end) 저장이 실패하면 시작만 남는데, 그 앞의 통과 기록으로 면제되면 안 된다.
+ */
 export function latestEnds(events: SessionEvent[], candidate: string, changesHash: string): Partial<Record<CheckScript, ChecksEnd>> {
   const out: Partial<Record<CheckScript, ChecksEnd>> = {};
-  for (const e of events) if (e.type === "checks_end" && e.candidate === candidate && e.changesHash === changesHash) out[e.script] = e;
+  for (const e of events) {
+    if ((e.type !== "checks_start" && e.type !== "checks_end") || e.candidate !== candidate || e.changesHash !== changesHash) continue;
+    if (e.type === "checks_start") delete out[e.script];
+    else out[e.script] = e;
+  }
   return out;
 }
 
@@ -89,7 +96,8 @@ export function openRuns(events: SessionEvent[]): Extract<SessionEvent, { type: 
 /** 판정 전체. 의존성 해시는 매번 다시 계산한다(사용자 결정 2026-12-24: 테스트 뒤 npm install로 바뀐 의존성도 잡는다) */
 export async function checkState(a: { candidateDir: string; source: string; changes: Pick<Change, "path" | "type">[]; changesHash: string; candidate: string; events: SessionEvent[] }): Promise<CheckState> {
   const found = detectScripts(a.candidateDir);
-  const deps = await checkDeps(a.source, a.candidateDir);
+  // 의존성 읽기·해시 실패(권한·설치 중 변경·워커 오류)는 차단 사유로: 예외로 올리면 미테스트 확인을 거친 원본 적용까지 500으로 막힌다
+  const deps = await checkDeps(a.source, a.candidateDir).catch((e: unknown): DepsResult => ({ ok: false, reasons: [`의존성 검사 실패: ${e instanceof Error ? e.message : String(e)}`] }));
   const candidateHash = deps.ok ? candidateHashOf(a.candidateDir) : "";
   const scripts = found.map((s) => (deps.ok ? { ...s, checkHash: checkHashOf({ changesHash: a.changesHash, candidateHash, depsHash: deps.depsHash, script: s.script }) } : s));
   const { added, baselineChanged } = classifyChanges(a.changes, scripts);
