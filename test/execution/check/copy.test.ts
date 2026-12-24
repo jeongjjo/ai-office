@@ -70,6 +70,12 @@ describe.runIf(shortTmpOk)("prepareCheckCopy", () => {
     symlinkSync(join(source, "node_modules", "x", "cli.js"), join(source, "node_modules", ".bin", "abs"));
     await rejects({ ...input, depsHash: await hashModules(join(source, "node_modules")) });
   });
+  it("상대 링크를 조합해 실제로 node_modules 밖을 가리키면 거부", async () => {
+    const { input, source } = await setup("c");
+    symlinkSync(".", join(source, "node_modules", "self"));
+    symlinkSync("self/../package.json", join(source, "node_modules", "esc")); // 문자열로는 node_modules/package.json, 실제는 루트 package.json
+    await rejects({ ...input, depsHash: await hashModules(join(source, "node_modules")) });
+  });
   it("후보에 node_modules가 있으면 거부", async () => {
     const { input, cand } = await setup("n");
     w(join(cand, "node_modules", "y", "a.js"), "y");

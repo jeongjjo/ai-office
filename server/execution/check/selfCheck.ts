@@ -70,9 +70,15 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
   ];
   const allowed = new Set(writes.filter((w) => w[2]).map((w) => w[0]));
 
+  const deadline = Date.now() + LIMIT_MS;
   let hits = 0;
   const server = createServer((s) => { hits++; s.destroy(); });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  // listen 실패(EMFILE 등)는 리스너가 없으면 서버가 죽는다
+  try { await new Promise<void>((r, j) => { server.once("error", j); server.listen(0, "127.0.0.1", r); }); } catch (e) {
+    server.close();
+    return { ok: false, failures: [`점검용 서버: ${(e as Error).message}`] };
+  }
+  server.on("error", () => {});
   const outsider = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
   outsider.once("error", () => {}); // 못 띄우면 pid가 없어 signal·자손 식별 항목이 실패한다
   const cfg = { writes: writes.map(([id, f]) => [id, f]), homeMarker, port: (server.address() as AddressInfo).port, outsider: outsider.pid, outsideFile: join(copy.runDir, `${tag}-child`) };
@@ -82,7 +88,7 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
   const lines: Line[] = [];
   try {
     const finished = await new Promise<boolean>((res) => {
-      const t = setTimeout(() => res(false), LIMIT_MS);
+      const t = setTimeout(() => res(false), deadline - Date.now());
       let buf = "";
       p.stdout!.setEncoding("utf8").on("data", (d: string) => {
         buf += d;
@@ -102,7 +108,7 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
     }
     if (hits > 0 && !failures.includes("localhost")) failures.push("localhost");
     if (finished) {
-      const verdicts = await scan(bin, copy);
+      const verdicts = await scan(bin, copy, deadline - Date.now());
       if (verdicts.get(p.pid!) !== "descendant" || verdicts.get(outsider.pid!) !== "unrelated") failures.push("자손 식별");
     }
   } finally {
@@ -115,13 +121,15 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
   return { ok: failures.length === 0, failures };
 }
 
-/** 도우미 scan 1회: pid → descendant|unrelated. 판정 불가(종료 2)가 있으면 빈 결과(= 식별 실패) */
-function scan(bin: string, copy: VerifiedCheckCopy): Promise<Map<number, string>> {
+/** 도우미 scan 1회: pid → descendant|unrelated. 판정 불가(종료 2)·시간 초과면 빈 결과(= 식별 실패) */
+function scan(bin: string, copy: VerifiedCheckCopy, limitMs: number): Promise<Map<number, string>> {
   return new Promise((res) => {
     const s = spawn(bin, ["scan", copy.homeProbe, copy.sibProbe], { stdio: ["ignore", "pipe", "ignore"] });
+    const t = setTimeout(() => { s.kill("SIGKILL"); res(new Map()); }, Math.max(0, limitMs));
+    s.once("exit", () => clearTimeout(t));
     let out = "";
     s.stdout!.setEncoding("utf8").on("data", (d: string) => { out += d; });
-    s.once("error", () => res(new Map()));
+    s.once("error", () => { clearTimeout(t); res(new Map()); });
     s.once("close", (code) => {
       const m = new Map<number, string>();
       if (code === 0) {

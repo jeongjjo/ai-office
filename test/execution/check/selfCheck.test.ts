@@ -1,9 +1,10 @@
 import { readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hashEntries, scanTree } from "../../../server/execution/manifest.ts";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { Server } from "node:net";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { removeCheckRun } from "../../../server/execution/check/copy.ts";
-import { helperAvailable } from "../../../server/execution/check/helper.ts";
+import { ensureHelper, helperAvailable } from "../../../server/execution/check/helper.ts";
 import { selfCheck } from "../../../server/execution/check/selfCheck.ts";
 import { checkCopy, darwin, makeRoot, shortTmpOk } from "./fixture.ts";
 
@@ -12,7 +13,8 @@ const ok = darwin && helperAvailable() && shortTmpOk;
 describe.runIf(ok)("selfCheck", () => {
   const root = ok ? makeRoot() : "";
   const made: string[] = [];
-  afterAll(() => { for (const r of made) removeCheckRun(root, "e1", r); });
+  const made2: string[] = [];
+  afterAll(() => { for (const r of made) removeCheckRun(root, "e1", r); for (const r of made2) removeCheckRun(r, "e1", "s8"); });
   const copy = async (r: string) => { made.push(r); return checkCopy(root, r); };
 
   it("시험 프로세스를 띄우지 못하면 서버를 죽이지 않고 실패로 끝난다", async () => {
@@ -20,6 +22,28 @@ describe.runIf(ok)("selfCheck", () => {
     rmSync(c.copy, { recursive: true }); // cwd가 없으면 spawn이 error 이벤트를 낸다
     expect((await selfCheck(c, { root })).ok).toBe(false);
   }, 30_000);
+
+  it("점검용 서버 listen이 실패해도 서버를 죽이지 않고 실패로 끝난다", async () => {
+    const c = await copy("s7");
+    const spy = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server) {
+      process.nextTick(() => this.emit("error", Object.assign(new Error("listen EMFILE"), { code: "EMFILE" })));
+      return this;
+    });
+    try { expect((await selfCheck(c, { root })).ok).toBe(false); } finally { spy.mockRestore(); }
+  }, 30_000);
+
+  it("도우미 scan이 멈춰도 상한 안에 실패로 끝난다", async () => {
+    const r2 = makeRoot();
+    const bin = ensureHelper(r2);
+    writeFileSync(bin, "#!/bin/sh\nexec /bin/sleep 120\n"); // 모드 0700 유지
+    made2.push(r2);
+    const c = await checkCopy(r2, "s8");
+    const t0 = Date.now();
+    const res = await selfCheck(c, { root: r2 });
+    expect(res.ok).toBe(false);
+    expect(res.failures).toContain("자손 식별");
+    expect(Date.now() - t0).toBeLessThan(20_000);
+  }, 40_000);
 
   it("실제 프로필이면 통과", async () => {
     const c = await copy("s1");

@@ -93,6 +93,14 @@ export async function prepareCheckCopy(input: CheckInput): Promise<VerifiedCheck
       if (other) throw new CheckCopyError(`node_modules에 특수 파일: ${other.path}`);
       mkdirSync(join(copy, "node_modules"));
       copyTree(nmSrc, join(copy, "node_modules"), mods, { links: true });
+      // 문자열 검사는 중간 링크를 안 따라간다(a → ".", b → "a/../x"면 실제는 밖): 사본에서 실제 대상을 확인한다. 확인 못 하는 링크도 거부
+      const nmCopy = realpathSync(join(copy, "node_modules"));
+      for (const e of mods) {
+        if (e.kind !== "link") continue;
+        let real: string;
+        try { real = realpathSync(join(nmCopy, e.path)); } catch { throw new CheckCopyError(`node_modules 링크 대상을 확인할 수 없다: ${e.path}`); }
+        if (!within(nmCopy, real)) throw new CheckCopyError(`node_modules 밖을 가리키는 링크: ${e.path}`);
+      }
     }
     if ((await hashModules(join(copy, "node_modules"))) !== input.depsHash) throw new CheckCopyError("의존성(node_modules)이 승인 때와 다르다");
 

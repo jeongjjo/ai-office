@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { removeCheckRun } from "../../../server/execution/check/copy.ts";
@@ -17,6 +17,24 @@ describe.runIf(ok)("reapStaleChecks", () => {
     expect(alive(pid)).toBe(false);
     expect(existsSync(c.runDir)).toBe(false);
     expect(existsSync(c.tmp)).toBe(false);
+  }, 60_000);
+
+  it("테스트가 HOME을 지워도 자손을 정리한다", async () => {
+    const root = makeRoot();
+    const c = await checkCopy(root, "z3");
+    const pid = await orphan(c, `require("fs").rmSync(process.env.HOME,{recursive:true,force:true})`);
+    expect(existsSync(c.home)).toBe(false);
+    expect(await reapStaleChecks(root)).toEqual([{ id: "e1", runId: "z3", cleaned: true }]);
+    expect(alive(pid)).toBe(false);
+  }, 60_000);
+
+  it("테스트가 HOME을 링크로 바꿔도 자손을 정리한다", async () => {
+    const root = makeRoot();
+    const c = await checkCopy(root, "z4");
+    const pid = await orphan(c, `const f=require("fs");f.rmSync(process.env.HOME,{recursive:true,force:true});f.symlinkSync(process.env.TMPDIR,process.env.HOME)`);
+    expect(lstatSync(c.home).isSymbolicLink()).toBe(true);
+    expect(await reapStaleChecks(root)).toEqual([{ id: "e1", runId: "z4", cleaned: true }]);
+    expect(alive(pid)).toBe(false);
   }, 60_000);
 
   it("skipIds(삭제 대기)는 건드리지 않는다", async () => {
