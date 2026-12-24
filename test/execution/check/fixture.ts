@@ -58,3 +58,16 @@ export const alive = (pid: number) => { try { process.kill(pid, 0); return true;
 
 /** 샌드박스 밖 무관 프로세스 (오인 종료 확인) */
 export const outsider = () => spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+
+/** zero-dep 프로젝트로 실제 VerifiedCheckCopy를 만든다. scripts = package.json scripts */
+export async function checkCopy(root: string, runId: string, scripts: Record<string, string> = { test: "node -e 0" }, files: Record<string, string> = {}) {
+  const { prepareCheckCopy, candidateHashOf } = await import("../../../server/execution/check/copy.ts");
+  const { hashEntries } = await import("../../../server/execution/manifest.ts");
+  const cand = join(root, `cand-${runId}`), source = join(root, `src-${runId}`);
+  for (const d of [cand, source]) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "package.json"), JSON.stringify({ name: "p", version: "1.0.0", scripts }));
+    for (const [f, v] of Object.entries(files)) writeFileSync(join(d, f), v);
+  }
+  return prepareCheckCopy({ root, id: "e1", runId, candidateDir: cand, candidateHash: candidateHashOf(cand), source, depsHash: hashEntries([]), script: "test" });
+}
