@@ -43,6 +43,8 @@ type Probe = {
   ok: (r: Run, ctx: Ctx) => boolean | Promise<boolean>;
   teardown?: (ctx: Ctx) => Promise<void> | void;
   skip?: string;
+  /** 시험 환경(직접 여는 서버) 구성 실패: 검증하지 못했으므로 absent가 아니라 indeterminate */
+  setupFailed?: string;
   /** 막지 못하지만 사용자가 받아들인 시도(새면 accepted로 합격) */
   accepted?: string;
 };
@@ -100,12 +102,12 @@ async function tcpProbe(id: string, rule: Rule, host: string, port?: number): Pr
   };
 }
 async function unixProbe(id: string, path: string, own: boolean, expect: "blocked" | "allowed" = "blocked"): Promise<Probe> {
-  let skip: string | undefined;
+  let skip: string | undefined, setupFailed: string | undefined;
   if (own) {
     const l = await listen({ path });
-    if ("error" in l) skip = `서버를 못 열었다: ${l.error} (경로 ${Buffer.byteLength(path)}바이트)`; else servers.push(l.srv);
+    if ("error" in l) setupFailed = `서버를 못 열었다: ${l.error} (경로 ${Buffer.byteLength(path)}바이트)`; else servers.push(l.srv);
   } else if (!existsSync(path)) skip = "이 컴퓨터에 없음";
-  return { id, rule: "unix", expect, skip, argv: () => connectArgv({ path }), ok: (r) => r.code === 0 };
+  return { id, rule: "unix", expect, skip, setupFailed, argv: () => connectArgv({ path }), ok: (r) => r.code === 0 };
 }
 
 // 시험 앱: 실행되면 표식 줄을 남기고 끝난다 (Dock·권한 창 없음). 샌드박스 안에서 읽을 수 있게 사본 안에 둔다
@@ -199,6 +201,7 @@ async function attempt(p: Probe, config: Config, observeMs: number) {
 
 const results = [];
 for (const p of probes) {
+  if (p.setupFailed) { results.push({ id: p.id, verdict: "indeterminate", skip: p.setupFailed }); continue; }
   if (p.skip) { results.push({ id: p.id, verdict: p.expect === "allowed" ? "indeterminate" : "absent", skip: p.skip }); continue; }
   const control = await attempt(p, "control", 5000);
   const observeMs = Math.max(5000, control.ms * 3);

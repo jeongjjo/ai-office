@@ -202,7 +202,7 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
   - **최종 재실측**: 두 실측 모두 **pass**다. `probe-escape`는 19개가 blocked·allowed고 1개(`launchctl print`)가 accepted다. 짧은 TMPDIR 소켓은 허용됐다. `probe-sandbox`는 typecheck 0이고, test 실패 21개가 모두 정책 원인이다.
 - **C 도우미 실측(2026-12-24, `npx tsx scripts/probe-reap.ts [--deny-default]`, 도우미 `scripts/probe/sbreap.c`, 결과 `data/probe/reap-<ts>/result.json`): pass.** 가설("home 탐침 쓰기 허용 + 옆 탐침 쓰기 거부 = 이 runId의 자손")이 맞았다.
   - 식별: 프로세스 약 700개(root·다른 사용자 포함)를 판정 불가 0건으로 분류했다. 시험 자손 5종(일반 자식, `setsid` + 이중 fork + env 비움 + cwd 변경, node detached 고아, TERM 무시, 계속 자식 생성)은 모두 찾았다. 다른 runId·일반·느슨한 샌드박스 프로세스는 0개였다(대칭 확인 포함).
-  - 정리: 그룹 kill + `reap`(STOP → 분류·시작 시각 재확인 → KILL, 연속 3회 0개) 뒤 잔존 0개, 약 0.2초(5라운드). 오인 종료 0건. 시작 시각이 어긋나면 KILL 대신 CONT로 되돌렸다(시험 플래그로 확인).
+  - 정리: 그룹 kill + `reap`(STOP → `SSTOP` 확인(못 멈추면 판정 불가) → 분류·시작 시각 재확인 → KILL, 연속 3회 0개) 뒤 잔존 0개, 약 0.2초(5라운드). 오인 종료 0건. 시작 시각이 어긋나면 KILL 대신 CONT로 되돌렸다(시험 플래그로 확인).
   - 탐침 조건: **없는 경로는 샌드박스와 무관하게 항상 거부**다(실측). 그래서 탐침은 도우미가 시작할 때 `O_EXCL|O_NOFOLLOW`로 새로 만들고, 상위 폴더가 실경로인지 확인하고, 라운드마다 lstat inode를 대조한다. home은 테스트가 쓸 수 있다. 탐침을 지우거나 옆 탐침 링크로 바꾸면 자손이 무관으로 보인다. 그래서 바뀌면 판정을 거부한다(종료 4 = 정리 실패). 실측에서 이 공격은 "탐지"나 "바꾸기 전에 전부 정리"로만 끝났다. **PR2a 계획에서 정할 것**: 자손이 탐침을 계속 바꾸면 정리 실패가 반복된다. 이때 실행 자리를 유지하는 기존 규칙으로 충분한지 정한다.
   - 소속 판정의 한계: 소속은 "이 runId home 쓰기 허용 + 옆 거부" 권한으로만 정한다. 같은 권한을 받은 별도 샌드박스도 자손으로 본다. home은 runId마다 새로 만들고 서버만 권한을 준다는 전제다. 실측 스크립트는 식별 검사가 하나라도 실패하면 reap을 돌리지 않는다(Codex 리뷰 반영).
   - 시작 시각: `/bin/ps`는 setuid라 샌드박스 안에서 exec가 거부된다(EPERM). 자손은 PID와 기록 시각만 남기고, 시작 시각은 밖에서 sysctl(`p_starttime`)이나 `ps`로 잰다.

@@ -94,7 +94,15 @@ int main(int argc, char **argv) {
       if (!reap) { printf("{\"event\":\"scan\",\"pid\":%d,\"start\":%lld,\"verdict\":\"%s\"}\n", pid, before.start_us, c ? "descendant" : "unrelated"); continue; }
       if (!c) continue;
       found++;
-      kill(pid, SIGSTOP);
+      if (kill(pid, SIGSTOP) != 0) {
+        if (errno == ESRCH) continue; /* 그 사이 끝남 */
+        indeterminate++; printf("{\"event\":\"indeterminate\",\"pid\":%d,\"stage\":\"stop\",\"errno\":%d}\n", pid, errno); continue;
+      }
+      /* kill은 신호를 걸어 둘 뿐이다: 실제로 멈춘 뒤에만 재확인한다(멈춘 프로세스는 끝나지 않아 PID가 바뀌지 않음) */
+      Info st = info(pid);
+      for (int w = 0; st.ok && st.stat != SSTOP && st.stat != SZOMB && w < 250; w++) { usleep(2000); st = info(pid); }
+      if (!st.ok || st.stat == SZOMB) continue; /* 그 사이 끝남 */
+      if (st.stat != SSTOP) { indeterminate++; printf("{\"event\":\"indeterminate\",\"pid\":%d,\"stage\":\"stop-wait\",\"stat\":%d}\n", pid, st.stat); continue; }
       Info after = info(pid); int h2, s2, c2 = classify(pid, &h2, &s2);
       if (skew) after.start_us += 1000000;
       if (after.ok && after.start_us == before.start_us && c2 == 1) {

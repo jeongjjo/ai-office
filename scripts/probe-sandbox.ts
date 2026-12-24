@@ -150,9 +150,9 @@ async function npmCheck(sb: string, sbLocalhost: string) {
     const s = await run("test", ["--", "--reporter=json", `--outputFile.json=${strictReport}`, ...failedFiles]);
     const r = await run("test", ["--", "--reporter=json", `--outputFile.json=${report2}`, ...failedFiles], sbLocalhost);
     relaxed = { code: r.code, ms: r.ms, strictCode: s.code };
-    const strictPassed = passedTests(readReport(strictReport));
-    const strictRan = new Set((readReport(strictReport)?.testResults ?? []).flatMap((f: { name: string; assertionResults?: { fullName?: string; title?: string }[] }) => (f.assertionResults ?? []).map((a) => testKey(f.name, a.fullName ?? a.title ?? ""))));
-    relaxedPassed = new Set([...passedTests(readReport(report2))].filter((k) => strictRan.has(k) && !strictPassed.has(k)));
+    // 제한 재실행에서 실제로 failed인 것만: skipped·pending은 실패 재현이 아니다
+    const strictFailed = new Set((readReport(strictReport)?.testResults ?? []).flatMap((f: { name: string; assertionResults?: { fullName?: string; title?: string; status: string }[] }) => (f.assertionResults ?? []).filter((a) => a.status === "failed").map((a) => testKey(f.name, a.fullName ?? a.title ?? ""))));
+    relaxedPassed = new Set([...passedTests(readReport(report2))].filter((k) => strictFailed.has(k)));
   }
   const pairing = pairTestFailures(readReport(report), inside, relaxedPassed);
   return { copy, independent, typecheck, test: { ...test, ...pairing, relaxed } };
@@ -200,7 +200,8 @@ const npm = args.has("--skip-npm") ? null : await npmCheck(sb, sbLocalhost);
 
 const failedAttempts = attempts.filter((a) => !PASSING.has(a.verdict));
 // 테스트 실패가 모두 정책 차단으로 짝지어지면 합격: 정책과 무관한 테스트는 통과해야 한다. 0으로 끝났어도 보고서는 있어야 한다
-const testOk = (t: NonNullable<typeof npm>["test"]) => t.ok && (t.code === 0 || t.failures.length > 0);
+// 종료 코드는 0(통과) 또는 1(vitest 테스트 실패)만: null(시간 초과 SIGKILL·시그널)은 보고서가 있어도 불합격
+const testOk = (t: NonNullable<typeof npm>["test"]) => t.ok && (t.code === 0 || (t.code === 1 && t.failures.length > 0));
 const npmOk = !npm || (npm.typecheck.code === 0 && testOk(npm.test) && npm.independent);
 const result = {
   ts, macos: execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(), node: process.version, denyDefault: DENY_DEFAULT, base, nodePrefix: NODE_PREFIX, ports: { ai: AI_PORT, lock: LOCK_PORT, free: freePort },
