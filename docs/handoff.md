@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-23 (P2 PR2 후속 수정 PR #13 main 머지 기준)
+- 갱신: 2026-12-24 (probe-sandbox 판정기 수정·재실측 pass 기준, `probe/sandbox-exec`)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -43,7 +43,9 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **P3 PR1 구현(2026-12-23, `feat/p3-apply`)**: 계획 [superpowers/plans/2026-12-23-p3-pr1-apply.md](superpowers/plans/2026-12-23-p3-pr1-apply.md), API는 implementation-mode §8. 미리보기·적용·journal·되돌리기·삭제 거부·화면 완료. 실제 프로젝트 적용은 데모로만 확인. 다음 작업은 PR2 선행 실측(`sandbox-exec`).
 
-**PR2 선행 실측(2026-12-24, `probe/sandbox-exec`)**: `scripts/probe-sandbox.ts`. 격리 항목은 전부 의도대로 나왔고(자손 상속 포함, HOME 아래 사본 가능), comm 사본 `typecheck`도 통과했다. `test`는 `/tmp`에 직접 쓰는 테스트 2개만 정책대로 실패했다. 사용자 결정(2026-12-24)으로 `/tmp` 차단은 유지하고 정책 실패를 합격으로 본다 → 판정 **pass**. 다음 작업은 PR2 계획 작성이다(implementation-mode §6).
+**PR2 선행 실측(2026-12-24, `probe/sandbox-exec`)**: `scripts/probe-sandbox.ts`. 격리 항목은 전부 의도대로 나왔고(자손 상속 포함, HOME 아래 사본 가능), comm 사본 `typecheck`도 통과했다. `test`는 `/tmp`에 직접 쓰는 테스트 2개만 정책대로 실패했다. 사용자 결정(2026-12-24)으로 `/tmp` 차단은 유지하고 정책 실패를 합격으로 본다 → 판정 **pass**. 그 뒤 PR2·PR2a 설계를 토론으로 확정했다(implementation-mode §6 "PR2 확정"·"PR2a 확정", localhost 전체 차단·C 도우미).
+
+**판정기 수정(2026-12-24, `probe/sandbox-exec`)**: 판정 불가·누락은 불합격으로 처리한다. localhost는 전체 차단한다. 테스트 실패는 테스트마다 원인을 짝짓는다(문구 → 없으면 localhost만 연 프로필로 재실행). 재실측 결과 **pass**. 다음 작업은 추가 탈출 경로 실측이다. 대상과 기대값은 [PR2a 결론](discussions/2026-12-24-p3-pr2a.md) "추가 실측 체크리스트"에 있다: 5173·`[::1]`·LAN IP, unix 소켓, `open`·`launchctl`, 외부 signal, 분리된 자손. 그다음은 C 도우미(`sandbox_check`) 실측 → PR2a 계획.
 
 다른 후보(미정): CLI↔comm 연결 방식 토론([discussions/2026-12-22-cli-comm-integration.md](discussions/2026-12-22-cli-comm-integration.md)), 이미지 입력, 에이전트 터미널 패널.
 

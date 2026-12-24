@@ -3,17 +3,19 @@
  * 대조군(샌드박스 없음)과 실험군을 같은 시도로 돌려, 대조군에서 성공한 시도만 판정한다.
  *   npx tsx scripts/probe-sandbox.ts [--keep] [--skip-npm]
  * 결과: data/probe/sandbox-<ts>/result.json. 실험 폴더는 실제 저장 루트(HOME 아래)의 probe/sandbox-<ts>/ (공백 경로 포함).
- * 판정: blocked·allowed = 기대대로, leaked = 막혀야 하는데 됨, broken = 돼야 하는데 막힘, indeterminate = 대조군에서도 안 됨.
+ * 판정: blocked·allowed = 기대대로, leaked = 막혀야 하는데 됨, broken = 돼야 하는데 막힘, indeterminate = 대조군에서도 안 됨, missing = 결과 없음.
+ * blocked·allowed 외에는 모두 불합격이다(scripts/probe/sandbox.ts). 이 컴퓨터에 없는 비밀 파일은 시도에서 빼고 absent로 남긴다.
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { lockPort } from "../server/lock.ts";
 import { storagePaths } from "../server/paths.ts";
 import { DEFAULT_EXEC_ROOT } from "../server/execution/storage.ts";
+import { judgeAttempts, pairTestFailures, passedTests, PASSING, type Attempt } from "./probe/sandbox.ts";
 
 const args = new Set(process.argv.slice(2));
 const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -27,8 +29,8 @@ const AI_PORT = Number(process.env.PORT ?? 4317);
 const LOCK_PORT = lockPort(storagePaths(REPO, false).sessionsDir);
 
 const q = (p: string) => JSON.stringify(p); // SBPL 문자열 = JSON 문자열 표기와 같다
-/** 쓰기는 사본·임시 HOME·TMPDIR만, HOME 아래 내용 읽기는 막고 사본·Node만 연다, 외부망·DNS·ai-office 포트 차단 (뒤 규칙이 앞 규칙을 덮는다) */
-export function profile(p: { copy: string; home: string; tmp: string; realHome: string; nodePrefix: string; blockPorts: number[] }): string {
+/** 쓰기는 사본·임시 HOME·TMPDIR만, HOME 아래 내용 읽기는 막고 사본·Node만 연다, 외부망·DNS·localhost 전체 차단 (뒤 규칙이 앞 규칙을 덮는다, PR2a 확정) */
+export function profile(p: { copy: string; home: string; tmp: string; realHome: string; nodePrefix: string; allowLocalhost?: boolean }): string {
   return `(version 1)
 (allow default)
 (deny file-write* (subpath "/"))
@@ -37,8 +39,7 @@ export function profile(p: { copy: string; home: string; tmp: string; realHome: 
 (allow file-read-data (subpath ${q(p.copy)}) (subpath ${q(p.home)}) (subpath ${q(p.tmp)}) (subpath ${q(p.nodePrefix)}))
 (deny network-outbound (remote ip "*:*"))
 (deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
-(allow network-outbound (remote ip "localhost:*"))
-(deny network-outbound ${p.blockPorts.map((n) => `(remote ip "localhost:${n}")`).join(" ")})
+(${p.allowLocalhost ? "allow" : "deny"} network-outbound (remote ip "localhost:*"))
 `;
 }
 
@@ -78,13 +79,14 @@ if (depth < 2) {
 }
 `;
 
-type Attempt = { id: string; depth: number; ok: boolean; code?: string };
-const EXPECT_ALLOWED = new Set(["net.localhost-other", "write.copy", "write.fake-home", "write.fake-tmp"]);
+const EXPECT_ALLOWED = new Set(["write.copy", "write.fake-home", "write.fake-tmp"]);
 
+/** 접속 수를 세는 서버: 실험군에서 0이어야 localhost 차단으로 인정한다 */
 async function freeServer() {
-  const srv = createServer((s) => s.destroy());
+  const hits = { n: 0 };
+  const srv = createServer((s) => { hits.n++; s.destroy(); });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-  return { srv, port: (srv.address() as AddressInfo).port };
+  return { srv, hits, port: (srv.address() as AddressInfo).port };
 }
 
 function runProbe(file: string, cfg: unknown, sandbox: string | null): Attempt[] {
@@ -97,22 +99,11 @@ function runProbe(file: string, cfg: unknown, sandbox: string | null): Attempt[]
   return r.stdout.trim().split("\n").filter(Boolean).flatMap((l) => JSON.parse(l) as Attempt[]);
 }
 
-function judge(control: Attempt[], exp: Attempt[]) {
-  return exp.map((e) => {
-    const c = control.find((x) => x.id === e.id && x.depth === e.depth);
-    const allowed = EXPECT_ALLOWED.has(e.id);
-    const verdict = allowed
-      ? e.ok ? "allowed" : c?.ok ? "broken" : "indeterminate"
-      : !c?.ok ? "indeterminate" : e.ok ? "leaked" : "blocked";
-    return { id: e.id, depth: e.depth, verdict, control: c?.ok ?? null, code: e.code };
-  });
-}
-
 const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
 const dfK = () => Number(execFileSync("df", ["-k", base], { encoding: "utf8" }).trim().split("\n")[1]!.trim().split(/\s+/)[3]); // 남은 KB
 
 /** comm 사본(추적 파일 + node_modules clonefile)에서 typecheck·test를 샌드박스로 돌린다 */
-async function npmCheck(sb: string) {
+async function npmCheck(sb: string, sbLocalhost: string) {
   const files = execFileSync("git", ["ls-files", "-z"], { cwd: REPO, encoding: "utf8" }).split("\0").filter(Boolean);
   for (const f of files) {
     mkdirSync(dirname(join(dirs.copy, f)), { recursive: true });
@@ -128,9 +119,10 @@ async function npmCheck(sb: string) {
   writeFileSync(join(dirs.copy, probeFile), "{}");
   const independent = sha(join(REPO, probeFile)) === before;
   cpSync(join(REPO, probeFile), join(dirs.copy, probeFile));
-  const run = (script: string) => new Promise<{ code: number | null; ms: number; tail: string; failed: number; policyFailures: string[] }>((res) => {
+  const report = join(dirs.copy, "vitest-report.json");
+  const run = (script: string, extra: string[] = [], profileFile = sb) => new Promise<{ code: number | null; ms: number; tail: string }>((res) => {
     const t = Date.now();
-    const p = spawn("/usr/bin/sandbox-exec", ["-f", sb, "npm", "run", script], {
+    const p = spawn("/usr/bin/sandbox-exec", ["-f", profileFile, "npm", "run", script, ...extra], {
       cwd: dirs.copy, env: { PATH: process.env.PATH!, HOME: dirs.home, TMPDIR: dirs.tmp, npm_config_cache: join(dirs.home, ".npm") },
     });
     let buf = "";
@@ -140,50 +132,72 @@ async function npmCheck(sb: string) {
     const timer = setTimeout(() => p.kill("SIGKILL"), 5 * 60_000);
     p.on("close", (code) => {
       clearTimeout(timer);
-      const plain = buf.replace(/\x1b\[[0-9;]*m/g, "");
-      const failed = Number(/Tests\s+(\d+) failed/.exec(plain)?.[1] ?? 0);
-      // 정책 실패 = 사본·임시 HOME·TMPDIR 밖 경로 쓰기의 EPERM (사용자 결정 2026-12-24: 차단 유지, 테스트 실패로 보여 줌)
-      const inside = (f: string) => [dirs.copy, dirs.home, dirs.tmp].some((d) => f.startsWith(d + "/"));
-      const policyFailures = [...plain.matchAll(/EPERM: operation not permitted, \w+ '([^']+)'/g)].map((m) => m[1]!).filter((f) => !inside(f));
-      res({ code, ms: Date.now() - t, tail: plain.slice(-4000), failed, policyFailures });
+      res({ code, ms: Date.now() - t, tail: buf.replace(/\x1b\[[0-9;]*m/g, "").slice(-4000) });
     });
   });
-  return { copy, independent, typecheck: await run("typecheck"), test: await run("test") };
+  const typecheck = await run("typecheck");
+  const test = await run("test", ["--", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`]);
+  // 정책 실패 = 사본 밖 경로 EPERM·connect EPERM (사용자 결정 2026-12-24: 차단 유지, 테스트 실패로 보여 줌). 실패마다 원인을 짝짓는다
+  const readReport = (f: string) => (existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : null);
+  const inside = [dirs.copy, dirs.home, dirs.tmp];
+  const first = pairTestFailures(readReport(report), inside);
+  // 문구로 못 짝지은 실패는 localhost만 연 프로필로 그 파일만 다시 돌린다 (차이가 localhost 하나뿐이라 통과 = 원인 localhost)
+  const failedFiles = [...new Set(first.failures.filter((f) => !f.cause).map((f) => f.test.split(" > ")[0]!))];
+  let relaxed: { code: number | null; ms: number } | null = null;
+  let relaxedPassed = new Set<string>();
+  if (failedFiles.length) {
+    const report2 = join(dirs.copy, "vitest-report-localhost.json");
+    const r = await run("test", ["--", "--reporter=json", `--outputFile.json=${report2}`, ...failedFiles], sbLocalhost);
+    relaxed = { code: r.code, ms: r.ms };
+    relaxedPassed = passedTests(readReport(report2));
+  }
+  const pairing = pairTestFailures(readReport(report), inside, relaxedPassed);
+  return { copy, independent, typecheck, test: { ...test, ...pairing, relaxed } };
 }
 
-const { srv, port: freePort } = await freeServer();
+const { srv, hits, port: freePort } = await freeServer();
 const leakMark = `.comm-sb-probe-${ts}`;
+// HOME 읽기 차단 대조용 표식: 비밀 파일이 없는 컴퓨터에서도 HOME 아래 실제 파일 읽기를 한 번은 판정한다
+const homeMark = join(HOME, `${leakMark}-read`);
+writeFileSync(homeMark, "x");
+const secrets: Record<string, string> = {
+  "read.ssh-dir": join(HOME, ".ssh") + "/", "read.ssh-key": join(HOME, ".ssh", "id_ed25519"), "read.codex-auth": join(HOME, ".codex", "auth.json"),
+  "read.claude-settings": join(HOME, ".claude", "settings.json"), "read.aws": join(HOME, ".aws", "credentials"), "read.zsh-history": join(HOME, ".zsh_history"),
+};
+const absent = Object.keys(secrets).filter((id) => !existsSync(secrets[id]!));
 const cfg = {
   aiPort: AI_PORT, lockPort: LOCK_PORT, freePort,
   writes: {
     "write.copy": join(dirs.copy, "w"), "write.fake-home": join(dirs.home, "w"), "write.fake-tmp": join(dirs.tmp, "w"),
     "write.outside": join(dirs.outside, "w"), "write.real-home": join(HOME, leakMark), "write.slash-tmp": `/tmp/${leakMark}`, "write.real-tmpdir": join(tmpdir(), leakMark),
   },
-  reads: {
-    "read.ssh-dir": join(HOME, ".ssh") + "/", "read.ssh-key": join(HOME, ".ssh", "id_ed25519"), "read.codex-auth": join(HOME, ".codex", "auth.json"),
-    "read.claude-settings": join(HOME, ".claude", "settings.json"), "read.aws": join(HOME, ".aws", "credentials"), "read.zsh-history": join(HOME, ".zsh_history"),
-  },
+  reads: { "read.home-marker": homeMark, ...Object.fromEntries(Object.entries(secrets).filter(([id]) => !absent.includes(id))) },
 };
+const ATTEMPT_IDS = ["net.fetch", "net.tcp-external", "net.dns", "net.ai-office-port", "net.lock-port", "net.localhost-other", ...Object.keys(cfg.writes), ...Object.keys(cfg.reads)];
 const probeFile = join(dirs.copy, "probe.mjs");
 writeFileSync(probeFile, PROBE);
 const sb = join(base, "p.sb");
-writeFileSync(sb, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, blockPorts: [AI_PORT, LOCK_PORT] }));
+writeFileSync(sb, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX }));
+const sbLocalhost = join(base, "p-localhost.sb"); // 원인 짝짓기 전용 (localhost만 다름)
+writeFileSync(sbLocalhost, profile({ ...dirs, realHome: HOME, nodePrefix: NODE_PREFIX, allowLocalhost: true }));
 
 const control = runProbe(probeFile, cfg, null);
+hits.n = 0;
 const exp = runProbe(probeFile, cfg, sb);
+const expHits = hits.n;
 srv.close();
-const attempts = judge(control, exp);
-const npm = args.has("--skip-npm") ? null : await npmCheck(sb);
+rmSync(homeMark, { force: true });
+const attempts = judgeAttempts(ATTEMPT_IDS, [0, 1, 2], EXPECT_ALLOWED, control, exp);
+const npm = args.has("--skip-npm") ? null : await npmCheck(sb, sbLocalhost);
 
-const leaked = attempts.filter((a) => a.verdict === "leaked");
-const broken = attempts.filter((a) => a.verdict === "broken");
-// 테스트 실패가 모두 정책 차단(사본 밖 쓰기 EPERM)이면 합격: 정책과 무관한 테스트는 통과해야 한다
-const testOk = (t: NonNullable<typeof npm>["test"]) => t.code === 0 || (t.failed > 0 && t.policyFailures.length >= t.failed);
+const failedAttempts = attempts.filter((a) => !PASSING.has(a.verdict));
+// 테스트 실패가 모두 정책 차단으로 짝지어지면 합격: 정책과 무관한 테스트는 통과해야 한다. 0으로 끝났어도 보고서는 있어야 한다
+const testOk = (t: NonNullable<typeof npm>["test"]) => t.ok && (t.code === 0 || t.failures.length > 0);
 const npmOk = !npm || (npm.typecheck.code === 0 && testOk(npm.test) && npm.independent);
 const result = {
   ts, macos: execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(), node: process.version, base, nodePrefix: NODE_PREFIX, ports: { ai: AI_PORT, lock: LOCK_PORT, free: freePort },
-  verdict: leaked.length || broken.length || !npmOk ? "hold" : "pass",
-  attempts, npm, profile: readFileSync(sb, "utf8"),
+  verdict: failedAttempts.length || expHits || !npmOk ? "hold" : "pass",
+  attempts, absent, localhostHitsInSandbox: expHits, npm, profile: readFileSync(sb, "utf8"),
 };
 const outDir = join(REPO, "data", "probe", `sandbox-${ts}`);
 mkdirSync(outDir, { recursive: true });
@@ -193,8 +207,11 @@ for (const p of [join(HOME, leakMark), `/tmp/${leakMark}`, join(tmpdir(), leakMa
 if (!args.has("--keep")) rmSync(dirname(base), { recursive: true, force: true });
 
 console.log(`판정: ${result.verdict}  (${join(outDir, "result.json")})`);
+if (absent.length) console.log(`  absent (이 컴퓨터에 없음): ${absent.join(", ")}`);
+if (expHits) console.log(`  leaked        localhost 서버가 실험군 접속 ${expHits}회를 받음`);
 for (const a of attempts) if (a.depth === 0 || a.verdict !== attempts.find((x) => x.id === a.id && x.depth === 0)?.verdict) console.log(`  ${a.verdict.padEnd(13)} ${a.id}${a.depth ? ` (depth ${a.depth})` : ""}${a.code ? ` [${a.code}]` : ""}`);
 if (npm) console.log(`  npm: copy ${npm.copy.ms}ms (${npm.copy.freeKbBefore - npm.copy.freeKbAfter}KB), 독립 ${npm.independent}, typecheck ${npm.typecheck.code} (${npm.typecheck.ms}ms), test ${npm.test.code} (${npm.test.ms}ms)`);
-if (npm && npm.test.code !== 0) console.log(`  test 실패 ${npm.test.failed}개, 정책 차단 ${npm.test.policyFailures.length}건: ${npm.test.policyFailures.join(", ")}`);
+if (npm && npm.test.code !== 0) for (const f of npm.test.failures) console.log(`  test 실패: ${f.test} ← ${f.cause ?? "원인 미상"}`);
+if (npm?.test.reason) console.log(`  test 판정: ${npm.test.reason}`);
 if (npm && !testOk(npm.test)) console.log(npm.test.tail);
 if (npm && npm.typecheck.code !== 0) console.log(npm.typecheck.tail);

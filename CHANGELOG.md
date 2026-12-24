@@ -7,6 +7,9 @@
 - **P3 PR2 선행 실측: `sandbox-exec` 테스트 격리**
   PR2(서버가 승인된 npm 테스트를 실행)는 격리가 실측으로 확인돼야 진행하기로 했다(사용자 결정 2026-12-23). `scripts/probe-sandbox.ts`는 프로필(`p.sb`)과 시도 스크립트(`probe.mjs`)를 만들어 대조군·실험군을 같은 시도로 돌리고, 대조군에서 성공한 시도만 판정한다. 결과는 `data/probe/sandbox-<ts>/result.json`이다. 외부망·DNS·4317·잠금 포트·사본 밖 쓰기·홈 비밀 파일 열기는 자식·손자 프로세스까지 모두 막혔다. 다른 localhost 포트와 사본·임시 HOME·TMPDIR 쓰기는 됐다. 사본이 HOME 아래여도 뒤 규칙 우선으로 읽기가 열려서 저장 루트를 옮기지 않아도 된다. comm 사본에서 `typecheck`는 통과했다. `test`는 `/tmp`에 직접 쓰는 2개만 정책대로 실패했다. 사용자 결정으로 `/tmp` 차단은 유지하고, 합격 기준을 "정책과 무관한 테스트는 통과"로 바꿨다(실패가 모두 사본 밖 EPERM이면 합격). 재실측 판정은 pass다. `node_modules` clonefile 복사는 1.7초, 복제 독립성도 확인했다.
 
+- **probe-sandbox 판정기 수정: 판정 불가·누락 불합격, localhost 전체 차단, 테스트별 원인 짝짓기 (P3 PR2a 선행)**
+  지난 `pass`는 판정기 결함 위에서 나온 결과였다. 대조군에서도 실패한 시도(`indeterminate`, 이번엔 `~/.aws/credentials`가 없어서)를 통과시켰다. 결과가 없는 시도는 아예 판정하지 않았다. 테스트 합격은 "실패 수 ≤ 파일 EPERM 건수"였다. 이제 판정은 `scripts/probe/sandbox.ts`(순수 함수, `test/probe/sandbox.test.ts`)에서 한다. 기대 시도 목록 기준으로 `missing`을 잡고, `blocked`·`allowed` 외에는 모두 불합격이다. 이 컴퓨터에 없는 비밀 파일은 시도에서 빼고 `absent`로 기록한다. 대신 HOME 표식 파일을 만들어 HOME 읽기 차단을 반드시 한 번은 대조한다. 프로필은 PR2a 결정대로 localhost를 전체 차단한다. 실험군이 로컬 서버에 닿은 횟수도 0이어야 한다. 테스트 실패는 vitest JSON 보고서로 테스트마다 원인을 짝짓는다. 원인은 사본 밖 경로 EPERM이나 `connect EPERM` 문구다. 문구가 없으면 그 파일만 localhost만 연 프로필로 다시 돌려서, 통과하면 localhost 원인으로 본다. 오류를 `fetch failed`·`unreachable`로 삼키는 코드는 문구에 EPERM이 남지 않았다(실측 19건). 재실측 결과는 pass다. 시도 57개가 모두 기대대로였고, 테스트 실패 21개(localhost 19, `/tmp` 2)가 모두 정책 원인과 짝지어졌다.
+
 ## 2026-12-23
 
 ### 기능 추가
