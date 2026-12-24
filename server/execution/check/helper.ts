@@ -79,6 +79,8 @@ function exited(p: ReturnType<typeof spawn>, events: Record<string, unknown>[], 
 /** 감시자: 테스트 실행 전에 띄운다. 서버가 죽으면 stdin EOF로 스스로 정리한다. detached = 테스트 그룹 kill에 같이 안 죽음 */
 export function startWatcher(bin: string, homeProbe: string, sibProbe: string): Promise<Watcher> {
   const p = spawn(bin, ["watch", homeProbe, sibProbe], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
+  // 감시자가 죽은 직후(exit 처리 전) 쓰면 stdin에서 EPIPE가 난다: 리스너가 없으면 서버가 죽는다(실측). 실패는 종료 코드로 판정
+  p.stdin!.on("error", () => {});
   const events: Record<string, unknown>[] = [];
   const done = exited(p, events); // 상한은 reap() 쪽에서
   return new Promise((res, rej) => {
@@ -89,7 +91,7 @@ export function startWatcher(bin: string, homeProbe: string, sibProbe: string): 
       res({
         pid: p.pid!,
         reap: () => {
-          p.stdin!.end("reap\n");
+          if (p.exitCode === null && p.signalCode === null) p.stdin!.end("reap\n");
           return Promise.race([done, new Promise<ReapResult>((r) => setTimeout(() => { p.kill("SIGKILL"); r({ ok: false, code: null, events }); }, REAP_MS))]);
         },
       });

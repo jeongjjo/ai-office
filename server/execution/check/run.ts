@@ -67,15 +67,23 @@ export async function runCheck(a: { copy: VerifiedCheckCopy; root: string; logPa
     const child = spawn("/usr/bin/sandbox-exec", ["-f", copy.profilePath, process.execPath, npmCli, "run", copy.script], {
       cwd: copy.copy, env: checkEnv({ home: copy.home, tmp: copy.tmp }), detached: true, stdio: ["ignore", "pipe", "pipe"],
     });
-    let reason: "timeout" | "output_limit" | "stopped" | undefined;
+    let reason: "timeout" | "output_limit" | "stopped" | "log_failed" | undefined;
+    let logError: Error | undefined;
     let bytes = 0, truncated = false;
     const killGroup = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* 이미 끝남 */ } };
     const stop = (r: NonNullable<typeof reason>) => { reason ??= r; killGroup(); };
+    // 콜백 예외는 runCheck의 try로 안 잡혀 서버가 죽는다 → 쓰기 실패는 여기서 잡아 실행을 멈추고 unavailable로
     const onData = (d: Buffer) => {
-      if (truncated) return;
+      if (truncated || logError) return;
       const room = limits.outputBytes - bytes;
       const part = d.length > room ? d.subarray(0, room) : d;
-      writeSync(fd, part);
+      try {
+        for (let off = 0; off < part.length; ) off += writeSync(fd, part, off, part.length - off);
+      } catch (e) {
+        logError = e as Error;
+        stop("log_failed");
+        return;
+      }
       bytes += part.length;
       if (d.length > room) { truncated = true; stop("output_limit"); }
     };
@@ -105,8 +113,9 @@ export async function runCheck(a: { copy: VerifiedCheckCopy; root: string; logPa
     child.stderr!.destroy();
     const cleanup = { ...reaped, groupKilled };
     if (end.error) return unavailable(`실행 실패: ${end.error.message}`, cleanup);
+    if (logError) return { ...unavailable(`로그 기록 실패: ${logError.message}`, cleanup), outputBytes: bytes };
 
-    const outcome: CheckOutcome = reason ?? (end.signal ? "signaled" : end.code === 0 ? "passed" : "failed");
+    const outcome: CheckOutcome = (reason === "log_failed" ? undefined : reason) ?? (end.signal ? "signaled" : end.code === 0 ? "passed" : "failed");
     return {
       outcome,
       ...(end.code !== null ? { exitCode: end.code } : {}),

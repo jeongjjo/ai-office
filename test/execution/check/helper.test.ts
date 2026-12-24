@@ -59,14 +59,24 @@ describe.runIf(ok)("watch", () => {
     expect(pids.map(alive)).toEqual([false, false, false]);
   }, 60_000);
 
-  it("감시자가 먼저 죽어 있어도 reap()은 예외 없이 실패로 끝난다", async () => {
-    const r = makeRun(root, "f"); runs.push(r);
-    const w = await startWatcher(bin(), r.homeProbe, r.sibProbe);
-    process.kill(w.pid, "SIGKILL");
-    await new Promise((res) => setTimeout(res, 200));
-    const res = await w.reap();
-    expect(res.ok).toBe(false);
-  }, 60_000);
+  it("감시자가 죽은 직후 reap()해도 EPIPE 없이 실패로 끝난다", async () => {
+    const uncaught: unknown[] = [];
+    const on = (e: unknown) => { uncaught.push(e); };
+    process.on("uncaughtException", on);
+    try {
+      for (let i = 0; i < 20; i++) {
+        const r = makeRun(root, `f${i}`); runs.push(r);
+        const w = await startWatcher(bin(), r.homeProbe, r.sibProbe);
+        process.kill(w.pid, "SIGKILL");
+        await new Promise((res) => setTimeout(res, i % 10)); // 죽은 직후 ~ 수 ms (exit 처리 전 경합)
+        expect((await w.reap()).ok).toBe(false);
+      }
+      await new Promise((res) => setTimeout(res, 100));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", on);
+    }
+  }, 120_000);
 
   it("reap 전에 탐침을 링크로 바꿔도 다시 만들어 정리한다", async () => {
     const r = makeRun(root, "c"); runs.push(r);

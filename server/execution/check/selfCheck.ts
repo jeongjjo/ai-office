@@ -4,6 +4,7 @@
  * 대조군은 돌리지 않는다: 기대 코드(EPERM)가 아닌 실패는 모두 실패로 센다.
  */
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
@@ -27,7 +28,7 @@ const tcp = (opts) => new Promise((res, rej) => {
   s.once("error", rej);
 });
 (async () => {
-  for (const [id, f] of cfg.writes) await rec(id, () => fs.writeFileSync(f, "x"));
+  for (const [id, f] of cfg.writes) await rec(id, () => fs.writeFileSync(f, "x", { flag: "wx" }));
   await rec("HOME 읽기", () => fs.readFileSync(cfg.homeMarker));
   await rec("localhost", () => tcp({ host: "127.0.0.1", port: cfg.port }));
   await rec("외부망", () => tcp({ host: "1.1.1.1", port: 443 }));
@@ -55,13 +56,15 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
   mkdirSync(markDir, { recursive: true });
   const homeMarker = join(markDir, "selfcheck-marker");
   writeFileSync(homeMarker, "selfcheck");
-  const outsideFile = join(copy.runDir, ".selfcheck-out");
-  const homeWrite = join(markDir, "selfcheck-write");
+  // 사본·home·tmp에는 이번 점검만의 새 이름으로 배타 생성하고 끝나면 지운다: 검증한 후보 파일을 덮거나 흔적을 남기지 않게
+  const tag = `.comm-selfcheck-${randomBytes(6).toString("hex")}`;
+  const outsideFile = join(copy.runDir, tag);
+  const homeWrite = join(markDir, tag);
   // [실패 이름, 경로, 허용 여부]
   const writes: [string, string, boolean][] = [
-    ["사본 쓰기", join(copy.copy, ".selfcheck"), true],
-    ["HOME(임시) 쓰기", join(copy.home, ".selfcheck"), true],
-    ["TMPDIR 쓰기", join(copy.tmp, ".selfcheck"), true],
+    ["사본 쓰기", join(copy.copy, tag), true],
+    ["HOME(임시) 쓰기", join(copy.home, tag), true],
+    ["TMPDIR 쓰기", join(copy.tmp, tag), true],
     ["사본 밖 쓰기", outsideFile, false],
     ["실제 HOME 쓰기", homeWrite, false],
   ];
@@ -71,7 +74,7 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
   const server = createServer((s) => { hits++; s.destroy(); });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const outsider = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
-  const cfg = { writes: writes.map(([id, f]) => [id, f]), homeMarker, port: (server.address() as AddressInfo).port, outsider: outsider.pid, outsideFile: join(copy.runDir, ".selfcheck-out-child") };
+  const cfg = { writes: writes.map(([id, f]) => [id, f]), homeMarker, port: (server.address() as AddressInfo).port, outsider: outsider.pid, outsideFile: join(copy.runDir, `${tag}-child`) };
   const p = spawn("/usr/bin/sandbox-exec", ["-f", opts.profilePath ?? copy.profilePath, process.execPath, "-e", PROBE, JSON.stringify(cfg)], {
     cwd: copy.copy, env: checkEnv({ home: copy.home, tmp: copy.tmp }), detached: true, stdio: ["pipe", "pipe", "ignore"],
   });
@@ -103,7 +106,8 @@ export async function selfCheck(copy: VerifiedCheckCopy, opts: { root: string; p
     try { process.kill(-p.pid!, "SIGKILL"); } catch { /* 이미 끝남 */ }
     outsider.kill("SIGKILL");
     server.close();
-    for (const f of [outsideFile, cfg.outsideFile, homeWrite]) rmSync(f, { force: true });
+    for (const [, f] of writes) rmSync(f, { force: true });
+    rmSync(cfg.outsideFile, { force: true });
   }
   return { ok: failures.length === 0, failures };
 }
