@@ -148,15 +148,39 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 
 작업 사본에 코드를 쓰는 권한보다 그 코드를 **실행**하는 권한이 더 위험하다. `npm test`는 수정된 스크립트·의존성 스크립트를 그대로 실행한다.
 
-- **선행 조건: 격리 실측.** 임시 실험 프로젝트에서 `sandbox-exec` 프로필로 외부망·ai-office 포트(4317)·사본 밖 쓰기·홈 비밀 파일 읽기가 막히고, 다른 localhost 포트·자손 프로세스 상속·정상 `typecheck`/`test`가 되는지 잰다(명령은 [토론 결론](discussions/2026-12-23-p3-scope.md) "다음 액션" 3). **실측이 실패하면 서버 테스트 실행은 보류한다**(사용자 결정).
-  - **실측 결과(2026-12-24, macOS 27.2.1 / Node 24.15, `npx tsx scripts/probe-sandbox.ts`)**: 외부망(fetch·직접 TCP·DNS), 4317·저장소 잠금 포트, 사본 밖 쓰기(실제 HOME·`/tmp`·원래 `$TMPDIR`·사본 옆 폴더), 홈 비밀 파일(`~/.ssh`·`~/.codex/auth.json`·`~/.claude/settings.json`·`~/.zsh_history`) 열기가 모두 EPERM이고, 자식(node)·손자(sh→node)까지 같다. 다른 localhost 포트와 사본·임시 HOME·TMPDIR 쓰기는 된다. 사본이 HOME 아래(저장 루트)여도 "HOME 내용 읽기 차단 → 사본·Node 경로만 허용"이 뒤 규칙 우선으로 동작해서 저장 루트를 옮길 필요는 없다. comm 사본(공백 경로, 임시 HOME·TMPDIR)에서 `typecheck`는 통과했다. `test`는 913개 통과, 2개 실패였다. 실패한 2개는 `test/probe/fixture.test.ts`가 일부러 `/tmp`에 직접 쓰는 테스트라 차단 정책대로 막힌 것이다. `node_modules` clonefile 복사는 1.7초에 공간이 거의 들지 않았고, 사본을 고쳐도 원본 해시는 그대로였다. **사용자 결정(2026-12-24)**: `/tmp` 차단은 유지하고, 정책 때문에 생긴 실패는 테스트 실패로 그대로 보여 준다. 합격 기준은 "정책과 무관한 테스트는 통과"로 바꿨다. 스크립트는 실패가 모두 사본 밖 경로의 EPERM일 때 합격으로 본다. 이 기준으로 재실측한 결과는 **pass**다. PR2를 진행한다.
+- **선행 조건: 격리 실측.** 임시 실험 프로젝트에서 `sandbox-exec` 프로필로 외부망·ai-office 포트(4317)·사본 밖 쓰기·홈 비밀 파일 읽기가 막히고, 다른 localhost 포트(→ PR2a에서 차단으로 바뀜)·자손 프로세스 상속·정상 `typecheck`/`test`가 되는지 잰다(명령은 [토론 결론](discussions/2026-12-23-p3-scope.md) "다음 액션" 3). **실측이 실패하면 서버 테스트 실행은 보류한다**(사용자 결정).
+  - **실측 결과(2026-12-24, macOS 27.2.1 / Node 24.15, `npx tsx scripts/probe-sandbox.ts`)**: 외부망(fetch·직접 TCP·DNS), 4317·저장소 잠금 포트, 사본 밖 쓰기(실제 HOME·`/tmp`·원래 `$TMPDIR`·사본 옆 폴더), 홈 비밀 파일(`~/.ssh`·`~/.codex/auth.json`·`~/.claude/settings.json`·`~/.zsh_history`) 열기가 모두 EPERM이고, 자식(node)·손자(sh→node)까지 같다. 다른 localhost 포트와 사본·임시 HOME·TMPDIR 쓰기는 된다(localhost는 PR2a에서 전체 차단으로 바뀜, 아래 "PR2a 확정"). 판정기가 판정 불가를 통과시키는 결함이 있어 이 `pass`는 판정기를 고친 뒤 다시 확인한다. 사본이 HOME 아래(저장 루트)여도 "HOME 내용 읽기 차단 → 사본·Node 경로만 허용"이 뒤 규칙 우선으로 동작해서 저장 루트를 옮길 필요는 없다. comm 사본(공백 경로, 임시 HOME·TMPDIR)에서 `typecheck`는 통과했다. `test`는 913개 통과, 2개 실패였다. 실패한 2개는 `test/probe/fixture.test.ts`가 일부러 `/tmp`에 직접 쓰는 테스트라 차단 정책대로 막힌 것이다. `node_modules` clonefile 복사는 1.7초에 공간이 거의 들지 않았고, 사본을 고쳐도 원본 해시는 그대로였다. **사용자 결정(2026-12-24)**: `/tmp` 차단은 유지하고, 정책 때문에 생긴 실패는 테스트 실패로 그대로 보여 준다. 합격 기준은 "정책과 무관한 테스트는 통과"로 바꿨다. 스크립트는 실패가 모두 사본 밖 경로의 EPERM일 때 합격으로 본다. 이 기준으로 재실측한 결과는 **pass**다. PR2를 진행한다.
   - 프로필 요점: `(allow default)` 위에 쓰기 `deny "/"` 후 사본·임시 HOME·TMPDIR·`/dev/null`·`/dev/fd` allow, HOME `file-read-data` deny 후 사본·Node 접두사 allow(nvm이면 Node가 HOME 아래), 원격 IP·mDNSResponder deny 후 localhost allow, 4317·잠금 포트만 다시 deny. 메타데이터(`file-read-metadata`)는 막지 않아 HOME 아래 파일 존재 여부는 보인다(realpath가 상위 폴더를 lstat해야 해서).
-- 테스트는 AI가 아니라 서버가 돌린다. 구현이 끝난 뒤 사용자가 따로 승인하고, 승인은 `changesHash`와 명령에 묶는다(계획 승인 뒤 scripts가 바뀔 수 있음).
+- 테스트는 AI가 아니라 서버가 돌린다. 구현이 끝난 뒤 사용자가 따로 승인하고, 승인은 `changesHash`와 명령에 묶는다(계획 승인 뒤 scripts가 바뀔 수 있음) — PR2에서 후보 전체·의존성 해시까지로 넓힘, 아래 "PR2 확정").
 - 명령은 루트 npm `typecheck`·`test`만 감지한다. 후보의 실제 스크립트 본문과 `pre`·`post` 훅을 화면에 보여 준다. 자유 명령 입력과 npm 외 도구는 뺀다.
 - 후보와 분리된 일회용 테스트 사본에서 돌린다(생성물이 후보를 오염시키면 변조로 잡힘).
 - `node_modules`는 링크를 보존해 clonefile로 독립 복사하고, 밖을 가리키는 링크는 거부한다. **자동 의존성 설치는 하지 않는다.**
 - env 허용 목록, 5분, 출력 1MiB, 동시 1개, 자손까지 종료.
 - 표시: 새 `*.test.*`·`*.spec.*`는 "테스트 추가". 기존 테스트의 수정·삭제와 설정·헬퍼·mock·scripts·의존성·lockfile의 변경·추가는 "기준 변경"이라 통과해도 기준 테스트 통과로 치지 않는다.
+
+**PR2 확정(2026-12-24, [PR2 토론 결론](discussions/2026-12-24-p3-pr2.md))**
+- 승인은 `changesHash`·명령에 더해 **후보 전체 해시·의존성 해시·격리 정책 버전**에 묶는다. `changesHash`는 바뀐 항목만 덮어 기준·후보를 똑같이 변조하면 못 잡는다. 스크립트 본문·훅·`package.json`·lockfile은 후보 전체 해시가 덮는다.
+- `node_modules`는 원본 W에서 복사한다(baseline엔 없음). 원본에 없거나, lockfile과 맞지 않거나, 일치를 확인할 수 없으면 **실행 차단**(사용자 결정). 의존성을 바꾼 후보는 테스트할 수 없고 경고 확인 후 적용만 된다. 설치 적합성은 lockfile로, 승인 뒤 교체는 복사한 모듈 해시로 확인한다. 후보의 새 `.npmrc`는 실행 거부.
+- 테스트 사본은 `<root>/checks/<id>/<runId>/{copy,home,tmp}`에 실행마다 만들고 끝나면 지운다. 해시·링크·소유 표시(`<runId>/`, 테스트가 못 쓰는 곳)를 검증한 사본만 실행한다(`prepareWorkspace`와 별도 관문). 잔여물은 재시작 때 정리한다.
+- env는 `cliEnv`와 따로 둔다: Node 폴더 + 시스템 PATH, 임시 HOME·TMPDIR·npm 캐시, `CI=1`, npm offline. `NODE_ENV`는 비운다.
+- 세션 상태는 `done` 유지(running이면 재시작 때 interrupted가 돼 적용이 막힘). 전역 실행 자리를 점유해 적용·되돌리기·폐기·삭제와 배제하고, 중지 뒤 자손 정리가 끝날 때까지 점유한다. 재시작 때는 끝나지 않은 실행만 `interrupted`로 닫는다 → `markInterrupted`(status만 봄)로는 안 되므로 **시작 기록 + 잠금 뒤 정리 단계**를 새로 둔다(`deletePending`은 건너뜀). 시작 이벤트를 남기면 끝날 때 `session_end`도 다시 남긴다(화면은 마지막 이벤트로 종료 판단).
+- 결과: `passed`·`failed`·`timeout`·`output_limit`·`unavailable`·`stopped`·`interrupted`·`signaled`. 정책 차단은 `failed`. 로그는 stdout+stderr 합산 1MiB를 `runs/<id>/candidates/a/checks/`에, 화면은 끝 32KB.
+- 기준 변경 판정(경로 NFC+소문자): 새 `*.test.*`·`*.spec.*`는 먼저 "테스트 추가". 기존 테스트 수정·삭제, `package.json`·lockfile·`.npmrc`, `*.config.*`·`tsconfig*.json`·`*.snap`, `test(s)/`·`__tests__/`·`__mocks__/`·`fixtures/`·`scripts/` 하위, 테스트 스크립트가 직접 부르는 파일. 오탐은 받아들이고, 일반 소스 폴더의 헬퍼는 놓칠 수 있다고 화면에 적는다.
+- 격리 자가 점검은 **매 실행 직전** 실제 프로필로 허용·차단을 확인한다. 실패·판정 불가면 테스트 실행만 끈다(503).
+- **추가 실측이 선행 조건**: 5173(Vite가 `/api/`를 서버로 넘김), unix 소켓, `open`·`launchctl`, 외부 프로세스 signal, 새 세션으로 분리된 자손 종료, 새 env에서 `typecheck`·`test`. **하나라도 막지 못하면 테스트 실행을 보류**한다(사용자 결정). localhost는 포트 구분 없이 전체 차단한다(아래 "PR2a 확정"). 프로필 생성은 `server/`로 옮긴다.
+- 미테스트 확인 면제는 감지된 스크립트(`typecheck`·`test`)가 모두 통과하고 기준 변경이 없을 때만이다. **`typecheck`만 통과는 면제 아님**(사용자 결정). 이전에 통과했어도 최신 결과가 실패면 적용 때 별도 확인을 요구한다.
+- PR 분할: **2a** 추가 실측·사본·env·실행기·결과 분류(API 없음), **2b** 승인 해시·상태·재시작 처리·API·화면·적용 화면 연동.
+
+**PR2a 확정(2026-12-24, [PR2a 토론 결론](discussions/2026-12-24-p3-pr2a.md))**
+- **localhost 전체 차단, 예외 없음.** 바뀐 Vite 포트·별도 프록시·실행 중 새로 연 포트를 일부 포트 차단으로는 못 막는다(SBPL host는 `*`·`localhost`만). `inject` 테스트는 되지만 실제 TCP로 listen·접속하는 테스트는 실패한다 → **수용**(사용자 결정). comm-work의 `test`는 계속 `failed`라 적용 때마다 미테스트 확인이 필요하다.
+- 프로필은 `(deny default)`부터 실험하고, Node·npm이 안 돌면 `(allow default)` + 범주별 deny로 바꿔 전체 재검증한다.
+- 자손 종료: 그룹 kill + 샌드박스 밖 **C 도우미**(감시자 겸용). 비공개 API `sandbox_check`로 "이 runId의 `home`에 쓸 수 있고 옆은 못 쓰는" 프로세스를 자손으로 보고(가설, 실측 대상) STOP → 시작 시각 대조 → KILL. `자손`·`무관`·`판정 불가`로 나누고 판정 불가가 하나라도 있으면 정리 실패. 서버 파이프가 끊기면 도우미가 정리한다. **C 도우미 실측 허용**(사용자 결정, Xcode 명령줄 도구 필요). 빌드·배포 방식은 PR2a 계획에서 정한다.
+- 정리 실패: 실행 자리·사본 유지, 재실행 거부, `passed`여도 통과로 치지 않음. 중지를 다시 누르면 재시도, 재시작 뒤에도 안 되면 테스트 실행만 막는다.
+- 의존성: npm lockfile v3만. 설치 경로별 이름·버전·resolved·integrity, 실제 패키지 이름·버전, 후보 `package.json`↔lockfile 루트를 대조한다. 누락은 현재 플랫폼에 해당 없는 `optional`만 허용. `.package-lock.json` 없음·workspaces·link·목록 밖 패키지는 차단. 승인 뒤 교체는 모듈 전체 해시(워커에서 계산, `.vite`·`.cache` 제외)로 잡는다.
+- 기록: `checks_start` 이벤트를 저장한 뒤 실행하고(JSON은 로그용), 종료는 `finishRequested(done, [checks_end])`로 한 번에 쓴다(`end()`는 저장 실패 시 세션을 failed로 바꿔 적용을 막으므로 안 씀). 화면은 202를 받으면 SSE를 다시 연다. 재시작 정리는 잠금·기존 정리 뒤 listen 전: `deletePending` 제외 → 잔존 프로세스 종료 → 사본 삭제 → 미종료 runId만 `interrupted`.
+- 모듈: `checkDeps`(차단 → 409) · `prepareCheckCopy`(위조 불가 `VerifiedCheckCopy`) · `selfCheck`(실패 → 503) · `runCheck`.
+- 실측 판정기 수정이 먼저다: 판정 불가·누락은 불합격, `connect EPERM`도 정책 실패로 세고 실패 테스트별로 원인을 짝짓는다, HOME 임시 표식 파일로 읽기 차단을 대조한다. 실측 순서와 기대값은 토론 결론의 체크리스트. C 도우미나 탈출 경로 실측이 실패하면 PR2a 보류.
+- PR3 메모: 정책 차단 실패도 `failed`라 PR3 대상이 된다. `policyHint`가 있는 실패를 PR3에서 어떻게 다룰지는 PR3에서 정한다.
 
 ### 6.1 수정 1회 (P3 PR3)
 
@@ -191,6 +215,9 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 | `POST /api/sessions/:id/apply` `{ changesHash, confirmOutOfPlan?, confirmUntested }` | 원본 적용 (판정·절차 §5) → `{ applied, skipped }`. 400: changesHash 없음, 미테스트 확인 없음, 계획 밖 변경이 있는데 확인 없음. 409: `{ error, conflicts }` 사전 충돌·사본 변조(쓰기 0회, 기록 없음), changesHash 불일치, 이미 적용(journal `done`), 끝나지 않은 journal(`started`·`reverting`), 진행 중·삭제 중. 500: `{ error, path }` 쓰는 중 멈춤(원본 일부가 바뀌었을 수 있음, `apply_end ok:false` 기록, 되돌리기 안내) |
 | `POST /api/sessions/:id/revert` | 이번에 쓴 파일 중 아직 C인 것만 B로 → `{ restored, kept: {path, reason}[], baselineTampered: string[] }`. 다시 실행해도 결과가 같다. 409: 적용 기록 없음·이미 되돌림·진행 중 |
 | `DELETE /api/sessions/:id` (추가 규칙) | journal이 `started`·`reverting`이면 409(복구 자료 보호) |
+| `GET /api/sessions/:id/checks/preview` | (P3 PR2) 감지한 스크립트별 pre 훅·본문·post 훅, `checkHash`, 의존성 상태, 기준 변경 경로, 실행 제한. 404 없음, 409 상태 |
+| `POST /api/sessions/:id/checks` `{ script, checkHash }` | (P3 PR2) 비동기 시작 → 202 `{ runId }`. 400 입력, 404 없음, 409 상태·해시 충돌·의존성 차단·적용한 세션·진행 중·삭제 중, 503 격리 자가 점검 실패. 중지는 기존 `/stop` |
+| `GET /api/sessions/:id/checks/:runId/log` | (P3 PR2) 저장된 출력(끝 32KB 화면용) |
 | `POST /api/sessions/:id/discard` | 사본만 삭제(소유 표시 확인), `runs/<id>` 보존. 409: 진행 중·승인 대기·이미 폐기. 500: 소유 표시 불일치(경로 표시) |
 
 정책·상태 예외(`StaleApprovalError`·`PolicyError`·`CandidateRejectedError`·`InvalidTransitionError`·`ExecStateError`)는 409다. 실행 세션에 후속 질문·재시도는 409, 결론 요청·지시·다음 라운드는 거부한다.
@@ -205,10 +232,10 @@ SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_en
 - `review_end { candidate, changesHash, ok, text?, partial? }`
 - `apply_end { candidate, changesHash, ok, applied?, skipped?, error?, path? }` (P3 PR1, ok false = 쓰는 중 멈춤)
 - `revert_end { candidate, restored, kept, baselineTampered }` (P3 PR1)
-- `checks_end` (P3 PR2, 필드는 PR2 계획에서 정한다)
+- `checks_end { runId, candidate, changesHash, checkHash, script, outcome, exitCode?, signal?, durationMs, outputBytes, truncated, baselineChanged[], policyHint? }` (P3 PR2, 시작 기록 형식은 PR2 계획에서 정한다)
 - `ChangesView.apply?: { state: started·done·reverting·reverted, files: {path, now: applied·base·changed·unknown}[] }`: journal 파일 목록 + 지금 원본 해시 판정(재시작 뒤 표시, 자동 복원 없음)
 
-외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, apply-journal.json, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
+외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, apply-journal.json, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`, 테스트 사본 `<root>/checks/<id>/`(P3 PR2)를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
 
 `changes.patch`는 프로젝트 루트에서 `git apply`로 적용한다(프로젝트가 git 저장소의 하위 폴더면 저장소 루트에서 `git apply --directory=<하위 폴더>`). 바이너리·크기 초과·빈 폴더·폴더 권한·파일↔폴더 변경, 원본의 복사 제외 파일과 겹치는 추가, `.git` 안 경로는 빠지고, git이 표현할 수 없는 파일 권한은 내용만 들어간다. 모두 `changes.json`의 `patchSkipped`와 화면에 이유가 남는다. 넣을 변경이 없으면 0바이트다.
 
