@@ -86,6 +86,8 @@ textarea, select, input { font: inherit; padding: 6px 8px; border: 1px solid #cc
 
 main { min-width: 0; overflow: auto; overflow-wrap: anywhere; word-break: keep-all; }
 .chat-log { min-height: 140px; }
+/* 실행 세션: 아래 변경 패널이 있으므로 남는 높이를 채우지 않는다 (채우면 짧은 로그 아래가 빈칸이 됨) */
+.chat-log-exec { flex: 0 1 auto; }
 .msg-body, .result-card { line-height: 1.7; }
 .msg-head, .result-head { flex-wrap: wrap; align-items: center; }
 .msg-head span, .img-blocked { color: #606275; }

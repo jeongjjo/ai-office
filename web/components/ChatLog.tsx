@@ -41,7 +41,7 @@ export function ChatLog(props: { view: SessionView; agents: AgentInfo[] }) {
 
   return (
     <div
-      className="chat-log"
+      className={view.exec ? "chat-log chat-log-exec" : "chat-log"}
       ref={ref}
       onScroll={(e) => {
         const el = e.currentTarget;

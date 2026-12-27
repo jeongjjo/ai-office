@@ -9,6 +9,7 @@
 
 - `web/components/SafeMarkdown.tsx`는 항상 `remark-gfm`을 적용하고 이미지 요청을 차단한다. 표 작성 지침은 `server/orchestrator/prompts.ts`에 있다.
 - `MarkdownCard.tsx`가 발언과 결론의 원문 보기·복사를 담당한다. 각 카드가 상태를 따로 관리하며 `web/App.tsx`의 세션 키가 바뀌면 초기화된다.
+- `.chat-log`는 `flex: 1`로 남는 높이를 채운다. 아래에 패널이 오는 실행 세션은 `chat-log-exec`(`flex: 0 1 auto`)로 끈다(안 끄면 짧은 로그 아래가 빈칸).
 - `ChatLog.tsx`는 채팅 영역과 내부 콘텐츠 크기를 관찰한다. 하단까지 **40px 미만**일 때만 따라가며 메시지 간격은 14px이다.
 - 모바일 사이드바는 네이티브 `dialog`를 사용한다. 화면 전환 기준인 760px은 `web/App.tsx`와 `web/styles.css`에서 함께 관리한다.
 - 검증 범위는 [변경 기록](CHANGELOG.md#회의-화면-개선), 전후 화면은 [screenshots](screenshots/)에서 확인할 수 있다.
