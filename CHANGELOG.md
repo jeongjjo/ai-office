@@ -2,6 +2,11 @@
 
 ## 2026-12-28
 
+### 기능 추가
+
+- **테스트 실패 출력의 격리 정책 힌트(`policyHint`)**
+  실패한 테스트가 코드 문제인지 격리 정책 차단인지 구분할 단서가 없었다. `failed`이고 출력 끝에 `EPERM`·`Operation not permitted`가 있으면 `checks_end.policyHint`를 붙인다(`policyHintOf`). P3 PR3 수정 1회에서 쓸 `readLogTail`도 export했다. 문구 기반 참고 표시라 오류를 삼키는 테스트는 잡지 못한다.
+
 ### 버그 수정
 
 - **실행 세션 화면: 채팅 로그 아래 빈 공간으로 변경 패널이 밀리던 문제**

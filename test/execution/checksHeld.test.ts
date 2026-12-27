@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ reaps: [] as boolean[], cleanupOk: false }));
+const h = vi.hoisted(() => ({ reaps: [] as boolean[], cleanupOk: false, outcome: "passed", tail: "" }));
 vi.mock("../../server/execution/check/copy.ts", async (orig) => ({
   ...(await orig<typeof import("../../server/execution/check/copy.ts")>()),
   prepareCheckCopy: async (i: { runId: string }) => ({ runId: i.runId }),
@@ -12,7 +12,7 @@ vi.mock("../../server/execution/check/copy.ts", async (orig) => ({
 vi.mock("../../server/execution/check/selfCheck.ts", () => ({ selfCheck: async () => ({ ok: true, failures: [] }) }));
 vi.mock("../../server/execution/check/run.ts", async (orig) => ({
   ...(await orig<typeof import("../../server/execution/check/run.ts")>()),
-  runCheck: async () => ({ outcome: "passed", durationMs: 1, outputBytes: 0, truncated: false, tail: "", cleanup: { ok: h.cleanupOk, code: h.cleanupOk ? 0 : 4, events: [], groupKilled: true } }),
+  runCheck: async () => ({ outcome: h.outcome, durationMs: 1, outputBytes: 0, truncated: false, tail: h.tail, cleanup: { ok: h.cleanupOk, code: h.cleanupOk ? 0 : 4, events: [], groupKilled: true } }),
 }));
 vi.mock("../../server/execution/check/stale.ts", async (orig) => ({
   ...(await orig<typeof import("../../server/execution/check/stale.ts")>()),
@@ -34,22 +34,28 @@ beforeEach(() => {
   writeFileSync(join(env.src, "package.json"), JSON.stringify({ name: "p", version: "1.0.0", scripts: { test: "node -e 0" } }));
   writeFileSync(join(env.src, "package-lock.json"), JSON.stringify({ name: "p", version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: "p", version: "1.0.0" } } }));
 });
-afterEach(() => { env.cleanup(); h.cleanupOk = false; });
+afterEach(() => { env.cleanup(); h.cleanupOk = false; h.outcome = "passed"; h.tail = ""; });
+
+/** 승인·구현까지 끝낸 실행 세션 */
+async function implemented() {
+  const claude = new FakeAgent("claude", (input): AgentEvent[] => {
+    if (input.prompt.startsWith(PLAN_PROMPT_PREFIX)) return [{ type: "final", text: PLAN }];
+    if (input.execution?.role === "implementer") writeFileSync(join(input.cwd, "lib", "b.ts"), "3\n");
+    return [{ type: "final", text: "ok" }];
+  });
+  const codex = new FakeAgent("codex", (input): AgentEvent[] => [{ type: "final", text: input.prompt.startsWith(PLAN_PROMPT_PREFIX) ? PLAN : "- 없음" }]);
+  const s = makeManager({ claude, codex }, mkdtempSync(join(tmpdir(), "held-")), { execRoot: env.root });
+  const { id } = await s.manager.startExecution({ requirement: "b", projectDir: env.src, implementer: "claude", reviewer: "codex" });
+  await waitFor(() => s.manager.runningId() === null);
+  const ready = (await s.store.get(id))!.events.find((e) => e.type === "plan_ready") as Extract<StoredEvent, { type: "plan_ready" }>;
+  await s.manager.approve(id, { planHash: ready.planHash, baselineHash: ready.baselineHash });
+  await waitFor(() => s.manager.runningId() === null);
+  return { s, id };
+}
 
 describe.runIf(process.platform === "darwin")("정리 실패로 쥔 자리", () => {
   it("passed여도 통과로 안 치고, 자리를 쥔 채 중지로 재시도 → 성공하면 놓는다", async () => {
-    const claude = new FakeAgent("claude", (input): AgentEvent[] => {
-      if (input.prompt.startsWith(PLAN_PROMPT_PREFIX)) return [{ type: "final", text: PLAN }];
-      if (input.execution?.role === "implementer") writeFileSync(join(input.cwd, "lib", "b.ts"), "3\n");
-      return [{ type: "final", text: "ok" }];
-    });
-    const codex = new FakeAgent("codex", (input): AgentEvent[] => [{ type: "final", text: input.prompt.startsWith(PLAN_PROMPT_PREFIX) ? PLAN : "- 없음" }]);
-    const s = makeManager({ claude, codex }, mkdtempSync(join(tmpdir(), "held-")), { execRoot: env.root });
-    const { id } = await s.manager.startExecution({ requirement: "b", projectDir: env.src, implementer: "claude", reviewer: "codex" });
-    await waitFor(() => s.manager.runningId() === null);
-    const ready = (await s.store.get(id))!.events.find((e) => e.type === "plan_ready") as Extract<StoredEvent, { type: "plan_ready" }>;
-    await s.manager.approve(id, { planHash: ready.planHash, baselineHash: ready.baselineHash });
-    await waitFor(() => s.manager.runningId() === null);
+    const { s, id } = await implemented();
 
     const hash = (await s.manager.checksPreview(id)).scripts[0]!.checkHash!;
     await s.manager.startCheck(id, { script: "test", checkHash: hash });
@@ -73,18 +79,7 @@ describe.runIf(process.platform === "darwin")("정리 실패로 쥔 자리", () 
   // Codex 적대적 리뷰 회귀 (PR #21): 결과 저장이 계속 실패해도 화면이 실행 중에 갇히지 않는다
   it("결과 저장 실패: 메모리에서 unavailable + session_end로 닫고, 다시 실행할 수 있다", async () => {
     h.cleanupOk = true;
-    const claude = new FakeAgent("claude", (input): AgentEvent[] => {
-      if (input.prompt.startsWith(PLAN_PROMPT_PREFIX)) return [{ type: "final", text: PLAN }];
-      if (input.execution?.role === "implementer") writeFileSync(join(input.cwd, "lib", "b.ts"), "3\n");
-      return [{ type: "final", text: "ok" }];
-    });
-    const codex = new FakeAgent("codex", (input): AgentEvent[] => [{ type: "final", text: input.prompt.startsWith(PLAN_PROMPT_PREFIX) ? PLAN : "- 없음" }]);
-    const s = makeManager({ claude, codex }, mkdtempSync(join(tmpdir(), "lost-")), { execRoot: env.root });
-    const { id } = await s.manager.startExecution({ requirement: "b", projectDir: env.src, implementer: "claude", reviewer: "codex" });
-    await waitFor(() => s.manager.runningId() === null);
-    const ready = (await s.store.get(id))!.events.find((e) => e.type === "plan_ready") as Extract<StoredEvent, { type: "plan_ready" }>;
-    await s.manager.approve(id, { planHash: ready.planHash, baselineHash: ready.baselineHash });
-    await waitFor(() => s.manager.runningId() === null);
+    const { s, id } = await implemented();
 
     const hash = (await s.manager.checksPreview(id)).scripts[0]!.checkHash!;
     const finish = vi.spyOn(s.store, "finish").mockRejectedValue(new Error("disk full"));
@@ -101,5 +96,20 @@ describe.runIf(process.platform === "darwin")("정리 실패로 쥔 자리", () 
     await s.manager.startCheck(id, { script: "test", checkHash: hash }); // 자리가 풀려 다시 실행
     await waitFor(() => s.manager.runningId() === null);
     expect((await s.store.get(id))!.events.at(-2)).toMatchObject({ type: "checks_end", outcome: "passed" });
+  });
+
+  it("실패 출력에 EPERM이 있으면 policyHint, 통과면 키가 없다", async () => {
+    h.cleanupOk = true;
+    h.tail = "connect EPERM";
+    const { s, id } = await implemented();
+    const hash = (await s.manager.checksPreview(id)).scripts[0]!.checkHash!;
+    const run = async (outcome: string) => {
+      h.outcome = outcome;
+      await s.manager.startCheck(id, { script: "test", checkHash: hash });
+      await waitFor(() => s.manager.runningId() === null);
+      return (await s.store.get(id))!.events.at(-2)!;
+    };
+    expect(await run("failed")).toMatchObject({ type: "checks_end", policyHint: true });
+    expect(await run("passed")).not.toHaveProperty("policyHint");
   });
 });

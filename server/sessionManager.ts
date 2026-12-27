@@ -22,7 +22,7 @@ import { prepareCheckCopy, removeCheckRun, type VerifiedCheckCopy } from "./exec
 import { selfCheck } from "./execution/check/selfCheck.ts";
 import { DEFAULT_LIMITS, runCheck, type CheckResult } from "./execution/check/run.ts";
 import { reapCheckRun, reapStaleChecks, type StaleResult } from "./execution/check/stale.ts";
-import { checkState, openRuns, type CheckScript } from "./execution/check/status.ts";
+import { checkState, openRuns, policyHintOf, type CheckScript } from "./execution/check/status.ts";
 import { planRetry, type RetryMode } from "./orchestrator/retry.ts";
 
 export class BusyError extends Error {
@@ -550,6 +550,7 @@ export class SessionManager {
     const end: SessionEvent = {
       type: "checks_end", ...a.base, outcome, durationMs: r.durationMs, outputBytes: r.outputBytes, truncated: r.truncated, baselineChanged: a.baselineChanged, cleanupOk: r.cleanup.ok,
       ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), ...(r.signal ? { signal: r.signal } : {}), ...(r.detail ? { detail: r.detail } : {}),
+      ...(outcome === "failed" && policyHintOf(r.tail) ? { policyHint: true as const } : {}),
     };
     // 저장 실패: 한 번 더 시도하고, 그래도 실패하면 메모리에서만 닫는다. 마지막 이벤트가 checks_start로 남으면
     // 화면이 실행 중에 갇혀 SSE 재접속을 반복한다. 메모리 결과는 unavailable(면제 근거 아님), 디스크는 재시작 때 interrupted로 닫힌다

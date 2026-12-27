@@ -6,6 +6,8 @@ import { FakeAgent } from "../../server/agents/fake.ts";
 import { ApplyInputError, ApplyPendingError, ChecksDepsError, ChecksUnavailableError, ExecStateError } from "../../server/sessionManager.ts";
 import { StaleApprovalError } from "../../server/execution/approval.ts";
 import { helperAvailable } from "../../server/execution/check/helper.ts";
+import { readLogTail } from "../../server/execution/check/run.ts";
+import { policyHintOf } from "../../server/execution/check/status.ts";
 import { PLAN_PROMPT_PREFIX } from "../../server/execution/prompts.ts";
 import type { AgentEvent, AgentRunInput, StoredEvent } from "../../server/types.ts";
 import { makeManager, waitFor } from "../server/helpers.ts";
@@ -48,6 +50,23 @@ async function done(s: ReturnType<typeof setup>) {
   return id;
 }
 const ends = async (s: ReturnType<typeof setup>, id: string) => (await s.store.get(id))!.events.filter((e) => e.type === "checks_end");
+
+describe("policyHint와 로그 끝 (P3 PR3)", () => {
+  it("policyHintOf: EPERM·Operation not permitted만", () => {
+    expect(policyHintOf("Error: connect EPERM 127.0.0.1:5173")).toBe(true);
+    expect(policyHintOf("EPERM: operation not permitted, open '/tmp/x'")).toBe(true);
+    expect(policyHintOf("Operation not permitted")).toBe(true);
+    expect(policyHintOf("AssertionError: expected 1 to be 2")).toBe(false);
+    expect(policyHintOf("PERMISSION_EPERMANENT")).toBe(false); // 단어 경계
+  });
+
+  it("readLogTail: 끝 n바이트, 앞의 잘린 UTF-8 조각은 버림", () => {
+    const file = join(env.root, "..", "tail.log");
+    writeFileSync(file, "가나다");
+    expect(readLogTail(file, 4)).toBe("다");
+    expect(readLogTail(file, 100)).toBe("가나다");
+  });
+});
 
 describe("테스트 실행 상태 (P3 PR2b)", () => {
   it("미리보기: 스크립트·훅·checkHash, 미테스트, 해시가 다르면 시작 거부", async () => {

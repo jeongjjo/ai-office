@@ -43,6 +43,11 @@ function tailOf(fd: number, n: number): string {
   return buf.subarray(i).toString("utf8");
 }
 
+export function readLogTail(path: string, bytes: number): string {
+  const fd = openSync(path, "r");
+  try { return tailOf(fd, bytes); } finally { closeSync(fd); }
+}
+
 const NO_CLEANUP: CheckResult["cleanup"] = { ok: true, code: null, events: [], groupKilled: true };
 
 /** npmCli: 테스트용 (npm이 없는 환경 재현) */

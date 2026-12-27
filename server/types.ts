@@ -107,8 +107,8 @@ export type SessionEvent =
   | { type: "revert_end"; candidate: string; restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
   /** 테스트 실행 시작 (P3 PR2b). 세션 상태는 done 그대로 append(reopen 안 함): running이면 재시작 때 interrupted가 돼 적용이 막힌다 */
   | { type: "checks_start"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test" }
-  /** 테스트 실행 끝. finishRequested(done, [checks_end])로 session_end와 같은 쓰기. cleanupOk false = 자손 정리 실패(passed여도 통과로 안 침) */
-  | { type: "checks_end"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test"; outcome: "passed" | "failed" | "timeout" | "output_limit" | "unavailable" | "stopped" | "interrupted" | "signaled"; exitCode?: number; signal?: string; durationMs: number; outputBytes: number; truncated: boolean; baselineChanged: string[]; cleanupOk: boolean; detail?: string }
+  /** 테스트 실행 끝. finishRequested(done, [checks_end])로 session_end와 같은 쓰기. cleanupOk false = 자손 정리 실패(passed여도 통과로 안 침). policyHint = 실패 출력에 격리 정책 차단 문구 */
+  | { type: "checks_end"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test"; outcome: "passed" | "failed" | "timeout" | "output_limit" | "unavailable" | "stopped" | "interrupted" | "signaled"; exitCode?: number; signal?: string; durationMs: number; outputBytes: number; truncated: boolean; baselineChanged: string[]; cleanupOk: boolean; detail?: string; policyHint?: true }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }

@@ -18,6 +18,9 @@ export type ChecksEnd = Extract<SessionEvent, { type: "checks_end" }>;
 /** 실패로 치는 결과 (중지·중단·실행 불가는 "결과 없음"이라 실패 확인 대상이 아니다) */
 const FAILED = new Set(["failed", "timeout", "output_limit", "signaled"]);
 
+/** 격리 정책 차단으로 보이는 실패 출력. 참고 표시일 뿐이다(오류를 삼키는 테스트는 문구가 안 남는다) */
+export const policyHintOf = (tail: string): boolean => /\bEPERM\b|operation not permitted/i.test(tail);
+
 export interface ScriptInfo { script: CheckScript; body: string; pre?: string; post?: string; checkHash?: string }
 
 export interface CheckState {
