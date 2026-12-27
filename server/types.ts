@@ -245,4 +245,6 @@ export interface ChecksPreview {
   limits: { timeoutMs: number; outputBytes: number };
   /** 실행할 수 없는 이유 (전역 차단·적용한 세션 등). 있으면 시작 버튼을 끈다 */
   blocked?: string;
+  /** 수정 1회 버튼 (a 미리보기에만). scripts = 대상 실패 스크립트, policyHint = 그중 격리 정책 힌트가 있음 */
+  fix?: { eligible: boolean; reason?: string; scripts: ("typecheck" | "test")[]; policyHint: boolean };
 }

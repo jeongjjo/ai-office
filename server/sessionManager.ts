@@ -7,7 +7,7 @@ import { approvePlan, StaleApprovalError, transition } from "./execution/approva
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
 import { removeWorkspace } from "./execution/workspace.ts";
-import { CANDIDATES, type CandidateName, DEFAULT_IMPLEMENT_TIMEOUT_MS, defaultCandidate, isDiscarded, isSavedChanges, isIntegrityList, planOf, readRunJson, runImplementation, runPlanning } from "./execution/flow.ts";
+import { CANDIDATES, type CandidateName, DEFAULT_IMPLEMENT_TIMEOUT_MS, defaultCandidate, isDiscarded, isSavedChanges, isIntegrityList, planOf, readRunJson, runFix, runImplementation, runPlanning } from "./execution/flow.ts";
 import { applyCandidate, readJournal, revertApply, ApplyStoppedError, type RevertResult } from "./execution/apply.ts";
 import { checkApply, ApplyConflictError } from "./execution/applyCheck.ts";
 import { rescanChanges, type Change } from "./execution/changes.ts";
@@ -20,9 +20,9 @@ import { runSession, type RunSessionOptions } from "./orchestrator/runSession.ts
 import { restoreHistory } from "./orchestrator/history.ts";
 import { prepareCheckCopy, removeCheckRun, type VerifiedCheckCopy } from "./execution/check/copy.ts";
 import { selfCheck } from "./execution/check/selfCheck.ts";
-import { DEFAULT_LIMITS, runCheck, type CheckResult } from "./execution/check/run.ts";
+import { DEFAULT_LIMITS, readLogTail, runCheck, TAIL_BYTES, type CheckResult } from "./execution/check/run.ts";
 import { reapCheckRun, reapStaleChecks, type StaleResult } from "./execution/check/stale.ts";
-import { checkState, openRuns, policyHintOf, type CheckScript } from "./execution/check/status.ts";
+import { checkState, detectScripts, fixTargets, openRuns, policyHintOf, type CheckScript } from "./execution/check/status.ts";
 import { planRetry, type RetryMode } from "./orchestrator/retry.ts";
 
 export class BusyError extends Error {
@@ -93,6 +93,7 @@ interface Running {
   execute?: true; // 실행 모드: 결론 요청·지시·다음 라운드를 받지 않는다
   /** 테스트 실행의 자손 정리 실패: 자리·사본을 쥔 채 남는다. 중지(stop)가 정리를 다시 시도한다 */
   heldCheck?: { root: string; runId: string; retrying: boolean };
+  fix?: true; // 수정 1회: 저장 실패로 끝나도 done으로 닫는다 (failed면 applyContext가 a까지 막는다)
   storageFailed: boolean; // 필수 이벤트(발언·질문 등) 저장 실패 → 기록이 빠진 채 done으로 끝내지 않는다 // 서버 종료로 끊긴 경우 (사용자 중지와 구분)
 }
 
@@ -501,7 +502,80 @@ export class SessionManager {
     const { candidateHash: _c, depsHash: _d, ...state } = await this.checksOf(rec, ctx);
     const held = this.running?.id === id ? this.running.heldCheck : undefined;
     const blocked = held ? "자손 정리에 실패했습니다: 중지를 눌러 다시 정리하세요" : this.checkBlockedReason(ctx);
-    return { ...state, limits: DEFAULT_LIMITS, ...(blocked ? { blocked } : {}) };
+    let fix: ChecksPreview["fix"];
+    if (ctx.candidate === "a") {
+      const f = this.fixState(rec, ctx);
+      fix = { eligible: !f.reason, ...(f.reason ? { reason: f.reason } : {}), scripts: f.targets.map((e) => e.script), policyHint: f.targets.some((e) => !!e.policyHint) };
+    }
+    return { ...state, limits: DEFAULT_LIMITS, ...(blocked ? { blocked } : {}), ...(fix ? { fix } : {}) };
+  }
+
+  /** 수정 1회 가능 여부 (startFix·미리보기 공용). ctx = 후보 a */
+  private fixState(rec: SessionRecord, ctx: ReturnType<SessionManager["applyContext"]>) {
+    const targets = fixTargets(rec.events, ctx.changesHash);
+    const j = readJournal(ctx.paths.applyJournal);
+    const reason = rec.events.some((e) => e.type === "fix_start") ? "수정은 한 번만 할 수 있습니다"
+      : ctx.tampered ? "고정 이후 사본이나 변경 기록이 바뀌었습니다"
+      : j && j.state !== "reverted" ? "원본에 적용한 세션은 수정할 수 없습니다 (되돌린 뒤 다시 할 수 있습니다)"
+      : !targets.length ? "0이 아닌 코드로 실패한 테스트가 없습니다"
+      : undefined;
+    return { reason, targets };
+  }
+
+  /**
+   * 수정 1회 (P3 PR3): a의 테스트 실패 로그 끝을 구현자에게 주고 b를 만든다. 세션 상태는 done 그대로(a를 계속 쓸 수 있게).
+   * fix_start를 먼저 저장한다: 2회째 거부와 재시작 정리(recoverFixes)의 근거.
+   */
+  async startFix(id: string, req: { changesHash: string }): Promise<{ id: string }> {
+    const { run, rec, exec } = await this.occupyExecution(id);
+    try {
+      if (rec.events.some((e) => e.type === "fix_start")) throw new ExecStateError("수정은 한 번만 할 수 있습니다");
+      const ctx = this.applyContext(rec, "a");
+      if (req.changesHash !== ctx.changesHash) throw new StaleApprovalError("수정하려는 변경이 고정된 후보 a와 다릅니다 (화면을 새로고침하세요)");
+      const { reason, targets } = this.fixState(rec, ctx);
+      if (reason) throw new ExecStateError(reason);
+      const p = planOf(rec.events)!; // applyContext가 확인했다
+      const approved = rec.events.findLast((e) => e.type === "approved");
+      if (!approved) throw new ExecStateError("승인 기록이 없습니다");
+      const scripts = detectScripts(ctx.input.workspace);
+      const logDir = join(ctx.paths.candidate("a"), "checks");
+      const failures = targets.map((e) => {
+        let tail: string;
+        try { tail = readLogTail(join(logDir, `${e.runId}.log`), Math.floor(TAIL_BYTES / targets.length)); } catch { tail = "(출력 기록을 읽지 못했습니다)"; }
+        return { script: e.script, body: scripts.find((s) => s.script === e.script)?.body ?? "", tail, policyHint: !!e.policyHint };
+      });
+      await this.record(run, {
+        type: "fix_start", candidate: "b", from: "a", fromChangesHash: ctx.changesHash,
+        scripts: targets.map((e) => e.script), runIds: targets.map((e) => e.runId), policyHint: targets.some((e) => !!e.policyHint),
+      });
+      run.fix = true;
+      const { adapters, configs } = this.adaptersAndConfigs();
+      this.launch(run, (io) =>
+        runFix({
+          id, root: exec.root, projectDir: exec.projectDir, requirement: exec.requirement ?? rec.meta.topic, ...(exec.conclusion ? { conclusion: exec.conclusion } : {}), participants: rec.meta.participants, adapters, configs,
+          timeoutMs: this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS, implementTimeoutMs: this.deps.implementTimeoutMs ?? DEFAULT_IMPLEMENT_TIMEOUT_MS, plan: p.plan, failures,
+          fix: { root: exec.root, id, source: exec.projectDir, from: "a", to: "b", fromChangesHash: ctx.changesHash, ready: p.ready, plan: p.plan, approvedAt: approved.ts },
+        }, io),
+      );
+      return { id };
+    } catch (e) {
+      this.release(run);
+      throw e;
+    }
+  }
+
+  /** 서버 시작 때 (recoverChecks 뒤): 끝나지 않은 수정(fix_start 뒤 fix_end 없음)을 interrupted로 닫는다. 상태는 그대로(done) */
+  async recoverFixes(): Promise<number> {
+    let n = 0;
+    for (const m of await this.deps.store.list()) {
+      if (m.mode !== "execute" || !m.execution || m.deletePending) continue;
+      const rec = await this.deps.store.get(m.id);
+      const i = rec ? rec.events.findLastIndex((e) => e.type === "fix_start") : -1;
+      if (!rec || i < 0 || rec.events.slice(i).some((e) => e.type === "fix_end")) continue;
+      await this.deps.store.finish(m.id, rec.meta.status, undefined, [{ type: "fix_end", candidate: "b", outcome: "interrupted" }]);
+      n++;
+    }
+    return n;
   }
 
   /**
@@ -722,8 +796,9 @@ export class SessionManager {
       // 저장 실패 여부는 체인 안에서 판정한다: 앞선 이벤트 저장이 아직 끝나지 않았을 수 있다
       run.pipe = run.pipe.then(async () => {
         if (!run.storageFailed) return this.end(run, status, result);
-        await this.note(run, "이벤트 저장 실패: 세션을 실패로 종료합니다");
-        await this.end(run, "failed");
+        await this.note(run, run.fix ? "이벤트 저장 실패: 수정을 멈춥니다 (후보 a는 그대로)" : "이벤트 저장 실패: 세션을 실패로 종료합니다");
+        // 수정 1회는 done으로 닫는다: failed면 applyContext(status done만)가 멀쩡한 a까지 막는다. 빠진 fix_end는 재시작 때 recoverFixes가 닫는다
+        await this.end(run, run.fix ? "done" : "failed");
       });
       await run.pipe;
     };

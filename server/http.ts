@@ -420,6 +420,17 @@ export function buildApp(deps: {
     }
   });
 
+  // 수정 1회 (P3 PR3): 후보 a의 테스트 실패를 b에서 고친다. 화면은 SSE를 다시 연다
+  app.post<{ Params: { id: string }; Body: { changesHash?: unknown } }>("/api/sessions/:id/fix", async (req, reply) => {
+    const changesHash = req.body?.changesHash;
+    if (typeof changesHash !== "string") return reply.code(400).send({ error: "changesHash(화면에 보인 후보 a 값)가 필요합니다" });
+    try {
+      return reply.code(202).send(await manager.startFix(req.params.id, { changesHash }));
+    } catch (e) {
+      return execError(reply, e);
+    }
+  });
+
   app.get<{ Params: { id: string; runId: string } }>("/api/sessions/:id/checks/:runId/log", async (req, reply) => {
     const rec = await store.get(req.params.id);
     const exec = rec?.meta.execution;

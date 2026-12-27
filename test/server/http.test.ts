@@ -819,6 +819,29 @@ describe("실행 모드 HTTP", () => {
     x.env.cleanup();
   });
 
+  it("수정 1회 (P3 PR3): changesHash 없으면 400, 대상 없으면 409, 실패한 a면 202 { id }, 2회째 409", async () => {
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const ready = (await x.store.get(id))!.events.find((e) => e.type === "plan_ready") as any;
+    await post(`/api/sessions/${id}/plan/approve`, { planHash: ready.planHash, baselineHash: ready.baselineHash });
+    await waitFor(() => x.manager.runningId() === null);
+    const hashA = (await app.inject(`/api/sessions/${id}/changes`)).json().changesHash;
+    expect((await post(`/api/sessions/${id}/fix`, {})).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: 1 })).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA })).statusCode).toBe(409); // 실패한 테스트 없음
+    const base = { runId: "r1", candidate: "a", changesHash: hashA, checkHash: "c", script: "test" as const };
+    await x.store.append(id, { type: "checks_start", ...base });
+    await x.store.finish(id, "done", undefined, [{ type: "checks_end", ...base, outcome: "failed", exitCode: 1, durationMs: 1, outputBytes: 0, truncated: false, baselineChanged: [], cleanupOk: true }]);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: "x" })).statusCode).toBe(409);
+    const res = await post(`/api/sessions/${id}/fix`, { changesHash: hashA });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toEqual({ id });
+    await waitFor(() => x.manager.runningId() === null);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA })).statusCode).toBe(409);
+    x.env.cleanup();
+  });
+
   it("낡은 승인 409는 바뀐 경로를 준다, 거부는 stopped", async () => {
     const x = await makeExec();
     const { id } = (await post("/api/sessions", x.body())).json();
