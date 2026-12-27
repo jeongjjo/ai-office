@@ -16,7 +16,14 @@ import { buildImplementPrompt, buildPlanPrompt, buildReviewPrompt, reviewTruncat
 import { executionPaths, readRunJson } from "./storage.ts";
 import { prepareWorkspace } from "./workspace.ts";
 
-export const CANDIDATE = "a";
+export const CANDIDATES = ["a", "b"] as const;
+export type CandidateName = (typeof CANDIDATES)[number];
+
+/** 후보를 고르지 않았을 때: b가 고정됐고 부분이 아니면 b, 아니면 a */
+export function defaultCandidate(events: readonly StoredEvent[]): CandidateName {
+  const b = events.findLast((e) => e.type === "changes_ready" && e.candidate === "b");
+  return b?.type === "changes_ready" && !b.partial ? "b" : "a";
+}
 export const DEFAULT_IMPLEMENT_TIMEOUT_MS = 30 * 60_000;
 /** 발언 라운드 번호: 화면이 단계 이름으로 바꿔 보인다 */
 export const ROUND = { plan: 1, implement: 2, review: 3 } as const;
@@ -86,8 +93,8 @@ export async function runPlanning(c: FlowBase & { workspaceDir: string; topic: s
 }
 
 /** 고정 결과를 외부 기록에 남기고 changes_ready를 낸다 */
-function recordCandidate(c: FlowBase, frozen: FrozenCandidate, expected: string[], emit: FlowIO["emit"], partial: boolean) {
-  const dir = executionPaths(c.root, c.id).candidate(CANDIDATE);
+function recordCandidate(c: FlowBase, frozen: FrozenCandidate, expected: string[], emit: FlowIO["emit"], partial: boolean, candidate: CandidateName) {
+  const dir = executionPaths(c.root, c.id).candidate(candidate);
   mkdirSync(dir, { recursive: true });
   const files = frozen.files.map((f) => ({ ...f, outOfPlan: isOutOfPlan(f.path, expected) }));
   let warning: string | undefined;
@@ -101,7 +108,7 @@ function recordCandidate(c: FlowBase, frozen: FrozenCandidate, expected: string[
   writeFileSync(join(dir, "changes.patch"), frozen.patch); // diff는 표시용이라 git apply가 거부한다
   const count = (t: string) => frozen.changes.filter((x) => x.type === t).length;
   emit({
-    type: "changes_ready", candidate: CANDIDATE, changesHash: frozen.changesHash, added: count("added"), modified: count("modified"), deleted: count("deleted"),
+    type: "changes_ready", candidate, changesHash: frozen.changesHash, added: count("added"), modified: count("modified"), deleted: count("deleted"),
     outOfPlan: files.filter((f) => f.outOfPlan).map((f) => f.path), ...(partial ? { partial: true as const } : {}), ...(warning ? { sourceWarning: warning } : {}),
   });
 }
@@ -112,11 +119,12 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
   const [impl, reviewer] = c.participants as [Participant, Participant];
   const cfg = (id: string) => c.configs.find((x) => x.id === id) ?? { adapter: "unknown" as never };
   const expected = expectedFiles(c.plan);
+  const candidate: CandidateName = "a"; // 첫 구현은 항상 a (b는 수정 1회가 만든다)
   try {
     emit({ type: "phase", phase: "preparing" });
     // 사본 검증 중 원본 변경이면 StaleApprovalError: 구현자는 띄우지 않는다
-    const ws = prepareWorkspace(c.approval, c.plan, c.root, CANDIDATE);
-    emit({ type: "workspace_ready", candidate: CANDIDATE, fileCount: c.approval.copyEntries.filter((e) => e.kind === "file").length });
+    const ws = prepareWorkspace(c.approval, c.plan, c.root, candidate);
+    emit({ type: "workspace_ready", candidate, fileCount: c.approval.copyEntries.filter((e) => e.kind === "file").length });
     if (signal.aborted) return { status: "stopped" };
     emit({ type: "phase", phase: "implementing" });
     emit({ type: "turn_start", slotId: impl.slotId, agentId: impl.agentId, round: ROUND.implement, role: impl.role });
@@ -127,7 +135,7 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     // 성공·실패 모두 지금 사본을 고정해 남긴다 (실패·중지면 부분 diff)
     // 중지·타임아웃이어도 runTurn은 CLI가 끝난 뒤에 돌아온다 → 고정 뒤 쓰기(거짓 변조)가 없다
     const frozen = freezeCandidate(ws);
-    recordCandidate(c, frozen, expected, emit, r.kind !== "ok");
+    recordCandidate(c, frozen, expected, emit, r.kind !== "ok", candidate);
     if (r.kind === "aborted") return { status: "stopped" };
     if (r.kind !== "ok") {
       emit({ type: "error", slotId: impl.slotId, message: `${impl.label}: ${failText(r, c.implementTimeoutMs)} (사본과 부분 diff는 남겨 둠)` });
@@ -143,13 +151,13 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     }).catch((e): TurnResult => ({ kind: "error", message: msg(e) }));
     if (rv.kind === "aborted") return { status: "stopped" };
     if (rv.kind === "ok" && rv.text.trim()) {
-      writeFileSync(join(executionPaths(c.root, c.id).candidate(CANDIDATE), "review.md"), rv.text);
+      writeFileSync(join(executionPaths(c.root, c.id).candidate(candidate), "review.md"), rv.text);
       emit({ type: "turn_end", slotId: reviewer.slotId, round: ROUND.review, text: rv.text });
       // diff가 잘렸거나 파일 diff가 생략됐으면 전체를 본 리뷰가 아니다 → 부분 리뷰 ("지적 없음"으로 보이지 않게)
-      emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: true, text: rv.text, ...(reviewTruncated(frozen.diff) || frozen.files.some((f) => f.omitted) ? { partial: true as const } : {}) });
+      emit({ type: "review_end", candidate, changesHash: frozen.changesHash, ok: true, text: rv.text, ...(reviewTruncated(frozen.diff) || frozen.files.some((f) => f.omitted) ? { partial: true as const } : {}) });
     } else {
       emit({ type: "error", slotId: reviewer.slotId, message: `${reviewer.label}: 검토 실패 — ${rv.kind === "ok" ? "빈 응답" : failText(rv, c.timeoutMs)} (리뷰 없음)` });
-      emit({ type: "review_end", candidate: CANDIDATE, changesHash: frozen.changesHash, ok: false });
+      emit({ type: "review_end", candidate, changesHash: frozen.changesHash, ok: false });
     }
     emit({ type: "phase", phase: "apply_approval" });
     return { status: "done" };
@@ -184,20 +192,20 @@ export const isIntegrityList = (v: unknown) => Array.isArray(v) && v.every((e) =
 export const isDiscarded = (events: readonly StoredEvent[]) => events.some((e) => e.type === "phase" && e.phase === "discarded");
 
 /** GET /changes: 저장된 고정 결과 + 지금 사본 재스캔(변조 판정, 재시작 뒤에도 동작) + 리뷰 상태 */
-export function changesView(meta: SessionMeta, events: readonly StoredEvent[]): ChangesView | null {
+export function changesView(meta: SessionMeta, events: readonly StoredEvent[], candidate: CandidateName = defaultCandidate(events)): ChangesView | null {
   if (!meta.execution) return null;
   const paths = executionPaths(meta.execution.root, meta.id);
-  const file = join(paths.candidate(CANDIDATE), "changes.json");
+  const file = join(paths.candidate(candidate), "changes.json");
   if (!existsSync(file)) return null;
   const saved = readRunJson<{ changesHash: string; files: ChangesView["files"]; partial?: boolean; patchSkipped?: ChangesView["patchSkipped"]; sourceWarning?: string }>(file, isSavedChanges);
-  const wsDir = paths.workspace(CANDIDATE);
+  const wsDir = paths.workspace(candidate);
   const discarded = isDiscarded(events) || !existsSync(wsDir);
   let currentHash: string | undefined;
   if (!discarded) {
     try { currentHash = rescanChangesHash(paths.baseline, wsDir); } catch { currentHash = "unreadable"; }
   }
   const tampered = currentHash !== undefined && currentHash !== saved.changesHash;
-  const review = events.findLast((e) => e.type === "review_end");
+  const review = events.findLast((e) => e.type === "review_end" && e.candidate === candidate);
   let rv: ChangesView["review"] = { status: "none", findings: [], unparsed: [] };
   if (review?.type === "review_end" && review.ok && review.text !== undefined) {
     const parsed = parseReview(review.text);

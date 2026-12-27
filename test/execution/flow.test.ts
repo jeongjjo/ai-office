@@ -711,3 +711,14 @@ describe("원본 적용 (P3 PR1)", () => {
     expect(scanSource(env.src).baselineHash).toBe(before);
   });
 });
+
+describe("후보 선택 (P3 PR3)", () => {
+  it("defaultCandidate: 없으면 a, b 고정이면 b, b가 부분이면 a", async () => {
+    const { defaultCandidate } = await import("../../server/execution/flow.ts");
+    const ready = (candidate: string, partial?: true) => ({ type: "changes_ready", candidate, changesHash: "h", added: 0, modified: 1, deleted: 0, outOfPlan: [], ...(partial ? { partial } : {}), seq: 1, ts: "" }) as StoredEvent;
+    expect(defaultCandidate([])).toBe("a");
+    expect(defaultCandidate([ready("a")])).toBe("a");
+    expect(defaultCandidate([ready("a"), ready("b")])).toBe("b");
+    expect(defaultCandidate([ready("a"), ready("b", true)])).toBe("a");
+  });
+});
