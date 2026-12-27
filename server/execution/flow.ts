@@ -177,7 +177,7 @@ export function planOf(events: readonly StoredEvent[]): { plan: string; ready: E
   return { plan: turn.text, ready: events[i] as Extract<StoredEvent, { type: "plan_ready" }>, approved: events.slice(i).some((e) => e.type === "approved") };
 }
 
-export { readRunJson, RunRecordError } from "./storage.ts";
+export { isIntegrityList, readRunJson, RunRecordError } from "./storage.ts";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const FILE_TYPES = ["added", "modified", "deleted"];
@@ -186,8 +186,6 @@ export const isSavedChanges = (v: unknown) =>
   isObj(v) && typeof v.changesHash === "string" && Array.isArray(v.files) &&
   v.files.every((f) => isObj(f) && typeof f.path === "string" && typeof f.diff === "string" && FILE_TYPES.includes(f.type as string)) &&
   (v.patchSkipped === undefined || (Array.isArray(v.patchSkipped) && v.patchSkipped.every((s) => isObj(s) && typeof s.path === "string" && typeof s.reason === "string")));
-/** integrity.json: 경로·해시가 있는 항목 배열 */
-export const isIntegrityList = (v: unknown) => Array.isArray(v) && v.every((e) => isObj(e) && typeof e.path === "string" && typeof e.hash === "string");
 
 export const isDiscarded = (events: readonly StoredEvent[]) => events.some((e) => e.type === "phase" && e.phase === "discarded");
 

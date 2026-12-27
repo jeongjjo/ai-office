@@ -6,8 +6,9 @@
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { planHashOf, type Approval } from "./approval.ts";
-import { diffEntries, hashEntries, scanSource, scanTree, StaleApprovalError, WORKSPACE_MARKER, type Entry } from "./manifest.ts";
-import { executionPaths, resolveStorageRoot } from "./storage.ts";
+import { rescanChanges } from "./changes.ts";
+import { diffEntries, hashEntries, scanSource, scanTree, StaleApprovalError, WORKSPACE_MARKER, type Entry, type Excluded, type IntegrityEntry } from "./manifest.ts";
+import { executionPaths, isIntegrityList, readRunJson, resolveStorageRoot } from "./storage.ts";
 
 export interface VerifiedWorkspace {
   readonly id: string;
@@ -87,6 +88,49 @@ export function prepareWorkspace(approval: Approval, plan: string, root: string,
   const ws: VerifiedWorkspace = Object.freeze({
     id: approval.id, candidate, dir: realpathSync(dir), snapshotDir: realpathSync(snap), source: approval.source, root: storage,
     approval: Object.freeze({ ...approval }),
+  });
+  VERIFIED.add(ws);
+  return ws;
+}
+
+/**
+ * 수정 후보 사본(P3 PR3): 고정된 a를 검증한 뒤 b로 복사한다. 원본 W는 보지 않는다(바뀌었으면 sourceWarning만, 사용자 결정 2).
+ * a의 재스캔 changesHash가 changes_ready 값과 같아야 한다(기준 스냅샷 변조도 여기서 걸린다). 실패하면 이번에 만든 b만 지운다.
+ */
+export function prepareFixWorkspace(a: {
+  root: string; id: string; source: string; from: "a"; to: "b";
+  fromChangesHash: string; // changes_ready{candidate:"a"}.changesHash
+  ready: { planHash: string; baselineHash: string; excluded: Excluded[] }; // plan_ready
+  plan: string; approvedAt: string;
+}): VerifiedWorkspace {
+  if (planHashOf(a.plan) !== a.ready.planHash) throw new StaleApprovalError("승인된 계획과 다르다");
+  const storage = resolveStorageRoot({ root: a.root }, a.source);
+  const paths = executionPaths(storage, a.id);
+  const from = paths.workspace(a.from);
+  const dir = paths.workspace(a.to);
+  const snap = paths.baseline;
+  const check = (d: string, what: string) => {
+    if (rescanChanges(snap, d).changesHash !== a.fromChangesHash) throw new StaleApprovalError(`${what}가 고정 이후 바뀌었다`);
+  };
+  check(from, `후보 ${a.from}`);
+  mkdirSync(dir); // 이미 있으면 EEXIST: 재사용하지 않고 남의 b도 지우지 않는다
+  let approval: Approval;
+  try {
+    copyTree(from, dir, scanTree(from).filter((e) => e.path !== WORKSPACE_MARKER));
+    const marker: WorkspaceMarker = { id: a.id, candidate: a.to, createdAt: new Date().toISOString() };
+    writeFileSync(join(dir, WORKSPACE_MARKER), JSON.stringify(marker), { flag: "wx" });
+    check(dir, `후보 ${a.to} 사본`);
+    const copyEntries = scanTree(snap);
+    approval = {
+      id: a.id, source: a.source, planHash: a.ready.planHash, baselineHash: a.ready.baselineHash, copyHash: hashEntries(copyEntries), copyEntries,
+      integrityEntries: readRunJson<IntegrityEntry[]>(paths.integrity, isIntegrityList), excluded: a.ready.excluded, approvedAt: a.approvedAt,
+    };
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+  const ws: VerifiedWorkspace = Object.freeze({
+    id: a.id, candidate: a.to, dir: realpathSync(dir), snapshotDir: realpathSync(snap), source: a.source, root: storage, approval: Object.freeze(approval),
   });
   VERIFIED.add(ws);
   return ws;

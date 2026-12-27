@@ -78,6 +78,10 @@ export function executionPaths(root: string, id: string) {
 /** 실행 기록 파일(runs/<id>의 JSON)을 읽지 못함 → HTTP 500 + 파일 이름 (다른 저장 실패와 구분) */
 export class RunRecordError extends Error {}
 
+/** integrity.json: 경로·해시가 있는 항목 배열 */
+export const isIntegrityList = (v: unknown) =>
+  Array.isArray(v) && v.every((e) => typeof e === "object" && e !== null && typeof e.path === "string" && typeof e.hash === "string");
+
 /** 실행 기록 JSON 읽기: 없음·손상·구조 불일치(check 실패)를 파일 이름이 든 RunRecordError로 */
 export function readRunJson<T>(file: string, check: (v: unknown) => boolean): T {
   const fail = (why: string) => new RunRecordError(`실행 기록 ${basename(file)}을 읽지 못했습니다 (${why}) — 다시 계획하세요`);
