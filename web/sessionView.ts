@@ -223,5 +223,9 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
     }
     case "checks_end":
       return { ...base, exec: { ...v.exec, checkRun: undefined, applySeq: e.seq } };
+    // 수정 1회 화면 표시는 아직 없음 (P3 PR3 화면 작업에서)
+    case "fix_start":
+    case "fix_end":
+      return base;
   }
 }

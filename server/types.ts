@@ -86,7 +86,7 @@ export type Agreement = { agreed: boolean; issue?: string };
 export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted" | "awaiting_approval";
 
 /** 실행 모드 단계 (server/execution/approval.ts ExecState와 같은 값) */
-export type ExecPhase = "planning" | "plan_approval" | "preparing" | "implementing" | "reviewing" | "apply_approval" | "discarded" | "failed";
+export type ExecPhase = "planning" | "plan_approval" | "preparing" | "implementing" | "reviewing" | "fixing" | "apply_approval" | "discarded" | "failed";
 export interface ExecFile { path: string; type: "added" | "modified" | "deleted"; diff: string; outOfPlan: boolean }
 
 export type SessionEvent =
@@ -109,6 +109,10 @@ export type SessionEvent =
   | { type: "checks_start"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test" }
   /** 테스트 실행 끝. finishRequested(done, [checks_end])로 session_end와 같은 쓰기. cleanupOk false = 자손 정리 실패(passed여도 통과로 안 침). policyHint = 실패 출력에 격리 정책 차단 문구 */
   | { type: "checks_end"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test"; outcome: "passed" | "failed" | "timeout" | "output_limit" | "unavailable" | "stopped" | "interrupted" | "signaled"; exitCode?: number; signal?: string; durationMs: number; outputBytes: number; truncated: boolean; baselineChanged: string[]; cleanupOk: boolean; detail?: string; policyHint?: true }
+  /** 수정 1회 시작 (P3 PR3): 후보 a의 테스트 실패를 b에서 고친다. 세션 상태는 done 그대로. 세션당 한 번(결과와 무관) */
+  | { type: "fix_start"; candidate: "b"; from: "a"; fromChangesHash: string; scripts: ("typecheck" | "test")[]; runIds: string[]; policyHint: boolean }
+  /** 수정 끝. done = b 고정·재검토까지 (검토 실패여도 done). changesHash = 고정한 b */
+  | { type: "fix_end"; candidate: "b"; outcome: "done" | "failed" | "stopped" | "interrupted"; changesHash?: string; error?: string }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }

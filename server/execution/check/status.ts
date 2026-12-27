@@ -92,6 +92,12 @@ export function latestEnds(events: SessionEvent[], candidate: string, changesHas
   return out;
 }
 
+/** 수정 1회 대상: 후보 a의 이 변경에서 최신 결과가 진짜 실패(0 아닌 종료 코드, 정리 성공)인 스크립트. timeout·signaled 등은 제외 */
+export function fixTargets(events: SessionEvent[], changesHash: string): ChecksEnd[] {
+  const latest = latestEnds(events, "a", changesHash);
+  return CHECK_SCRIPTS.flatMap((s) => { const e = latest[s]; return e && e.outcome === "failed" && typeof e.exitCode === "number" && e.exitCode !== 0 && e.cleanupOk ? [e] : []; });
+}
+
 /** 끝나지 않은 실행(checks_start 뒤 같은 runId의 checks_end 없음) */
 export function openRuns(events: SessionEvent[]): Extract<SessionEvent, { type: "checks_start" }>[] {
   const ended = new Set(events.flatMap((e) => (e.type === "checks_end" ? [e.runId] : [])));

@@ -57,13 +57,14 @@ export function assertReview(review: { changesHash: string }, ws: VerifiedWorksp
 export type ExecState = ExecPhase;
 export type ExecEvent = "plan_ready" | "approve" | "reject" | "workspace_ready" | "implemented" | "reviewed" | "fail" | "inspect" | "discard";
 
-// 수정 단계(fixing) 없음: 자동 수정은 범위 밖. 적용(applying)은 P3
+// 수정(fixing)은 전이를 쓰지 않는다: fix_start·fix_end 이벤트로 판정 (P3 PR3). 적용(applying)은 P3
 const TRANSITIONS: Record<ExecState, Partial<Record<ExecEvent, ExecState>>> = {
   planning: { plan_ready: "plan_approval", fail: "failed" },
   plan_approval: { approve: "preparing", reject: "discarded" },
   preparing: { workspace_ready: "implementing", fail: "failed" },
   implementing: { implemented: "reviewing", fail: "failed" },
   reviewing: { reviewed: "apply_approval", fail: "failed" },
+  fixing: {},
   apply_approval: { discard: "discarded" },
   failed: { inspect: "apply_approval", discard: "discarded" }, // 부분 diff 검토
   discarded: {},

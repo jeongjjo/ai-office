@@ -12,9 +12,9 @@ import { readApplyState } from "./apply.ts";
 import { freezeCandidate, rescanChangesHash, sourceWarning, type FrozenCandidate } from "./changes.ts";
 import { scanSource } from "./manifest.ts";
 import { buildRoleInput, parseReview } from "./policy.ts";
-import { buildImplementPrompt, buildPlanPrompt, buildReviewPrompt, reviewTruncated, expectedFiles, IMPLEMENTER_SYSTEM, isOutOfPlan, missingSections, PLANNER_SYSTEM, REVIEWER_SYSTEM } from "./prompts.ts";
+import { buildFixPrompt, buildImplementPrompt, buildPlanPrompt, buildReviewPrompt, reviewTruncated, expectedFiles, IMPLEMENTER_SYSTEM, isOutOfPlan, missingSections, PLANNER_SYSTEM, REVIEWER_SYSTEM } from "./prompts.ts";
 import { executionPaths, readRunJson } from "./storage.ts";
-import { prepareWorkspace } from "./workspace.ts";
+import { prepareFixWorkspace, prepareWorkspace } from "./workspace.ts";
 
 export const CANDIDATES = ["a", "b"] as const;
 export type CandidateName = (typeof CANDIDATES)[number];
@@ -26,7 +26,7 @@ export function defaultCandidate(events: readonly StoredEvent[]): CandidateName 
 }
 export const DEFAULT_IMPLEMENT_TIMEOUT_MS = 30 * 60_000;
 /** 발언 라운드 번호: 화면이 단계 이름으로 바꿔 보인다 */
-export const ROUND = { plan: 1, implement: 2, review: 3 } as const;
+export const ROUND = { plan: 1, implement: 2, review: 3, fix: 4, fixReview: 5 } as const;
 
 export interface FlowIO { signal: AbortSignal; emit: (e: SessionEvent) => void }
 interface FlowBase {
@@ -116,8 +116,7 @@ function recordCandidate(c: FlowBase, frozen: FrozenCandidate, expected: string[
 /** 승인 뒤: 사본 → 구현 → 고정 → 검토. 검토 실패는 done + review_end(ok:false) */
 export async function runImplementation(c: FlowBase & { approval: Approval; plan: string; implementTimeoutMs: number }, io: FlowIO): Promise<Result> {
   const { emit, signal } = io;
-  const [impl, reviewer] = c.participants as [Participant, Participant];
-  const cfg = (id: string) => c.configs.find((x) => x.id === id) ?? { adapter: "unknown" as never };
+  const [impl] = c.participants as [Participant];
   const expected = expectedFiles(c.plan);
   const candidate: CandidateName = "a"; // 첫 구현은 항상 a (b는 수정 1회가 만든다)
   try {
@@ -130,7 +129,7 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     emit({ type: "turn_start", slotId: impl.slotId, agentId: impl.agentId, round: ROUND.implement, role: impl.role });
     const r = await runTurn({
       adapter: c.adapters[impl.agentId], agentId: impl.agentId, slotId: impl.slotId, signal, timeoutMs: c.implementTimeoutMs, emit,
-      input: (s) => buildRoleInput({ role: "implementer", agent: cfg(impl.agentId), prompt: buildImplementPrompt(c.requirement, c.plan, c.conclusion), systemPrompt: IMPLEMENTER_SYSTEM, signal: s, workspace: ws }),
+      input: (s) => buildRoleInput({ role: "implementer", agent: cfgOf(c, impl.agentId), prompt: buildImplementPrompt(c.requirement, c.plan, c.conclusion), systemPrompt: IMPLEMENTER_SYSTEM, signal: s, workspace: ws }),
     });
     // 성공·실패 모두 지금 사본을 고정해 남긴다 (실패·중지면 부분 diff)
     // 중지·타임아웃이어도 runTurn은 CLI가 끝난 뒤에 돌아온다 → 고정 뒤 쓰기(거짓 변조)가 없다
@@ -144,27 +143,78 @@ export async function runImplementation(c: FlowBase & { approval: Approval; plan
     emit({ type: "turn_end", slotId: impl.slotId, round: ROUND.implement, text: r.text });
 
     emit({ type: "phase", phase: "reviewing" });
-    emit({ type: "turn_start", slotId: reviewer.slotId, agentId: reviewer.agentId, round: ROUND.review, role: reviewer.role });
-    const rv = await runTurn({
-      adapter: c.adapters[reviewer.agentId], agentId: reviewer.agentId, slotId: reviewer.slotId, signal, timeoutMs: c.timeoutMs, emit,
-      input: (s) => buildRoleInput({ role: "reviewer", agent: cfg(reviewer.agentId), prompt: buildReviewPrompt(c.requirement, c.plan, frozen.diff, frozen.files, c.conclusion), systemPrompt: REVIEWER_SYSTEM, signal: s, candidate: frozen }),
-    }).catch((e): TurnResult => ({ kind: "error", message: msg(e) }));
-    if (rv.kind === "aborted") return { status: "stopped" };
-    if (rv.kind === "ok" && rv.text.trim()) {
-      writeFileSync(join(executionPaths(c.root, c.id).candidate(candidate), "review.md"), rv.text);
-      emit({ type: "turn_end", slotId: reviewer.slotId, round: ROUND.review, text: rv.text });
-      // diff가 잘렸거나 파일 diff가 생략됐으면 전체를 본 리뷰가 아니다 → 부분 리뷰 ("지적 없음"으로 보이지 않게)
-      emit({ type: "review_end", candidate, changesHash: frozen.changesHash, ok: true, text: rv.text, ...(reviewTruncated(frozen.diff) || frozen.files.some((f) => f.omitted) ? { partial: true as const } : {}) });
-    } else {
-      emit({ type: "error", slotId: reviewer.slotId, message: `${reviewer.label}: 검토 실패 — ${rv.kind === "ok" ? "빈 응답" : failText(rv, c.timeoutMs)} (리뷰 없음)` });
-      emit({ type: "review_end", candidate, changesHash: frozen.changesHash, ok: false });
-    }
+    if ((await reviewCandidate(c, frozen, candidate, ROUND.review, io)) === "aborted") return { status: "stopped" };
     emit({ type: "phase", phase: "apply_approval" });
     return { status: "done" };
   } catch (e) {
     emit({ type: "error", message: `실행 실패: ${msg(e)}` });
     emit({ type: "phase", phase: "failed" });
     return { status: "failed" };
+  }
+}
+
+const cfgOf = (c: FlowBase, id: string) => c.configs.find((x) => x.id === id) ?? { adapter: "unknown" as never };
+
+/** 검토자 턴 + review_end. 검토 실패는 review_end(ok:false) */
+async function reviewCandidate(c: FlowBase & { plan: string }, frozen: FrozenCandidate, candidate: CandidateName, round: number, { signal, emit }: FlowIO): Promise<"aborted" | void> {
+  const reviewer = c.participants[1]!;
+  emit({ type: "turn_start", slotId: reviewer.slotId, agentId: reviewer.agentId, round, role: reviewer.role });
+  const rv = await runTurn({
+    adapter: c.adapters[reviewer.agentId], agentId: reviewer.agentId, slotId: reviewer.slotId, signal, timeoutMs: c.timeoutMs, emit,
+    input: (s) => buildRoleInput({ role: "reviewer", agent: cfgOf(c, reviewer.agentId), prompt: buildReviewPrompt(c.requirement, c.plan, frozen.diff, frozen.files, c.conclusion), systemPrompt: REVIEWER_SYSTEM, signal: s, candidate: frozen }),
+  }).catch((e): TurnResult => ({ kind: "error", message: msg(e) }));
+  if (rv.kind === "aborted") return "aborted";
+  if (rv.kind === "ok" && rv.text.trim()) {
+    writeFileSync(join(executionPaths(c.root, c.id).candidate(candidate), "review.md"), rv.text);
+    emit({ type: "turn_end", slotId: reviewer.slotId, round, text: rv.text });
+    // diff가 잘렸거나 파일 diff가 생략됐으면 전체를 본 리뷰가 아니다 → 부분 리뷰 ("지적 없음"으로 보이지 않게)
+    emit({ type: "review_end", candidate, changesHash: frozen.changesHash, ok: true, text: rv.text, ...(reviewTruncated(frozen.diff) || frozen.files.some((f) => f.omitted) ? { partial: true as const } : {}) });
+  } else {
+    emit({ type: "error", slotId: reviewer.slotId, message: `${reviewer.label}: 검토 실패 — ${rv.kind === "ok" ? "빈 응답" : failText(rv, c.timeoutMs)} (리뷰 없음)` });
+    emit({ type: "review_end", candidate, changesHash: frozen.changesHash, ok: false });
+  }
+}
+
+/**
+ * 수정 1회 (P3 PR3): a 사본을 b로 복사 → 구현자가 테스트 실패를 고침 → 고정 → 재검토.
+ * 세션 상태는 항상 done(a를 계속 적용할 수 있게). 결과는 fix_end로만 알린다. fix_start는 호출자가 남긴다.
+ */
+export async function runFix(
+  c: FlowBase & { plan: string; implementTimeoutMs: number; fix: Parameters<typeof prepareFixWorkspace>[0]; failures: Parameters<typeof buildFixPrompt>[2] },
+  io: FlowIO,
+): Promise<{ status: "done" }> {
+  const { emit, signal } = io;
+  const impl = c.participants[0]!;
+  const end = (outcome: "done" | "failed" | "stopped", extra: { changesHash?: string; error?: string } = {}) => {
+    emit({ type: "fix_end", candidate: "b", outcome, ...extra });
+    emit({ type: "phase", phase: "apply_approval" }); // 실패·중지여도 a는 그대로 적용할 수 있다
+    return { status: "done" as const };
+  };
+  try {
+    emit({ type: "phase", phase: "fixing" });
+    const ws = prepareFixWorkspace(c.fix);
+    emit({ type: "workspace_ready", candidate: "b", fileCount: ws.approval.copyEntries.filter((e) => e.kind === "file").length });
+    if (signal.aborted) return end("stopped");
+    emit({ type: "turn_start", slotId: impl.slotId, agentId: impl.agentId, round: ROUND.fix, role: impl.role });
+    const r = await runTurn({
+      adapter: c.adapters[impl.agentId], agentId: impl.agentId, slotId: impl.slotId, signal, timeoutMs: c.implementTimeoutMs, emit,
+      input: (s) => buildRoleInput({ role: "implementer", agent: cfgOf(c, impl.agentId), prompt: buildFixPrompt(c.requirement, c.plan, c.failures, c.conclusion), systemPrompt: IMPLEMENTER_SYSTEM, signal: s, workspace: ws }),
+    });
+    const frozen = freezeCandidate(ws); // 실패·중지여도 부분 diff를 남긴다 (runImplementation과 같음)
+    recordCandidate(c, frozen, expectedFiles(c.plan), emit, r.kind !== "ok", "b");
+    if (r.kind === "aborted") return end("stopped", { changesHash: frozen.changesHash });
+    if (r.kind !== "ok") {
+      const error = `${impl.label}: ${failText(r, c.implementTimeoutMs)} (사본과 부분 diff는 남겨 둠)`;
+      emit({ type: "error", slotId: impl.slotId, message: error });
+      return end("failed", { changesHash: frozen.changesHash, error });
+    }
+    emit({ type: "turn_end", slotId: impl.slotId, round: ROUND.fix, text: r.text });
+    if ((await reviewCandidate(c, frozen, "b", ROUND.fixReview, io)) === "aborted") return end("stopped", { changesHash: frozen.changesHash });
+    return end("done", { changesHash: frozen.changesHash });
+  } catch (e) {
+    const error = `수정 실패: ${msg(e)}`;
+    emit({ type: "error", message: error });
+    return end("failed", { error });
   }
 }
 
