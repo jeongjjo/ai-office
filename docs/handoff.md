@@ -1,6 +1,6 @@
 # 인수인계: 진행 상황과 다음 작업
 
-- 갱신: 2026-12-28 (P3 PR3 수정 1회 PR #22 main 머지)
+- 갱신: 2026-12-28 (포트폴리오 문서 추가)
 - 다른 컴퓨터·새 세션에서 이어 할 때 이 파일부터 읽는다. 세부 변경 이유는 [CHANGELOG](../CHANGELOG.md), 주의점은 [CLAUDE.md](../CLAUDE.md) Gotchas에 있다.
 
 ## 1. 지금까지 (main에 머지됨)
@@ -62,6 +62,8 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 **README·데모(2026-12-24, `feat/readme-demo`)**: README를 지금 기능·정책으로 다시 썼다. 데모 시나리오는 [demo.md](demo.md), 예제 프로젝트는 `scripts/demo-project/`다. 다음 후보는 실측 사례 글(포트폴리오용, 쓸지 미정)과 P3 PR3(수정 1회, 선택)이다.
 
 **P3 PR3 수정 1회(2026-12-28, PR #22 main 머지 9f06067)**: 계획 [superpowers/plans/2026-12-28-p3-pr3-fix-once.md](superpowers/plans/2026-12-28-p3-pr3-fix-once.md), 결정·구현 요점 [implementation-mode.md](implementation-mode.md) §6.1, API §8. 후보 `a`의 테스트가 0이 아닌 코드로 실패하면 "실패 고치기 (1회)"로 `a` 사본을 복사한 `b`에서 고치고 재검토한다(`prepareFixWorkspace`·`runFix`·`POST /fix`·`recoverFixes`). 화면은 a/b 탭, API는 `candidate` 인자다. 세션 상태는 done 그대로다. `b`가 실패해도 `a`를 그대로 쓴다. `policyHint`(EPERM 문구) 실패도 경고와 함께 허용한다. 실제 CLI 1회(Claude 구현자·검토자, 임시 프로젝트): 흐름·후보 분리·원본 무변경은 확인했다. 단 구현자가 요구사항의 "기존 코드는 바꾸지 마"를 따라 수정을 거부해서 `b` 테스트도 실패했다(`b` 통과 경로는 FakeAgent 테스트로만 확인). Codex 적대적 리뷰 2회 5건 반영(재시작 복구·되돌리기/수정 요청을 화면이 본 기록에 묶기·같은 변경 테스트 결과 공유·소유 표시 순서). 다음 후보는 실측 사례 글(미정)이다.
+
+**포트폴리오 문서(2026-12-28)**: [portfolio.md](portfolio.md) — 이력서 토이 프로젝트 항목 + 사례 3개 면접 대비(백엔드 기준). 다음 기능 후보는 분석 대결(P4의 가장 작은 단위).
 
 다른 후보(미정): 이미지 입력, 에이전트 터미널 패널.
 
