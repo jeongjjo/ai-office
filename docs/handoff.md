@@ -65,7 +65,9 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **포트폴리오 문서(2026-12-28)**: [portfolio.md](portfolio.md) — 이력서 토이 프로젝트 항목 + 사례 3개 면접 대비(백엔드 기준). 다음 기능 후보는 분석 대결(P4의 가장 작은 단위).
 
-**/comm 분석 품질 테스트 + 수정(2026-12-28, main 590bbbf)**: 정답을 아는 질문으로 토론 품질을 시험했다. 함정 질문(`fOqBrfRl42`, cliEnv가 차단 목록이라는 틀린 전제)과 버그 찾기(`2gzWLCNsnS`, SessionStore 캐시 불일치)를 둘 다 통과했고, 거기서 찾은 결함을 고쳤다. ① `cliEnv`: 벤더·`LC_` 변수를 접두사 대신 정확한 이름으로만 넘기고 `spawnJsonl`의 `opts.env`를 지웠다. Codex 리뷰 2건으로 `ANTHROPIC_AUTH_TOKEN`·`CODEX_API_KEY`를 추가했고 smoke를 통과했다. ② `SessionStore`: `create`는 저장 성공 뒤 캐시에 넣고, `load`는 동시 캐시 미스 때 덮어쓰지 않는다. 남은 결정: API 키 전달을 끊을지(토론 이견). 남은 테스트 프롬프트: 사실 확인(근거 링크 TOCTOU 설명, 2라운드), 설계 토론(JSONL vs SQLite, 합의 모드).
+**/comm 분석 품질 테스트 + 수정(2026-12-28, main 590bbbf)**: 정답을 아는 질문으로 토론 품질을 시험했다. 함정 질문(`fOqBrfRl42`, cliEnv가 차단 목록이라는 틀린 전제)과 버그 찾기(`2gzWLCNsnS`, SessionStore 캐시 불일치)를 둘 다 통과했고, 거기서 찾은 결함을 고쳤다. ① `cliEnv`: 벤더·`LC_` 변수를 접두사 대신 정확한 이름으로만 넘기고 `spawnJsonl`의 `opts.env`를 지웠다. Codex 리뷰 2건으로 `ANTHROPIC_AUTH_TOKEN`·`CODEX_API_KEY`를 추가했고 smoke를 통과했다. ② `SessionStore`: `create`는 저장 성공 뒤 캐시에 넣고, `load`는 동시 캐시 미스 때 덮어쓰지 않는다. 남은 결정: API 키 전달을 끊을지(토론 이견). 남은 결정 외 테스트도 마저 돌렸다(아래).
+
+**/comm 테스트 3·4 + 수정(2026-12-28)**: ③ 사실 확인(`Yu7BWU7Ciu`, 근거 링크 TOCTOU 설명)이 진짜 취약점을 찾았다. `readPinned`가 `node -e READER <경로>`로 띄워 `-e` 뒤 인자가 Node 옵션으로 해석됐다(`--require=./x.js` 경로면 참고 폴더 코드 실행, 직접 재현) → `--` 추가(main 4f25282). ④ 설계 토론(`uFsXm-kUKL`, JSONL vs SQLite, 2라운드 합의)에서 참고 폴더 없는 Claude가 comm Gotcha를 인용 → `InstructionsLoaded` 실측: 토론 작업 폴더가 저장소·홈 아래라 comm `CLAUDE.md`·`~/.claude/CLAUDE.md`가 로드됐다 → 토론 인자에도 `claudeMdExcludes` 적용, 재실측 0개(main 44fd668). 참고 폴더 지침은 원래 자동 로드 안 됨. 반말 말투는 전역 지침에서 오던 것이라 바뀔 수 있다. 4종 테스트 모두 통과, 실제 결함 4건 수정. 남은 것(선택): 하드 링크 정책, 원복 테스트 정리(예약 단계 미실행), 지침 실측 스크립트 `scripts/` 편입, JSONL vs SQLite 결론 `docs/discussions/` 저장.
 
 다른 후보(미정): 이미지 입력, 에이전트 터미널 패널.
 
