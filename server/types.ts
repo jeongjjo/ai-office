@@ -86,7 +86,7 @@ export type Agreement = { agreed: boolean; issue?: string };
 export type SessionStatus = "running" | "done" | "failed" | "stopped" | "interrupted" | "awaiting_approval";
 
 /** 실행 모드 단계 (server/execution/approval.ts ExecState와 같은 값) */
-export type ExecPhase = "planning" | "plan_approval" | "preparing" | "implementing" | "reviewing" | "apply_approval" | "discarded" | "failed";
+export type ExecPhase = "planning" | "plan_approval" | "preparing" | "implementing" | "reviewing" | "fixing" | "apply_approval" | "discarded" | "failed";
 export interface ExecFile { path: string; type: "added" | "modified" | "deleted"; diff: string; outOfPlan: boolean }
 
 export type SessionEvent =
@@ -107,8 +107,12 @@ export type SessionEvent =
   | { type: "revert_end"; candidate: string; restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
   /** 테스트 실행 시작 (P3 PR2b). 세션 상태는 done 그대로 append(reopen 안 함): running이면 재시작 때 interrupted가 돼 적용이 막힌다 */
   | { type: "checks_start"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test" }
-  /** 테스트 실행 끝. finishRequested(done, [checks_end])로 session_end와 같은 쓰기. cleanupOk false = 자손 정리 실패(passed여도 통과로 안 침) */
-  | { type: "checks_end"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test"; outcome: "passed" | "failed" | "timeout" | "output_limit" | "unavailable" | "stopped" | "interrupted" | "signaled"; exitCode?: number; signal?: string; durationMs: number; outputBytes: number; truncated: boolean; baselineChanged: string[]; cleanupOk: boolean; detail?: string }
+  /** 테스트 실행 끝. finishRequested(done, [checks_end])로 session_end와 같은 쓰기. cleanupOk false = 자손 정리 실패(passed여도 통과로 안 침). policyHint = 실패 출력에 격리 정책 차단 문구 */
+  | { type: "checks_end"; runId: string; candidate: string; changesHash: string; checkHash: string; script: "typecheck" | "test"; outcome: "passed" | "failed" | "timeout" | "output_limit" | "unavailable" | "stopped" | "interrupted" | "signaled"; exitCode?: number; signal?: string; durationMs: number; outputBytes: number; truncated: boolean; baselineChanged: string[]; cleanupOk: boolean; detail?: string; policyHint?: true }
+  /** 수정 1회 시작 (P3 PR3): 후보 a의 테스트 실패를 b에서 고친다. 세션 상태는 done 그대로. 세션당 한 번(결과와 무관) */
+  | { type: "fix_start"; candidate: "b"; from: "a"; fromChangesHash: string; scripts: ("typecheck" | "test")[]; runIds: string[]; policyHint: boolean }
+  /** 수정 끝. done = b 고정·재검토까지 (검토 실패여도 done). changesHash = 고정한 b */
+  | { type: "fix_end"; candidate: "b"; outcome: "done" | "failed" | "stopped" | "interrupted"; changesHash?: string; error?: string }
   | { type: "turn_start"; slotId: string; agentId: string; round: number; role: Role }
   | { type: "status"; slotId: string; state: "thinking" | "tool"; detail?: string }
   | { type: "tool_start"; slotId: string; callId: string; kind: ToolKind; target: string }
@@ -217,7 +221,7 @@ export interface ChangesView {
   sourceWarning?: string;
   discarded: boolean;
   /** 원본 적용 기록 (P3): 파일별 상태는 journal이 아니라 지금 원본 해시로 판정 (applied = 후보, base = 기준, changed = 둘 다 아님) */
-  apply?: { state: "started" | "done" | "reverting" | "reverted"; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] };
+  apply?: { state: "started" | "done" | "reverting" | "reverted"; candidate: string; startedAt: string; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] };
 }
 
 /** GET /api/sessions/:id/apply/preview: 쓰기 없이 판정한 결과. conflicts가 있으면 적용할 수 없다 */
@@ -241,4 +245,6 @@ export interface ChecksPreview {
   limits: { timeoutMs: number; outputBytes: number };
   /** 실행할 수 없는 이유 (전역 차단·적용한 세션 등). 있으면 시작 버튼을 끈다 */
   blocked?: string;
+  /** 수정 1회 버튼 (a 미리보기에만). scripts = 대상 실패 스크립트, policyHint = 그중 격리 정책 힌트가 있음 */
+  fix?: { eligible: boolean; reason?: string; scripts: ("typecheck" | "test")[]; runIds: string[]; policyHint: boolean }; // runIds: POST /fix에 그대로 보낸다
 }

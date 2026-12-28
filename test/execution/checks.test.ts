@@ -6,6 +6,8 @@ import { FakeAgent } from "../../server/agents/fake.ts";
 import { ApplyInputError, ApplyPendingError, ChecksDepsError, ChecksUnavailableError, ExecStateError } from "../../server/sessionManager.ts";
 import { StaleApprovalError } from "../../server/execution/approval.ts";
 import { helperAvailable } from "../../server/execution/check/helper.ts";
+import { readLogTail } from "../../server/execution/check/run.ts";
+import { fixTargets, policyHintOf, type ChecksEnd } from "../../server/execution/check/status.ts";
 import { PLAN_PROMPT_PREFIX } from "../../server/execution/prompts.ts";
 import type { AgentEvent, AgentRunInput, StoredEvent } from "../../server/types.ts";
 import { makeManager, waitFor } from "../server/helpers.ts";
@@ -48,6 +50,43 @@ async function done(s: ReturnType<typeof setup>) {
   return id;
 }
 const ends = async (s: ReturnType<typeof setup>, id: string) => (await s.store.get(id))!.events.filter((e) => e.type === "checks_end");
+
+describe("policyHint와 로그 끝 (P3 PR3)", () => {
+  it("policyHintOf: EPERM·Operation not permitted만", () => {
+    expect(policyHintOf("Error: connect EPERM 127.0.0.1:5173")).toBe(true);
+    expect(policyHintOf("EPERM: operation not permitted, open '/tmp/x'")).toBe(true);
+    expect(policyHintOf("Operation not permitted")).toBe(true);
+    expect(policyHintOf("AssertionError: expected 1 to be 2")).toBe(false);
+    expect(policyHintOf("PERMISSION_EPERMANENT")).toBe(false); // 단어 경계
+  });
+
+  it("readLogTail: 끝 n바이트, 앞의 잘린 UTF-8 조각은 버림", () => {
+    const file = join(env.root, "..", "tail.log");
+    writeFileSync(file, "가나다");
+    expect(readLogTail(file, 4)).toBe("다");
+    expect(readLogTail(file, 100)).toBe("가나다");
+  });
+});
+
+describe("수정 대상 (P3 PR3)", () => {
+  let n = 0;
+  const start = (script: "typecheck" | "test", changesHash = "h") => ({ type: "checks_start" as const, runId: `r${++n}`, candidate: "a", changesHash, checkHash: "c", script });
+  const end = (s: ReturnType<typeof start>, over: Partial<ChecksEnd> = {}): ChecksEnd =>
+    ({ type: "checks_end", runId: s.runId, candidate: s.candidate, changesHash: s.changesHash, checkHash: "c", script: s.script, outcome: "failed", exitCode: 1, durationMs: 1, outputBytes: 1, truncated: false, baselineChanged: [], cleanupOk: true, ...over });
+  const run = (script: "typecheck" | "test", over: Partial<ChecksEnd> = {}, changesHash = "h") => { const s = start(script, changesHash); return [s, end(s, over)]; };
+
+  it("failed + 0 아닌 exitCode + 정리 성공만 대상", () => {
+    expect(fixTargets(run("test"), "h").map((e) => e.script)).toEqual(["test"]);
+    expect(fixTargets([...run("typecheck"), ...run("test")], "h").map((e) => e.script)).toEqual(["typecheck", "test"]);
+    for (const over of [{ outcome: "timeout" as const }, { outcome: "signaled" as const, exitCode: undefined }, { cleanupOk: false }, { exitCode: 0 }, { exitCode: undefined }]) {
+      expect(fixTargets(run("test", over), "h")).toEqual([]);
+    }
+    expect(fixTargets(run("test", {}, "other"), "h")).toEqual([]);
+    expect(fixTargets([...run("test"), ...run("test", { outcome: "passed", exitCode: 0 })], "h")).toEqual([]); // 재실행 통과
+    const b = run("test").map((e) => ({ ...e, candidate: "b" }));
+    expect(fixTargets(b, "h")).toEqual([]); // b 결과는 a의 대상이 아니다
+  });
+});
 
 describe("테스트 실행 상태 (P3 PR2b)", () => {
   it("미리보기: 스크립트·훅·checkHash, 미테스트, 해시가 다르면 시작 거부", async () => {

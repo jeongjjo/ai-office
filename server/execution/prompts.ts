@@ -46,6 +46,22 @@ export function buildImplementPrompt(requirement: string, plan: string, conclusi
   return ["# 구현 요청", "", "## 요구사항", requirement || "(아래 토론 결론과 계획의 목표를 따른다)", ...conclusionPart(conclusion), "", "## 승인된 계획", plan, "", "계획대로 구현해라."].join("\n");
 }
 
+/** 수정 1회: 후보 a의 실패한 테스트 출력 끝을 주고 b 사본에서 고치게 한다 */
+export function buildFixPrompt(requirement: string, plan: string, failures: { script: string; body: string; tail: string; policyHint: boolean }[], conclusion?: string): string {
+  return [
+    "# 수정 요청", "", "작업 폴더는 후보 a의 구현 결과다. 아래 테스트 실패를 고쳐라.",
+    "", "## 요구사항", requirement || "(아래 토론 결론과 계획의 목표를 따른다)", ...conclusionPart(conclusion),
+    "", "## 승인된 계획", plan,
+    "", "## 실패한 테스트",
+    ...failures.flatMap((f) => {
+      const fence = "`".repeat(Math.max(3, ...(f.tail.match(/`+/g) ?? []).map((r) => r.length + 1))); // 출력 안 ``` 가 블록을 닫지 않게
+      return ["", `### \`npm run ${f.script}\` (${f.body})${f.policyHint ? " (이 실패는 격리 정책 때문일 수 있다)" : ""}`, "출력 끝:", fence, f.tail, fence];
+    }),
+    "", "## 지침",
+    "샌드박스 격리로 막힌 동작(EPERM, connect EPERM, Operation not permitted)은 코드 결함이 아니다. 그런 실패는 테스트를 건너뛰거나 지우거나 바꿔서 통과시키지 말고, 격리를 우회하지 마라.",
+  ].join("\n");
+}
+
 /** 검토 프롬프트의 diff 상한 (넘으면 자르고 파일을 직접 읽으라고 안내) */
 export const MAX_REVIEW_DIFF = 60_000;
 

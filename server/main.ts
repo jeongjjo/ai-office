@@ -41,6 +41,8 @@ const execRoot = FAKE ? join(process.env.COMM_EXEC_ROOT ?? DEFAULT_EXEC_ROOT, "d
 const manager = new SessionManager({ store, agents, workspaceRoot: paths.workspaceRoot, threadsDir: paths.threadsDir, maxParallelTurns, execRoot, sessionsDir: paths.sessionsDir });
 // 남은 테스트 실행 정리 + 끝나지 않은 실행을 interrupted로 (잠금·markInterrupted 뒤, listen 전). 실패하면 테스트 실행만 막힌다
 const checks = await manager.recoverChecks();
+// 끝나지 않은 수정 1회를 interrupted로 (상태는 done이라 markInterrupted가 건드리지 않는다)
+const fixes = await manager.recoverFixes();
 const webDist = join(ROOT, "dist", "web");
 const app = buildApp({ manager, store, agents, webDist: existsSync(webDist) ? webDist : undefined });
 
@@ -58,6 +60,7 @@ const uncleaned = checks.results.filter((r) => !r.cleaned);
 if (checks.results.length) console.log(`남은 테스트 실행 ${checks.results.length}개 정리 (실패 ${uncleaned.length}개${uncleaned.length ? ": 테스트 실행을 막음" : ""})`);
 for (const r of uncleaned) console.log(`  ${r.id}/${r.runId}: ${r.reason}`);
 if (checks.interrupted) console.log(`끝나지 않은 테스트 실행 ${checks.interrupted}개를 interrupted로 정리`);
+if (fixes) console.log(`끝나지 않은 수정 ${fixes}개를 interrupted로 정리`);
 if (reconciled) console.log(`확정되지 않은 결론 파일 ${reconciled}개를 기록 기준으로 복구`);
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {

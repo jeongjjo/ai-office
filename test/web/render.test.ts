@@ -390,6 +390,52 @@ describe("변경 패널", () => {
   });
 });
 
+describe("수정 1회 화면 (P3 PR3)", () => {
+  const ready = (candidate: string, seq: number, partial?: true) => ({ candidate, changesHash: candidate, added: 1, modified: 0, deleted: 0, outOfPlan: [], seq, ...(partial ? { partial } : {}) });
+  it("b가 고정됐으면 a/b 탭 2개, 기본은 온전한 b (부분이면 a), b가 없으면 탭 없음", async () => {
+    const { ChangesPanel } = await import("../../web/components/ChangesPanel.tsx");
+    const render = (changes: object) => renderToStaticMarkup(createElement(ChangesPanel, { sessionId: "x", view: { ...initialView, participants: [], status: "done", exec: { changes } as never }, onDiscard: async () => {}, onCheckStarted: async () => {} }));
+    const both = render({ a: ready("a", 1), b: ready("b", 2) });
+    expect(both.match(/role="tab"/g)).toHaveLength(2);
+    expect(both).toMatch(/aria-selected="true"[^>]*>후보 b/);
+    expect(render({ a: ready("a", 1), b: ready("b", 2, true) })).toMatch(/aria-selected="true"[^>]*>후보 a/);
+    expect(render({ a: ready("a", 1) })).not.toContain('role="tab"');
+    expect(both).not.toContain("변경 없이 끝났습니다");
+    // 수정이 아무것도 안 바꿈(b == a): 탭은 두되 기본은 a, 경고 한 줄
+    const same = render({ a: ready("a", 1), b: { ...ready("b", 2), changesHash: "a" } });
+    expect(same.match(/role="tab"/g)).toHaveLength(2);
+    expect(same).toMatch(/aria-selected="true"[^>]*>후보 a/);
+    expect(same).toContain("수정 1회가 변경 없이 끝났습니다 — 후보 b는 a와 같고, a의 테스트는 실패했습니다.");
+  });
+  it("다른 후보를 적용했으면 그 탭에서 적용 버튼 대신 '후보 X를 적용함'", async () => {
+    const { ApplySection } = await import("../../web/components/ApplySection.tsx");
+    const data = { changesHash: "b", tampered: false, partial: false, files: [], review: { status: "none", findings: [], unparsed: [] }, discarded: false, apply: { state: "done", candidate: "a", files: [{ path: "x.ts", now: "applied" }] } };
+    const render = (candidate: "a" | "b") => renderToStaticMarkup(createElement(ApplySection, { sessionId: "x", data: data as never, candidate, canApply: true }));
+    expect(render("b")).toContain("후보 a를 적용함");
+    expect(render("b")).not.toContain("적용 미리보기");
+    expect(render("a")).not.toContain("후보 a를 적용함");
+  });
+  it("수정 1회(fixing)는 구현 단계로 보인다", async () => {
+    const { currentStep } = await import("../../web/components/ExecPhases.tsx");
+    expect(currentStep({ ...initialView, participants: [], status: "running", exec: { phase: "fixing", changes: { a: ready("a", 1) } } as never })).toBe(3);
+  });
+  it("a 미리보기가 eligible이면 '실패 고치기 (1회)' 버튼, policyHint 결과엔 정책 경고", async () => {
+    const { ChecksSection } = await import("../../web/components/ChecksSection.tsx");
+    const end = { type: "checks_end" as const, runId: "r1", candidate: "a", changesHash: "a", checkHash: "h", script: "test" as const, outcome: "failed" as const, exitCode: 1, durationMs: 1000, outputBytes: 10, truncated: false, baselineChanged: [], cleanupOk: true, policyHint: true as const, seq: 1, ts: "t" };
+    const preview = {
+      scripts: [{ script: "test" as const, body: "vitest run", checkHash: "h" }], deps: { ok: true as const }, added: [], baselineChanged: [], latest: { test: end }, untested: true, failedChecks: ["test" as const],
+      limits: { timeoutMs: 600000, outputBytes: 1048576 }, fix: { eligible: true, scripts: ["test" as const], policyHint: true },
+    };
+    const render = (p: object, candidate: "a" | "b" = "a") => renderToStaticMarkup(createElement(ChecksSection, { sessionId: "x", view: { ...initialView, participants: [] }, candidate, changesHash: "a", onStarted: async () => {}, initialPreview: p as never }));
+    const html = render(preview);
+    expect(html).toContain("실패 고치기 (1회)");
+    expect(html.split("출력에 격리 정책 차단(EPERM)이 있습니다. 코드 결함이 아니라 정책 때문일 수 있습니다.")).toHaveLength(2); // 결과 줄에만 (수정 버튼 쪽은 확인 창에 있음)
+    expect(render({ ...preview, fix: { eligible: false, reason: "수정은 한 번만 할 수 있습니다", scripts: [], policyHint: false } })).not.toContain("실패 고치기 (1회)");
+    expect(render({ ...preview, fix: undefined }, "b")).not.toContain("실패 고치기");
+    expect(render({ ...preview, latest: { test: { ...end, policyHint: undefined } }, fix: undefined })).not.toContain("격리 정책 차단");
+  });
+});
+
 describe("실행 폼", () => {
   it("구현자는 Claude만, 코드 전송·Bash 없음·comm 원본 불가 안내, 결론 난 토론이 없으면 결론 선택 비활성", async () => {
     const { ExecuteForm } = await import("../../web/components/ExecuteForm.tsx");

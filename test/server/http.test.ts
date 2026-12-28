@@ -734,7 +734,8 @@ describe("실행 모드 HTTP", () => {
     expect((await post(`/api/sessions/${id}/apply`, {})).statusCode).toBe(400);
     expect((await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash })).statusCode).toBe(400); // 미테스트 확인 없음
     expect((await post(`/api/sessions/${id}/apply`, { changesHash: "x", confirmUntested: true })).statusCode).toBe(409);
-    expect((await post(`/api/sessions/${id}/revert`)).statusCode).toBe(409); // 적용 기록 없음
+    expect((await post(`/api/sessions/${id}/revert`, { startedAt: "x" })).statusCode).toBe(409); // 적용 기록 없음
+    expect((await post(`/api/sessions/${id}/revert`, {})).statusCode).toBe(400); // 화면이 본 적용 기록 없음
     writeFileSync(join(x.env.src, "a.ts"), "user\n");
     const conflict = await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash, confirmUntested: true });
     expect(conflict.statusCode).toBe(409);
@@ -744,8 +745,11 @@ describe("실행 모드 HTTP", () => {
     expect(ok.json()).toEqual({ applied: 1, skipped: 0 });
     expect(readFileSync(join(x.env.src, "a.ts"), "utf8")).toBe("export const a = 9;\n");
     expect((await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash, confirmUntested: true })).statusCode).toBe(409); // 중복
-    expect((await app.inject(`/api/sessions/${id}/changes`)).json().apply).toEqual({ state: "done", files: [{ path: "a.ts", now: "applied" }] });
-    expect((await post(`/api/sessions/${id}/revert`)).json()).toEqual({ restored: 1, kept: [], baselineTampered: [] });
+    const applied = (await app.inject(`/api/sessions/${id}/changes`)).json().apply;
+    expect(applied).toEqual({ state: "done", candidate: "a", startedAt: expect.any(String), files: [{ path: "a.ts", now: "applied" }] });
+    expect((await post(`/api/sessions/${id}/revert`, { startedAt: "2000-01-01T00:00:00.000Z" })).statusCode).toBe(409); // 다른 적용 기록
+    expect(readFileSync(join(x.env.src, "a.ts"), "utf8")).toBe("export const a = 9;\n");
+    expect((await post(`/api/sessions/${id}/revert`, { startedAt: applied.startedAt })).json()).toEqual({ restored: 1, kept: [], baselineTampered: [] });
     expect(readFileSync(join(x.env.src, "a.ts"), "utf8")).toBe("export const a = 1;\n");
     const types = (await x.store.get(id))!.events.map((e) => e.type);
     expect(types.slice(-4)).toEqual(["apply_end", "session_end", "revert_end", "session_end"]);
@@ -763,6 +767,87 @@ describe("실행 모드 HTTP", () => {
     }
     expect((await app.inject(`/api/sessions/${id}/checks/nope/log`)).statusCode).toBe(404);
     expect((await app.inject(`/api/sessions/${id}/checks/..%2Fx/log`)).statusCode).toBe(404);
+    x.env.cleanup();
+  });
+
+  it("후보 인자 (P3 PR3): 잘못된 이름 400, 기본은 최신 온전한 후보, 로그는 checks_start의 후보, 폐기는 모든 후보", async () => {
+    const { executionPaths } = await import("../../server/execution/storage.ts");
+    const { rescanChangesHash } = await import("../../server/execution/changes.ts");
+    const { WORKSPACE_MARKER } = await import("../../server/execution/manifest.ts");
+    const { cpSync, existsSync, mkdirSync } = await import("node:fs");
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const ready = (await x.store.get(id))!.events.find((e) => e.type === "plan_ready") as any;
+    await post(`/api/sessions/${id}/plan/approve`, { planHash: ready.planHash, baselineHash: ready.baselineHash });
+    await waitFor(() => x.manager.runningId() === null);
+    expect((await app.inject(`/api/sessions/${id}/changes?candidate=c`)).statusCode).toBe(400);
+    expect((await app.inject(`/api/sessions/${id}/apply/preview?candidate=c`)).statusCode).toBe(400);
+    expect((await app.inject(`/api/sessions/${id}/checks/preview?candidate=c`)).statusCode).toBe(400);
+    const hashA = (await app.inject(`/api/sessions/${id}/changes`)).json().changesHash;
+    expect((await post(`/api/sessions/${id}/apply`, { changesHash: hashA, confirmUntested: true, candidate: "z" })).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/checks`, { script: "test", checkHash: "x", candidate: "z" })).statusCode).toBe(400);
+    // b 고정 기록을 직접 만든다 (수정 흐름은 뒤 작업)
+    const paths = executionPaths(x.env.root, id);
+    cpSync(paths.workspace("a"), paths.workspace("b"), { recursive: true });
+    writeFileSync(join(paths.workspace("b"), WORKSPACE_MARKER), JSON.stringify({ id, candidate: "b", createdAt: new Date().toISOString() }));
+    writeFileSync(join(paths.workspace("b"), "a.ts"), "export const a = 10;\n");
+    const hashB = rescanChangesHash(paths.baseline, paths.workspace("b"));
+    mkdirSync(paths.candidate("b"), { recursive: true });
+    writeFileSync(join(paths.candidate("b"), "changes.json"), JSON.stringify({ changesHash: hashB, changes: [], files: [], partial: false }));
+    await x.store.append(id, { type: "changes_ready", candidate: "b", changesHash: hashB, added: 0, modified: 1, deleted: 0, outOfPlan: [] });
+    expect((await app.inject(`/api/sessions/${id}/changes`)).json().changesHash).toBe(hashB);
+    expect((await app.inject(`/api/sessions/${id}/changes?candidate=a`)).json()).toMatchObject({ changesHash: hashA, review: { status: "ok" } });
+    expect((await app.inject(`/api/sessions/${id}/changes?candidate=b`)).json().review.status).toBe("none"); // a의 리뷰가 b로 넘어가지 않는다
+    expect((await app.inject(`/api/sessions/${id}/apply/preview`)).json().changesHash).toBe(hashB);
+    // 옛 화면(candidate 없음)이 a의 해시로 적용 → 기본 후보 b와 불일치 409 (새로고침 안내)
+    const stale = await post(`/api/sessions/${id}/apply`, { changesHash: hashA, confirmUntested: true });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toMatch(/새로고침/);
+    // 로그: b의 checks_start runId는 candidates/b/checks/에서
+    await x.store.append(id, { type: "checks_start", runId: "rb", candidate: "b", changesHash: hashB, checkHash: "c", script: "test" });
+    mkdirSync(join(paths.candidate("b"), "checks"), { recursive: true });
+    writeFileSync(join(paths.candidate("b"), "checks", "rb.log"), "b 로그");
+    const log = await app.inject(`/api/sessions/${id}/checks/rb/log`);
+    expect(log.statusCode).toBe(200);
+    expect(log.json().text).toBe("b 로그");
+    await x.store.finish(id, "done", undefined, [{ type: "checks_end", runId: "rb", candidate: "b", changesHash: hashB, checkHash: "c", script: "test", outcome: "interrupted", durationMs: 0, outputBytes: 0, truncated: false, baselineChanged: [], cleanupOk: true }]);
+    // a는 명시하면 그대로 적용·되돌리기 된다. 되돌리기 기록은 journal의 후보
+    const ok = await post(`/api/sessions/${id}/apply`, { changesHash: hashA, confirmUntested: true, candidate: "a" });
+    expect(ok.statusCode).toBe(200);
+    expect((await x.store.get(id))!.events.findLast((e) => e.type === "apply_end")).toMatchObject({ candidate: "a", ok: true });
+    const startedAt = (await app.inject(`/api/sessions/${id}/changes?candidate=a`)).json().apply.startedAt;
+    expect((await post(`/api/sessions/${id}/revert`, { startedAt })).statusCode).toBe(200);
+    expect((await x.store.get(id))!.events.findLast((e) => e.type === "revert_end")).toMatchObject({ candidate: "a" });
+    expect((await post(`/api/sessions/${id}/discard`)).statusCode).toBe(200);
+    expect(existsSync(paths.workspace("a")) || existsSync(paths.workspace("b"))).toBe(false);
+    x.env.cleanup();
+  });
+
+  it("수정 1회 (P3 PR3): changesHash·runIds 없으면 400, 대상 없으면 409, 실패한 a면 202 { id }, 2회째 409", async () => {
+    const x = await makeExec();
+    const { id } = (await post("/api/sessions", x.body())).json();
+    await waitFor(() => x.manager.runningId() === null);
+    const ready = (await x.store.get(id))!.events.find((e) => e.type === "plan_ready") as any;
+    await post(`/api/sessions/${id}/plan/approve`, { planHash: ready.planHash, baselineHash: ready.baselineHash });
+    await waitFor(() => x.manager.runningId() === null);
+    const hashA = (await app.inject(`/api/sessions/${id}/changes`)).json().changesHash;
+    expect((await post(`/api/sessions/${id}/fix`, {})).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: 1 })).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA })).statusCode).toBe(400); // runIds 없음
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA, runIds: [] })).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA, runIds: [1] })).statusCode).toBe(400);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA, runIds: ["r1"] })).statusCode).toBe(409); // 실패한 테스트 없음
+    const base = { runId: "r1", candidate: "a", changesHash: hashA, checkHash: "c", script: "test" as const };
+    await x.store.append(id, { type: "checks_start", ...base });
+    await x.store.finish(id, "done", undefined, [{ type: "checks_end", ...base, outcome: "failed", exitCode: 1, durationMs: 1, outputBytes: 0, truncated: false, baselineChanged: [], cleanupOk: true }]);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: "x", runIds: ["r1"] })).statusCode).toBe(409);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA, runIds: ["r0"] })).statusCode).toBe(409); // 확인한 실행과 다름
+    const res = await post(`/api/sessions/${id}/fix`, { changesHash: hashA, runIds: ["r1"] });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toEqual({ id });
+    await waitFor(() => x.manager.runningId() === null);
+    expect((await post(`/api/sessions/${id}/fix`, { changesHash: hashA, runIds: ["r1"] })).statusCode).toBe(409);
     x.env.cleanup();
   });
 

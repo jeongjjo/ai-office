@@ -231,7 +231,7 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
     - M6: `realish`·원본을 `realpathSync.native`로 바꿔 저장 루트를 디스크 표기로 맞춘다. 대소문자가 다르면 프로필 subpath·소유 표시가 어긋나, 2-A에서 매 재시작 전역 차단이 굳는다.
     - M4: 상대 링크 문자열 검사를 없애고 사본 실경로 검사 하나로 판정한다.
     - M7: `runCheck`가 사본을 쓰면 등록을 지운다(재사용 거부).
-- PR3 메모: 정책 차단 실패도 `failed`라 PR3 대상이 된다. `policyHint`가 있는 실패를 PR3에서 어떻게 다룰지는 PR3에서 정한다.
+- PR3 메모(해결, 2026-12-28): 정책 차단 실패도 `failed`라 PR3 대상이 된다. → 수정은 허용하고 화면 경고 + 구현자 지침으로 다룬다(§6.1 결정 1).
 
 ### 6.1 수정 1회 (P3 PR3)
 
@@ -239,6 +239,19 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 - 출력 끝 32KB를 구현자에게 전달한다.
 - 후보 `a`를 보존하고 새 후보 `b`에서 고치며, 사본 검증 관문을 다시 거친다. `b`가 실패해도 `a`를 쓸 수 있다. 재시작 뒤에도 2회째는 거부한다.
 - 새 `changesHash`로 재검토하고 테스트도 다시 승인받는다(이전 리뷰·테스트·승인은 무효).
+- **사용자 결정(2026-12-28)**:
+  1. `policyHint` = 허용 + 경고 + 지침. 실패 출력 끝에 `EPERM`·`Operation not permitted`가 있으면 `checks_end.policyHint: true`(`policyHintOf`). 수정은 막지 않고 화면에 "격리 정책 때문일 수 있음"을 띄우며, 구현자 프롬프트에 "샌드박스 차단은 코드 결함이 아님, 테스트를 건너뛰거나 격리를 우회하지 말 것"을 넣는다(우회하면 기준 변경으로 잡힌다).
+  2. `b`는 `a` 사본에서 복사하고 원본 W와 무관하다. W가 바뀌었어도 막지 않고 `sourceWarning`만 표시한다. 원본 충돌은 적용 때 W/B/C로 판정한다.
+  3. 상태는 `done` 유지 + `fix_start`/`fix_end` 이벤트. 재시작 때 열린 `fix_start`는 `fix_end{outcome:"interrupted"}`로 닫는다(`recoverFixes`). 2회째는 `fix_start`가 있는지로 거부한다(결과가 실패·중지·중단이어도, 재시작 뒤에도).
+  4. 후보 선택 = 화면 a/b 탭 + API `candidate`. 생략하면 최신 온전한 후보(`b`가 고정됐고 부분이 아니고 `a`와 `changesHash`가 다르면 `b`, 아니면 `a`, `defaultCandidate`). 수정이 아무것도 안 바꿔 `b` = `a`면 기본은 `a`이고 화면은 "변경 없이 끝남" 경고를 보인다. 되돌리기는 journal의 후보를 쓴다.
+- 구현 요점:
+  - 대상(`fixTargets`): 후보 `a`·이 `changesHash`의 최신 결과 중 `failed` + 0이 아닌 숫자 `exitCode` + `cleanupOk`. 출력은 실패 스크립트 로그 끝 합계 32KB(`TAIL_BYTES`, 2개면 16KB씩, `readLogTail`)다. 로그를 못 읽으면 안내 문구로 대신하고 막지 않는다.
+  - 관문 `prepareFixWorkspace`: 계획 해시·저장 루트 재검사 → `a` 재스캔 `changesHash` 대조 → `b` 폴더 새로 생성(있으면 EEXIST) → 소유 표시를 뺀 `a` 항목 복사 → 소유 표시 `{id, candidate:"b"}` → `b` 재스캔 대조 → `VerifiedWorkspace` 등록. 실패하면 `b`만 지운다.
+  - 흐름 `runFix`: 라운드 4 수정, 5 재검토(`ROUND.fix`·`fixReview`), `phase fixing`. 항상 `{status:"done"}`을 돌려주고 예외는 `fix_end{failed, error}`로 남긴다. 실패·중지여도 마지막에 `phase apply_approval`을 낸다(`a`는 그대로 적용 가능). `fix_start`는 호출자(`SessionManager.startFix`)가 남긴다.
+  - 수정 실행 중 저장이 실패해도 세션은 `done`으로 닫는다(`launch`·`end()`가 `run.fix`면 done). failed로 두면 `applyContext`(status === done)가 `a`까지 막는다. 이때 `fix_end`가 디스크에 없을 수 있어 화면은 `session_end`가 오면 열린 수정 표시를 지우고, 재시작 때 `recoverFixes`가 닫는다.
+  - 원본에 적용한 세션(journal이 있고 `reverted`가 아님)은 수정을 거부한다. `a`를 적용한 상태에서 `b` 적용은 409이고 되돌린 뒤에는 된다.
+  - 후보별 이벤트(`changes_ready`·`review_end`·`checks_*`)는 항상 `candidate`로 거른다. `a`의 리뷰·테스트 결과는 `b`에 넘어가지 않는다(`b`의 `changesHash`가 `a`와 같아도).
+- 뺀 것: `b`에서 다시 수정(2회째), `a`·`b` diff 비교 화면, 구현자 CLI 세션 이어받기(`buildRoleInput`이 resumeId를 거부, 새 턴으로 충분), 타임아웃·출력 초과 실패의 수정, 자동 재테스트.
 
 ## 7. 실패·정리
 
@@ -253,7 +266,7 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 
 ## 8. API·SSE (P2 확정, 2026-12-23)
 
-기존 경로 규칙(`/api/sessions/:id/...`)을 따른다. 세부 상태 전이는 [P2 PR2 계획](superpowers/plans/2026-12-22-p2-execution-flow.md) §2.
+기존 경로 규칙(`/api/sessions/:id/...`)을 따른다. **후보 인자(P3 PR3)**: `GET changes`·`apply/preview`·`checks/preview`는 query `?candidate=`, `POST apply`·`checks`는 body `candidate`. `"a" | "b"`만 받고(그 밖은 400), 생략하면 기본 후보(§6.1 결정 4)다. `b`가 생긴 뒤 옛 화면이 `a`의 `changesHash`로 candidate 없이 적용하면 changesHash 불일치 409(새로고침 안내)다. 단 `b`가 `a`와 같으면 해시가 같아 409가 나지 않는다(기본 후보도 `a`이고 내용이 같아 무해). 세부 상태 전이는 [P2 PR2 계획](superpowers/plans/2026-12-22-p2-execution-flow.md) §2.
 
 | 메서드·경로 | 용도·오류 |
 |---|---|
@@ -264,16 +277,17 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 | `GET /api/sessions/:id/changes` | `ChangesView`: 파일별 diff·계획 밖 표시, `tampered`(기준 스냅샷·사본 재스캔), 리뷰 상태 `ok`·`partial`(부분 리뷰: diff가 검토 상한에서 잘림)·`none`(리뷰 없음)·`invalid`(리뷰 무효)·`unstructured`(구조화 실패), `patchSkipped`(`changes.patch`에 넣지 못한 변경의 `{ path, reason }[]`, 옛 기록엔 없음), `sourceWarning`, `discarded`. 고정 전에 끝났으면 404 |
 | `GET /api/sessions/:id/apply/preview` | 쓰기 없이 판정 → `ApplyPreview { changesHash, conflicts: {path, reason}[], files: {path, action: write·delete·mkdir·rmdir·skip, unreviewed?, outOfPlan}[], untested: boolean, failedChecks }`. conflicts의 `path: ""`는 전체 사유(사본 변조·원본 폴더). 404: 세션 없음. 409: 실행 세션 아님·끝나지 않음·부분 구현·폐기·고정 전 |
 | `POST /api/sessions/:id/apply` `{ changesHash, confirmOutOfPlan?, confirmUntested?, confirmFailedChecks? }` (PR2b: `untested`일 때만 confirmUntested, 최신 실패면 confirmFailedChecks) | 원본 적용 (판정·절차 §5) → `{ applied, skipped }`. 400: changesHash 없음, 미테스트 확인 없음, 계획 밖 변경이 있는데 확인 없음. 409: `{ error, conflicts }` 사전 충돌·사본 변조(쓰기 0회, 기록 없음), changesHash 불일치, 이미 적용(journal `done`), 끝나지 않은 journal(`started`·`reverting`), 진행 중·삭제 중. 500: `{ error, path }` 쓰는 중 멈춤(원본 일부가 바뀌었을 수 있음, `apply_end ok:false` 기록, 되돌리기 안내) |
-| `POST /api/sessions/:id/revert` | 이번에 쓴 파일 중 아직 C인 것만 B로 → `{ restored, kept: {path, reason}[], baselineTampered: string[] }`. 다시 실행해도 결과가 같다. 409: 적용 기록 없음·이미 되돌림·진행 중 |
+| `POST /api/sessions/:id/revert` `{ startedAt }` (P3 PR3: 화면이 본 `ChangesView.apply.startedAt`) | 이번에 쓴 파일 중 아직 C인 것만 B로 → `{ restored, kept: {path, reason}[], baselineTampered: string[] }`. 다시 실행해도 결과가 같다. 400: startedAt 없음. 409: 적용 기록 없음·이미 되돌림·진행 중, **지금 journal의 startedAt과 다름**(다른 탭에서 되돌리고 다른 후보를 적용한 뒤의 옛 요청이 그 적용을 지우지 않게) |
 | `DELETE /api/sessions/:id` (추가 규칙) | journal이 `started`·`reverting`이면 409(복구 자료 보호) |
-| `GET /api/sessions/:id/checks/preview` | (P3 PR2b) `ChecksPreview { scripts: {script, body, pre?, post?, checkHash?}[], deps, added, baselineChanged, latest, untested, failedChecks, limits, blocked? }`. 의존성이 막히면 `checkHash` 없음. 404 없음, 409 상태 |
+| `GET /api/sessions/:id/checks/preview` | (P3 PR2b) `ChecksPreview { scripts: {script, body, pre?, post?, checkHash?}[], deps, added, baselineChanged, latest, untested, failedChecks, limits, blocked?, fix? }`. 의존성이 막히면 `checkHash` 없음. `fix: { eligible, reason?, scripts, policyHint }`는 후보 `a`일 때만(P3 PR3). 404 없음, 409 상태 |
 | `POST /api/sessions/:id/checks` `{ script, checkHash }` | (P3 PR2b) 비동기 시작 → 202 `{ runId }`. 400 입력, 404 없음, 409 상태·해시 충돌·의존성 차단(`reasons`)·사본 거부·적용한 세션·진행 중·삭제 중, 503 격리 자가 점검 실패·재시작 정리 실패·macOS 아님. 중지는 기존 `/stop`(정리 실패로 쥔 자리면 정리 재시도) |
-| `GET /api/sessions/:id/checks/:runId/log` | (P3 PR2b) `{ size, truncated, text }` 끝 32KB. 404: 그 세션의 `checks_start`에 없는 runId·로그 없음 |
+| `GET /api/sessions/:id/checks/:runId/log` | (P3 PR2b) `{ size, truncated, text }` 끝 32KB. 로그 위치는 그 runId `checks_start.candidate`를 따른다. 404: 그 세션의 `checks_start`에 없는 runId·로그 없음 |
+| `POST /api/sessions/:id/fix` `{ changesHash, runIds }` | (P3 PR3) 후보 `a`의 테스트 실패를 `b`에서 1회 수정 → 202 `{ id }`(화면은 SSE를 다시 연다). `runIds`는 미리보기 `ChecksPreview.fix.runIds`(확인 화면에 보인 실패 실행) 그대로. 400: changesHash·runIds 없음. 409: 이미 수정함(`fix_start` 있음), changesHash 불일치, **runIds가 지금 대상과 다름**(확인 뒤 다른 탭에서 재실행), 대상 없음(timeout 등·정리 실패), 사본 변조, 원본에 적용함(되돌리기 전), 진행 중·삭제 중 |
 | `POST /api/sessions/:id/discard` | 사본만 삭제(소유 표시 확인), `runs/<id>` 보존. 409: 진행 중·승인 대기·이미 폐기. 500: 소유 표시 불일치(경로 표시) |
 
 정책·상태 예외(`StaleApprovalError`·`PolicyError`·`CandidateRejectedError`·`InvalidTransitionError`·`ExecStateError`)는 409다. 실행 세션에 후속 질문·재시도는 409, 결론 요청·지시·다음 라운드는 거부한다.
 
-SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_end`(라운드 1 계획, 2 구현, 3 검토)를 쓴다.
+SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_end`(라운드 1 계획, 2 구현, 3 검토, P3 PR3: 4 수정, 5 재검토)를 쓴다.
 - `session_start { …, mode: "execute" }` (participants = [구현자 proposer, 검토자 critic], referenceDir = 원본)
 - `phase { phase }`
 - `plan_ready { planHash, baselineHash, fileCount, byteCount, excluded, missingSections, expectedFiles }`
@@ -284,10 +298,12 @@ SSE 이벤트(`SessionEvent`에 추가). 발언은 기존 `turn_start`·`turn_en
 - `apply_end { candidate, changesHash, ok, applied?, skipped?, error?, path? }` (P3 PR1, ok false = 쓰는 중 멈춤)
 - `revert_end { candidate, restored, kept, baselineTampered }` (P3 PR1)
 - `checks_start { runId, candidate, changesHash, checkHash, script }` (P3 PR2b, done 세션에 append)
-- `checks_end { runId, candidate, changesHash, checkHash, script, outcome, exitCode?, signal?, durationMs, outputBytes, truncated, baselineChanged[], cleanupOk, detail? }` (P3 PR2b, `policyHint`는 PR3에서 정함)
-- `ChangesView.apply?: { state: started·done·reverting·reverted, files: {path, now: applied·base·changed·unknown}[] }`: journal 파일 목록 + 지금 원본 해시 판정(재시작 뒤 표시, 자동 복원 없음)
+- `checks_end { runId, candidate, changesHash, checkHash, script, outcome, exitCode?, signal?, durationMs, outputBytes, truncated, baselineChanged[], cleanupOk, detail?, policyHint? }` (P3 PR2b, `policyHint: true`는 PR3: `failed`이고 출력 끝에 `EPERM`·`Operation not permitted`)
+- `fix_start { candidate: "b", from: "a", fromChangesHash, scripts, runIds, policyHint }` (P3 PR3, done 세션에 append)
+- `fix_end { candidate: "b", outcome: done·failed·stopped·interrupted, changesHash?, error? }` (P3 PR3, `changesHash`는 `b`를 고정했을 때만, interrupted는 재시작 정리)
+- `ChangesView.apply?: { state: started·done·reverting·reverted, candidate, startedAt(되돌리기 요청 표식), files: {path, now: applied·base·changed·unknown}[] }`: journal 파일 목록 + 지금 원본 해시 판정(재시작 뒤 표시, 자동 복원 없음)
 
-외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, apply-journal.json, candidates/a/{changes.json, changes.patch, review.md}}`, 사본 `<root>/workspaces/<id>/a/`. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`, 테스트 사본 `<root>/checks/<id>/`(P3 PR2)를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
+외부 기록: `<root>/runs/<id>/{plan.md, integrity.json, baseline/, apply-journal.json, candidates/a/{changes.json, changes.patch, review.md, checks/<runId>.log}, candidates/b/…}`(`b`는 P3 PR3 수정 1회), 사본 `<root>/workspaces/<id>/a/`·`<root>/workspaces/<id>/b/`. 폐기·삭제는 두 후보 사본을 모두 지운다. 세션 `meta.execution.root`로 연결한다(실행 id = 세션 id). 세션 삭제는 사본(소유 표시 확인)과 `runs/<id>`, 테스트 사본 `<root>/checks/<id>/`(P3 PR2)를 지운다. 사본을 못 지우면(소유 표시 불일치·권한) 세션·실행 기록·`deletePending`을 남기고 경로·이유를 돌려준다(500). 사용자가 폴더를 치운 뒤 다시 삭제한다.
 
 `changes.patch`는 프로젝트 루트에서 `git apply`로 적용한다(프로젝트가 git 저장소의 하위 폴더면 저장소 루트에서 `git apply --directory=<하위 폴더>`). 바이너리·크기 초과·빈 폴더·폴더 권한·파일↔폴더 변경, 원본의 복사 제외 파일과 겹치는 추가, `.git` 안 경로는 빠지고, git이 표현할 수 없는 파일 권한은 내용만 들어간다. 모두 `changes.json`의 `patchSkipped`와 화면에 이유가 남는다. 넣을 변경이 없으면 0바이트다.
 

@@ -672,7 +672,7 @@ describe("원본 적용 (P3 PR1)", () => {
     writeFileSync(join(env.src, "lib", "b.ts"), "export const b = 2;\n");
     const fresh = makeManager({ claude: s.claude, codex: s.codex }, s.root, { execRoot: env.root });
     const rec = (await fresh.store.get(id))!;
-    expect(changesView(rec.meta, rec.events)!.apply).toEqual({ state: "started", files: [{ path: "extra.ts", now: "applied" }, { path: "lib/b.ts", now: "base" }] });
+    expect(changesView(rec.meta, rec.events)!.apply).toEqual({ state: "started", candidate: "a", startedAt: expect.any(String), files: [{ path: "extra.ts", now: "applied" }, { path: "lib/b.ts", now: "base" }] });
     await expect(fresh.manager.delete(id)).rejects.toBeInstanceOf(ApplyPendingError);
     await expect(fresh.manager.apply(id, req)).rejects.toBeInstanceOf(ExecStateError);
     expect(await fresh.manager.revert(id)).toEqual({ restored: 1, kept: [], baselineTampered: [] });
@@ -709,5 +709,296 @@ describe("원본 적용 (P3 PR1)", () => {
     await expect(s.manager.apply(id, { ...req, changesHash: saved.changesHash })).rejects.toBeInstanceOf(StaleApprovalError);
     await expect(s.manager.apply(id, req)).rejects.toBeInstanceOf(ApplyConflictError);
     expect(scanSource(env.src).baselineHash).toBe(before);
+  });
+});
+
+describe("후보 선택 (P3 PR3)", () => {
+  it("defaultCandidate: 없으면 a, b 고정이면 b, b가 부분이거나 a와 같으면 a", async () => {
+    const { defaultCandidate } = await import("../../server/execution/flow.ts");
+    const ready = (candidate: string, partial?: true, changesHash = candidate) => ({ type: "changes_ready", candidate, changesHash, added: 0, modified: 1, deleted: 0, outOfPlan: [], ...(partial ? { partial } : {}), seq: 1, ts: "" }) as StoredEvent;
+    expect(defaultCandidate([])).toBe("a");
+    expect(defaultCandidate([ready("a")])).toBe("a");
+    expect(defaultCandidate([ready("a"), ready("b")])).toBe("b");
+    expect(defaultCandidate([ready("a"), ready("b", true)])).toBe("a");
+    expect(defaultCandidate([ready("a"), ready("b", undefined, "a")])).toBe("a"); // 수정이 아무것도 안 바꿈
+  });
+});
+
+const { runFix, planOf } = await import("../../server/execution/flow.ts");
+const { cfgs } = await import("../server/helpers.ts");
+describe("수정 1회 runFix (P3 PR3)", () => {
+  const fixImpl = (fix: Impl): Impl => (input) => (input.prompt.startsWith("# 수정 요청") ? fix(input) : okImpl(input));
+
+  async function doneSession(fix: Impl) {
+    const s = setup({ impl: fixImpl(fix) });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const rec = (await s.store.get(id))!;
+    const p = planOf(rec.events)!;
+    const a = rec.events.find((e) => e.type === "changes_ready")! as Extract<StoredEvent, { type: "changes_ready" }>;
+    const approvedAt = rec.events.find((e) => e.type === "approved")!.ts;
+    const events: import("../../server/types.ts").SessionEvent[] = [];
+    const exec = rec.meta.execution!;
+    const go = (signal = new AbortController().signal) => runFix({
+      id, root: exec.root, projectDir: exec.projectDir, requirement: "b를 3으로", participants: rec.meta.participants, adapters: { claude: s.claude, codex: s.codex }, configs: cfgs,
+      timeoutMs: 5000, implementTimeoutMs: 5000, plan: p.plan,
+      fix: { root: exec.root, id, source: exec.projectDir, from: "a", to: "b", fromChangesHash: a.changesHash, ready: p.ready, plan: p.plan, approvedAt },
+      failures: [{ script: "test", body: "vitest", tail: "AssertionError", policyHint: false }],
+    }, { signal, emit: (e) => events.push(e) });
+    return { s, id, a, events, go, paths: executionPaths(env.root, id) };
+  }
+
+  it("b에서 고치고 재검토: changesHash가 a와 다르고 a는 그대로", async () => {
+    const { s, a, events, go, paths } = await doneSession((input) => {
+      writeFileSync(join(input.cwd, "lib", "b.ts"), "export const b = 4;\n");
+      return [{ type: "final", text: "고침" }];
+    });
+    const aChanges = readFileSync(join(paths.candidate("a"), "changes.json"), "utf8");
+    const aFile = readFileSync(join(paths.workspace("a"), "lib", "b.ts"), "utf8");
+    expect(await go()).toEqual({ status: "done" });
+    const ready = events.find((e) => e.type === "changes_ready") as Extract<StoredEvent, { type: "changes_ready" }>;
+    expect(ready).toMatchObject({ candidate: "b" });
+    expect(ready.partial).toBeUndefined();
+    expect(ready.changesHash).not.toBe(a.changesHash);
+    expect(events.find((e) => e.type === "workspace_ready")).toMatchObject({ candidate: "b" });
+    expect(events.find((e) => e.type === "review_end")).toMatchObject({ candidate: "b", ok: true, changesHash: ready.changesHash });
+    expect(events.find((e) => e.type === "fix_end")).toEqual({ type: "fix_end", candidate: "b", outcome: "done", changesHash: ready.changesHash });
+    expect(events.filter((e) => e.type === "phase").map((e) => e.type === "phase" && e.phase)).toEqual(["fixing", "apply_approval"]);
+    expect(events.filter((e) => e.type === "turn_start").map((e) => e.type === "turn_start" && e.round)).toEqual([4, 5]);
+    expect(readFileSync(join(paths.candidate("a"), "changes.json"), "utf8")).toBe(aChanges);
+    expect(readFileSync(join(paths.workspace("a"), "lib", "b.ts"), "utf8")).toBe(aFile);
+    expect(readFileSync(join(paths.workspace("b"), "lib", "b.ts"), "utf8")).toBe("export const b = 4;\n");
+    const fixCall = s.claude.calls.findLast((c) => c.execution?.role === "implementer")!;
+    expect(fixCall).toMatchObject({ cwd: paths.workspace("b"), writable: true });
+    expect(fixCall.prompt).toContain("AssertionError");
+  });
+
+  it("구현자 오류: 부분 고정 + fix_end failed, 검토 없음, 반환 done", async () => {
+    const { events, go } = await doneSession((input) => {
+      writeFileSync(join(input.cwd, "lib", "b.ts"), "export const b = 5;\n");
+      return [{ type: "error", message: "망함" }];
+    });
+    expect(await go()).toEqual({ status: "done" });
+    expect(events.find((e) => e.type === "changes_ready")).toMatchObject({ candidate: "b", partial: true });
+    expect(events.find((e) => e.type === "fix_end")).toMatchObject({ candidate: "b", outcome: "failed" });
+    expect(events.some((e) => e.type === "review_end")).toBe(false);
+  });
+
+  it("사본 준비 예외(b 이미 있음): fix_end failed + error, 반환 done", async () => {
+    const { events, go, paths } = await doneSession(() => [{ type: "final", text: "x" }]);
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(paths.workspace("b"));
+    expect(await go()).toEqual({ status: "done" });
+    const end = events.find((e) => e.type === "fix_end") as Extract<import("../../server/types.ts").SessionEvent, { type: "fix_end" }>;
+    expect(end).toMatchObject({ outcome: "failed" });
+    expect(end.error).toBeTruthy();
+    expect(events.some((e) => e.type === "error")).toBe(true);
+  });
+
+  it("중지: fix_end stopped", async () => {
+    const { events, go } = await doneSession(() => "hang");
+    const ac = new AbortController();
+    const p = go(ac.signal);
+    await waitFor(() => events.some((e) => e.type === "turn_start"));
+    ac.abort();
+    expect(await p).toEqual({ status: "done" });
+    expect(events.find((e) => e.type === "fix_end")).toMatchObject({ outcome: "stopped" });
+  });
+});
+
+describe("수정 1회 API (P3 PR3)", () => {
+  const fixImpl = (fix: Impl): Impl => (input) => (input.prompt.startsWith("# 수정 요청") ? fix(input) : okImpl(input));
+  const fixed: Impl = (input) => { writeFileSync(join(input.cwd, "lib", "b.ts"), "export const b = 4;\n"); return [{ type: "final", text: "고침" }]; };
+
+  async function failedA(fix: Impl = fixed, over: Record<string, unknown> = {}, log = "AssertionError: 1 !== 2") {
+    writeFileSync(join(env.src, "package.json"), JSON.stringify({ name: "p", scripts: { test: "vitest run" } }));
+    const s = setup({ impl: fixImpl(fix) });
+    const { id, hashes } = await planned(s);
+    await s.manager.approve(id, hashes);
+    await idle(s);
+    const { changesHash } = await s.manager.applyPreview(id, "a");
+    const paths = executionPaths(env.root, id);
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(join(paths.candidate("a"), "checks"), { recursive: true });
+    writeFileSync(join(paths.candidate("a"), "checks", "r1.log"), log);
+    const base = { runId: "r1", candidate: "a", changesHash, checkHash: "c", script: "test" as const };
+    await s.store.append(id, { type: "checks_start", ...base });
+    await s.store.finish(id, "done", undefined, [{ type: "checks_end", ...base, outcome: "failed", exitCode: 1, durationMs: 1, outputBytes: log.length, truncated: false, baselineChanged: [], cleanupOk: true, ...over } as never]);
+    return { s, id, changesHash, paths };
+  }
+  const fixEnds = (s: ReturnType<typeof setup>, id: string) => ev(s, id, "fix_end");
+
+  it("실패한 a → 수정 → fix_end done, 상태 done, a·b 모두 미리보기. b는 a의 테스트 결과를 보지 않는다", async () => {
+    const { s, id, changesHash } = await failedA();
+    expect((await s.manager.checksPreview(id, "a")).fix).toEqual({ eligible: true, scripts: ["test"], runIds: ["r1"], policyHint: false });
+    await expect(s.manager.startFix(id, { changesHash: "x" })).rejects.toBeInstanceOf(StaleApprovalError);
+    expect(await s.manager.startFix(id, { changesHash })).toEqual({ id });
+    await idle(s);
+    const rec = (await s.store.get(id))!;
+    expect(rec.meta.status).toBe("done");
+    expect(await ev(s, id, "fix_start")).toMatchObject([{ candidate: "b", from: "a", fromChangesHash: changesHash, scripts: ["test"], runIds: ["r1"], policyHint: false }]);
+    expect(await fixEnds(s, id)).toMatchObject([{ outcome: "done" }]);
+    const fixCall = s.claude.calls.findLast((c) => c.execution?.role === "implementer")!;
+    expect(fixCall.prompt).toContain("AssertionError: 1 !== 2");
+    expect(fixCall.prompt).toContain("vitest run");
+    expect((await s.manager.applyPreview(id, "a")).changesHash).toBe(changesHash);
+    const b = await s.manager.applyPreview(id, "b");
+    expect(b.changesHash).not.toBe(changesHash);
+    expect(b.untested).toBe(true);
+    expect((await s.manager.applyPreview(id, "a")).failedChecks).toEqual(["test"]);
+    expect(b.failedChecks).toEqual([]);
+    const cb = await s.manager.checksPreview(id, "b");
+    expect(cb.latest).toEqual({});
+    expect(cb.fix).toBeUndefined(); // 버튼 정보는 a 미리보기에만
+    expect((await s.manager.checksPreview(id, "a")).fix).toMatchObject({ eligible: false, reason: "수정은 한 번만 할 수 있습니다" });
+    await expect(s.manager.startFix(id, { changesHash })).rejects.toBeInstanceOf(ExecStateError); // 2회째
+    // 삭제: a·b 사본 모두
+    const paths = executionPaths(env.root, id);
+    await s.manager.delete(id);
+    expect(existsSync(paths.workspace("a")) || existsSync(paths.workspace("b"))).toBe(false);
+  });
+
+  it("[RF1] 구현자 연속 실패 → fix_end failed, 상태 done, a 적용 가능. 2회째 409", async () => {
+    const { s, id, changesHash } = await failedA(() => [{ type: "error", message: "망함" }]);
+    await s.manager.startFix(id, { changesHash });
+    await idle(s);
+    expect((await s.store.get(id))!.meta.status).toBe("done");
+    expect(await fixEnds(s, id)).toMatchObject([{ outcome: "failed" }]);
+    await expect(s.manager.startFix(id, { changesHash })).rejects.toBeInstanceOf(ExecStateError);
+    expect(await s.manager.apply(id, { changesHash, candidate: "a", confirmUntested: true, confirmFailedChecks: true, confirmOutOfPlan: true })).toMatchObject({ applied: 2 });
+  });
+
+  it("[RF2] 수정 중 이벤트 저장 실패 → 세션 상태는 failed가 아니라 done, a 미리보기 가능", async () => {
+    const { s, id, changesHash } = await failedA();
+    const orig = s.store.append.bind(s.store);
+    vi.spyOn(s.store, "append").mockImplementation(async (sid, e) => {
+      if (e.type === "workspace_ready") throw new Error("디스크 가득");
+      return orig(sid, e);
+    });
+    await s.manager.startFix(id, { changesHash });
+    await idle(s);
+    const rec = (await s.store.get(id))!;
+    expect(rec.events.some((e) => e.type === "error" && e.message.includes("이벤트 저장 실패"))).toBe(true);
+    expect(rec.meta.status).toBe("done");
+    expect((await s.manager.applyPreview(id, "a")).changesHash).toBe(changesHash);
+  });
+
+  it("[RF2] 종료 저장(done)이 실패해도 대비 종료가 done: 한 번 실패 → 디스크 done, 둘 다 실패 → 메모리 done", async () => {
+    for (const times of [1, 2]) {
+      const { s, id, changesHash } = await failedA();
+      const orig = s.store.finish.bind(s.store);
+      let left = times;
+      vi.spyOn(s.store, "finish").mockImplementation(async (...a: Parameters<typeof orig>) => {
+        if (left > 0) { left--; throw new Error("디스크 가득"); }
+        return orig(...a);
+      });
+      await s.manager.startFix(id, { changesHash });
+      await idle(s);
+      expect(left).toBe(0);
+      expect((await s.store.get(id))!.meta.status).toBe("done");
+      expect((await s.manager.applyPreview(id, "a")).changesHash).toBe(changesHash);
+      vi.restoreAllMocks();
+      env.cleanup();
+      env = makeEnv();
+    }
+  });
+
+  it("[RF3] 재시작: fix_start만 남은 기록 → recoverFixes가 interrupted 1건, 2회째 409, a 적용 가능", async () => {
+    const { s, id, changesHash } = await failedA();
+    await s.store.append(id, { type: "fix_start", candidate: "b", from: "a", fromChangesHash: changesHash, scripts: ["test"], runIds: ["r1"], policyHint: false });
+    const m2 = makeManager({ claude: s.claude, codex: s.codex }, s.root, { execRoot: env.root });
+    expect(await m2.manager.recoverFixes()).toBe(1);
+    expect(await m2.manager.recoverFixes()).toBe(0);
+    const rec = (await m2.store.get(id))!;
+    expect(rec.events.filter((e) => e.type === "fix_end")).toMatchObject([{ candidate: "b", outcome: "interrupted" }]);
+    expect(rec.meta.status).toBe("done");
+    await expect(m2.manager.startFix(id, { changesHash })).rejects.toBeInstanceOf(ExecStateError);
+    expect(await m2.manager.apply(id, { changesHash, candidate: "a", confirmUntested: true, confirmFailedChecks: true, confirmOutOfPlan: true })).toMatchObject({ applied: 2 });
+  });
+
+  it("[RF3] 재시작: fix_end까지 저장되고 session_end 전에 죽은 기록도 닫는다 (fix_end는 그대로 1건)", async () => {
+    const { s, id, changesHash } = await failedA();
+    await s.store.append(id, { type: "fix_start", candidate: "b", from: "a", fromChangesHash: changesHash, scripts: ["test"], runIds: ["r1"], policyHint: false });
+    await s.store.append(id, { type: "fix_end", candidate: "b", outcome: "failed" });
+    const m2 = makeManager({ claude: s.claude, codex: s.codex }, s.root, { execRoot: env.root });
+    expect(await m2.manager.recoverFixes()).toBe(1);
+    expect(await m2.manager.recoverFixes()).toBe(0);
+    const rec = (await m2.store.get(id))!;
+    expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+    expect(rec.events.filter((e) => e.type === "fix_end")).toMatchObject([{ outcome: "failed" }]);
+  });
+
+  it("수정 승인은 미리보기의 대상 runId에 묶인다: 그 뒤 재실행으로 대상이 바뀌면 409, fix_start 없음", async () => {
+    const { s, id, changesHash } = await failedA();
+    expect((await s.manager.checksPreview(id, "a")).fix).toMatchObject({ runIds: ["r1"] });
+    await expect(s.manager.startFix(id, { changesHash, runIds: ["old"] })).rejects.toBeInstanceOf(StaleApprovalError);
+    expect(await ev(s, id, "fix_start")).toEqual([]);
+    expect(s.manager.runningId()).toBeNull();
+    expect(await s.manager.startFix(id, { changesHash, runIds: ["r1"] })).toEqual({ id });
+    await idle(s);
+  });
+
+  it("되돌리기는 화면이 본 적용 기록(startedAt)에 묶인다: 다른 적용이면 409, 원본 그대로", async () => {
+    const confirm = { confirmUntested: true, confirmFailedChecks: true, confirmOutOfPlan: true };
+    const { s, id, changesHash } = await failedA();
+    await s.manager.apply(id, { changesHash, candidate: "a", ...confirm });
+    const rec = (await s.store.get(id))!;
+    const startedAt = changesView(rec.meta, rec.events, "a")!.apply!.startedAt;
+    expect(typeof startedAt).toBe("string");
+    const before = scanSource(env.src).baselineHash;
+    await expect(s.manager.revert(id, "2000-01-01T00:00:00.000Z")).rejects.toBeInstanceOf(StaleApprovalError);
+    expect(scanSource(env.src).baselineHash).toBe(before);
+    expect(s.manager.runningId()).toBeNull();
+    expect(await s.manager.revert(id, startedAt)).toMatchObject({ restored: 2 });
+  });
+
+  it("변경 없는 수정(b == a)은 a의 테스트 결과를 공유한다: b로 적용해도 실패 확인을 우회하지 못한다", async () => {
+    const confirm = { confirmUntested: true, confirmOutOfPlan: true };
+    const { s, id, changesHash } = await failedA(() => [{ type: "final", text: "안 고침" }]);
+    await s.manager.startFix(id, { changesHash });
+    await idle(s);
+    const b = await s.manager.applyPreview(id, "b");
+    expect(b.changesHash).toBe(changesHash);
+    expect(b.failedChecks).toEqual(["test"]);
+    await expect(s.manager.apply(id, { changesHash, candidate: "b", ...confirm })).rejects.toBeInstanceOf(ApplyInputError);
+    expect(await s.manager.apply(id, { changesHash, candidate: "b", ...confirm, confirmFailedChecks: true })).toMatchObject({ applied: 2 });
+  });
+
+  it("대상 없음: timeout·정리 실패는 409", async () => {
+    for (const over of [{ outcome: "timeout", exitCode: undefined }, { cleanupOk: false }]) {
+      const { s, id, changesHash } = await failedA(fixed, over);
+      expect((await s.manager.checksPreview(id, "a")).fix).toMatchObject({ eligible: false, reason: expect.stringContaining("실패한 테스트가 없습니다") });
+      await expect(s.manager.startFix(id, { changesHash })).rejects.toBeInstanceOf(ExecStateError);
+      expect(s.manager.runningId()).toBeNull();
+    }
+  });
+
+  it("policyHint 실패도 허용, fix_start.policyHint true", async () => {
+    const { s, id, changesHash } = await failedA(fixed, { policyHint: true }, "Error: connect EPERM 127.0.0.1:5173");
+    expect((await s.manager.checksPreview(id, "a")).fix).toMatchObject({ eligible: true, policyHint: true });
+    await s.manager.startFix(id, { changesHash });
+    await idle(s);
+    expect(await ev(s, id, "fix_start")).toMatchObject([{ policyHint: true }]);
+    expect(s.claude.calls.findLast((c) => c.execution?.role === "implementer")!.prompt).toContain("격리 정책 때문일 수 있다");
+  });
+
+  it("[RF4] a를 적용한 세션은 수정 거부. 수정 뒤 a를 적용하면 b 적용 409, 되돌린 뒤엔 된다", async () => {
+    const confirm = { confirmUntested: true, confirmFailedChecks: true, confirmOutOfPlan: true };
+    const first = await failedA();
+    await first.s.manager.apply(first.id, { changesHash: first.changesHash, candidate: "a", ...confirm });
+    expect((await first.s.manager.checksPreview(first.id, "a")).fix).toMatchObject({ eligible: false, reason: expect.stringContaining("원본에 적용한") });
+    await expect(first.s.manager.startFix(first.id, { changesHash: first.changesHash })).rejects.toBeInstanceOf(ExecStateError);
+    env.cleanup();
+    env = makeEnv();
+    const { s, id, changesHash } = await failedA();
+    await s.manager.startFix(id, { changesHash });
+    await idle(s);
+    const hashB = (await s.manager.applyPreview(id, "b")).changesHash;
+    await s.manager.apply(id, { changesHash, candidate: "a", ...confirm });
+    await expect(s.manager.apply(id, { changesHash: hashB, candidate: "b", ...confirm })).rejects.toBeInstanceOf(ExecStateError);
+    await s.manager.revert(id);
+    expect(await s.manager.apply(id, { changesHash: hashB, candidate: "b", ...confirm })).toMatchObject({ applied: 2 });
+    expect(readFileSync(join(env.src, "lib", "b.ts"), "utf8")).toBe("export const b = 4;\n");
   });
 });

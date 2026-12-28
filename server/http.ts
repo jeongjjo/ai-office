@@ -18,7 +18,7 @@ import { CheckCopyError } from "./execution/check/copy.ts";
 import { CHECK_SCRIPTS, type CheckScript } from "./execution/check/status.ts";
 import { TAIL_BYTES } from "./execution/check/run.ts";
 import { executionPaths } from "./execution/storage.ts";
-import { CANDIDATE, changesView, RunRecordError } from "./execution/flow.ts";
+import { CANDIDATES, type CandidateName, changesView, RunRecordError } from "./execution/flow.ts";
 import type { SessionStore } from "./store/sessionStore.ts";
 import { MAX_PARTICIPANTS, MIN_PARTICIPANTS } from "./orchestrator/participants.ts";
 import { MAX_CONSENSUS_ROUNDS, UNLIMITED_ROUNDS } from "./orchestrator/consensus.ts";
@@ -341,12 +341,18 @@ export function buildApp(deps: {
     }
   });
 
-  app.get<{ Params: { id: string } }>("/api/sessions/:id/changes", async (req, reply) => {
+  /** 후보 이름 (생략 = undefined → 기본 후보, 잘못됨 = null → 400) */
+  const candidateOf = (v: unknown): CandidateName | undefined | null => (v === undefined ? undefined : CANDIDATES.includes(v as CandidateName) ? (v as CandidateName) : null);
+  const BAD_CANDIDATE = { error: `candidate는 ${CANDIDATES.join(" 또는 ")}여야 합니다` };
+
+  app.get<{ Params: { id: string }; Querystring: { candidate?: string } }>("/api/sessions/:id/changes", async (req, reply) => {
+    const candidate = candidateOf(req.query.candidate);
+    if (candidate === null) return reply.code(400).send(BAD_CANDIDATE);
     const rec = await store.get(req.params.id);
     if (!rec) return reply.code(404).send({ error: "세션 없음" });
     let view: ReturnType<typeof changesView>;
     try {
-      view = changesView(rec.meta, rec.events);
+      view = changesView(rec.meta, rec.events, candidate);
     } catch (e) {
       if (e instanceof RunRecordError) return reply.code(500).send({ error: e.message });
       throw e;
@@ -368,39 +374,60 @@ export function buildApp(deps: {
     return execConflict(reply, e) ?? reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
   };
 
-  app.get<{ Params: { id: string } }>("/api/sessions/:id/apply/preview", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { candidate?: string } }>("/api/sessions/:id/apply/preview", async (req, reply) => {
+    const candidate = candidateOf(req.query.candidate);
+    if (candidate === null) return reply.code(400).send(BAD_CANDIDATE);
     try {
-      return await manager.applyPreview(req.params.id);
+      return await manager.applyPreview(req.params.id, candidate);
     } catch (e) {
       return execError(reply, e);
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { changesHash?: unknown; confirmOutOfPlan?: unknown; confirmUntested?: unknown; confirmFailedChecks?: unknown } }>("/api/sessions/:id/apply", async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { changesHash?: unknown; confirmOutOfPlan?: unknown; confirmUntested?: unknown; confirmFailedChecks?: unknown; candidate?: unknown } }>("/api/sessions/:id/apply", async (req, reply) => {
     const { changesHash, confirmOutOfPlan, confirmUntested, confirmFailedChecks } = req.body ?? {};
     if (typeof changesHash !== "string") return reply.code(400).send({ error: "changesHash(화면에 보인 값)가 필요합니다" });
+    const candidate = candidateOf(req.body?.candidate);
+    if (candidate === null) return reply.code(400).send(BAD_CANDIDATE);
     try {
-      return await manager.apply(req.params.id, { changesHash, confirmOutOfPlan: confirmOutOfPlan === true, confirmUntested: confirmUntested === true, confirmFailedChecks: confirmFailedChecks === true });
+      return await manager.apply(req.params.id, { changesHash, confirmOutOfPlan: confirmOutOfPlan === true, confirmUntested: confirmUntested === true, confirmFailedChecks: confirmFailedChecks === true, candidate });
     } catch (e) {
       return execError(reply, e);
     }
   });
 
   // ---- 테스트 실행 (P3 PR2b, implementation-mode §6·§8). 중지는 기존 /stop ----
-  app.get<{ Params: { id: string } }>("/api/sessions/:id/checks/preview", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { candidate?: string } }>("/api/sessions/:id/checks/preview", async (req, reply) => {
+    const candidate = candidateOf(req.query.candidate);
+    if (candidate === null) return reply.code(400).send(BAD_CANDIDATE);
     try {
-      return await manager.checksPreview(req.params.id);
+      return await manager.checksPreview(req.params.id, candidate);
     } catch (e) {
       return execError(reply, e);
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { script?: unknown; checkHash?: unknown } }>("/api/sessions/:id/checks", async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { script?: unknown; checkHash?: unknown; candidate?: unknown } }>("/api/sessions/:id/checks", async (req, reply) => {
     const { script, checkHash } = req.body ?? {};
     if (!CHECK_SCRIPTS.includes(script as CheckScript)) return reply.code(400).send({ error: "script는 typecheck 또는 test여야 합니다" });
     if (typeof checkHash !== "string") return reply.code(400).send({ error: "checkHash(화면에 보인 값)가 필요합니다" });
+    const candidate = candidateOf(req.body?.candidate);
+    if (candidate === null) return reply.code(400).send(BAD_CANDIDATE);
     try {
-      return reply.code(202).send(await manager.startCheck(req.params.id, { script: script as CheckScript, checkHash }));
+      return reply.code(202).send(await manager.startCheck(req.params.id, { script: script as CheckScript, checkHash, candidate }));
+    } catch (e) {
+      return execError(reply, e);
+    }
+  });
+
+  // 수정 1회 (P3 PR3): 후보 a의 테스트 실패를 b에서 고친다. 화면은 SSE를 다시 연다
+  app.post<{ Params: { id: string }; Body: { changesHash?: unknown; runIds?: unknown } }>("/api/sessions/:id/fix", async (req, reply) => {
+    const changesHash = req.body?.changesHash;
+    const runIds = req.body?.runIds;
+    if (typeof changesHash !== "string") return reply.code(400).send({ error: "changesHash(화면에 보인 후보 a 값)가 필요합니다" });
+    if (!Array.isArray(runIds) || !runIds.length || !runIds.every((r) => typeof r === "string")) return reply.code(400).send({ error: "runIds(확인한 실패 실행 목록)가 필요합니다" });
+    try {
+      return reply.code(202).send(await manager.startFix(req.params.id, { changesHash, runIds }));
     } catch (e) {
       return execError(reply, e);
     }
@@ -410,8 +437,10 @@ export function buildApp(deps: {
     const rec = await store.get(req.params.id);
     const exec = rec?.meta.execution;
     if (!rec || !exec) return reply.code(404).send({ error: "세션 없음" });
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(req.params.runId) || !rec.events.some((e) => e.type === "checks_start" && e.runId === req.params.runId)) return reply.code(404).send({ error: "테스트 실행 없음" });
-    const file = join(executionPaths(exec.root, req.params.id).candidate(CANDIDATE), "checks", `${req.params.runId}.log`);
+    const start = /^[A-Za-z0-9_-]{1,64}$/.test(req.params.runId) ? rec.events.find((e) => e.type === "checks_start" && e.runId === req.params.runId) : undefined;
+    if (start?.type !== "checks_start") return reply.code(404).send({ error: "테스트 실행 없음" });
+    // 로그 위치는 그 실행의 후보 (지금 기본 후보가 아니라)
+    const file = join(executionPaths(exec.root, req.params.id).candidate(start.candidate), "checks", `${req.params.runId}.log`);
     try {
       const fh = await open(file, "r");
       try {
@@ -431,9 +460,11 @@ export function buildApp(deps: {
     }
   });
 
-  app.post<{ Params: { id: string } }>("/api/sessions/:id/revert", async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { startedAt?: unknown } }>("/api/sessions/:id/revert", async (req, reply) => {
+    const startedAt = req.body?.startedAt;
+    if (typeof startedAt !== "string") return reply.code(400).send({ error: "startedAt(화면에 보인 적용 기록)이 필요합니다" });
     try {
-      return await manager.revert(req.params.id);
+      return await manager.revert(req.params.id, startedAt);
     } catch (e) {
       return execError(reply, e);
     }
