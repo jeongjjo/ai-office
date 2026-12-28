@@ -25,6 +25,8 @@
 
 ### 보안
 
+- **토론 참가자 Claude에 comm·사용자 전역 지침이 섞이던 문제**
+  참고 폴더 없는 일반 주제 토론(`uFsXm-kUKL`)에서 Claude가 comm `CLAUDE.md`의 Gotcha를 인용했다. `InstructionsLoaded` 훅으로 실측하니 토론 작업 폴더(`workspaces/<id>`)가 저장소·홈 아래라 comm `CLAUDE.md`와 `~/.claude/CLAUDE.md`가 상위 폴더 지침(Project)으로 로드됐다(`--setting-sources project`로 사용자 설정을 꺼도 홈이 상위라 잡힘). 저장소 밖 대조군은 0개. 실행 모드는 이미 막혀 있었고 토론 모드만 비어 있었다. `discussArgs`에 `--settings {autoMemoryEnabled: false, claudeMdExcludes: instructionExcludes(cwd, "reviewer")}`를 넣었다. 재실측: 저장소 안 작업 폴더·참고 폴더(홈 밖/comm 자신)·참고 폴더 하위 파일 읽기 모두 로드 0개(훅 실행 확인). 참고 폴더(`--add-dir`) 지침은 수정 전에도 자동 로드되지 않아 제외하지 않았다. 답변 언어는 프롬프트(한국어)로 고정돼 있고, 반말 말투는 전역 지침에서 오던 것이라 바뀔 수 있다. 작업 폴더를 저장소 밖으로 옮기는 안은 기본 실행 루트도 홈 아래라 전역 지침을 못 막아 버렸다.
 - **근거 링크 읽기 프로세스의 Node 옵션 주입**
   `readPinned`가 `node -e READER <상대경로> …`로 자식을 띄웠는데, `-e` 뒤 인자도 Node 옵션으로 해석된다(실측: `node -e … --require=./x.js`가 x.js 실행). 참고 폴더에 `--require=.` 폴더와 `x.js`를 두고 그 경로의 근거를 요청하면, 자식 cwd가 참고 폴더라 `x.js`가 서버 사용자 권한으로 샌드박스 없이 실행됐다. 참고 폴더는 남의 저장소일 수 있고 링크는 AI 출력에서 만들어진다. ai-office 토론 `Yu7BWU7Ciu`(사실 확인 테스트)가 제기했고 직접 재현했다. 상대경로 앞에 `--`를 넣었고, 회귀 테스트는 해당 경로가 내용으로 읽히고 표식 파일이 안 생기는지 본다(`test/server/evidence.test.ts`).
 - **CLI 자식 env: 벤더·로캘 변수를 정확한 이름으로만**
@@ -41,6 +43,7 @@
   이력서에 넣을 항목과 면접 때 답할 근거가 CHANGELOG·Gotchas에 흩어져 있어 바로 꺼내 쓸 수 없었다. 백엔드 직무 기준 사례 3개(Claude headless 비용 32K→7K, CLI env 유출 허용 목록, 근거 링크 TOCTOU)를 이력서 줄과 사례별 증상·실측·원인·조치·한계·예상 질문으로 정리했다. 저장소가 private이라 이력서 줄은 파일명 없이 읽히게 쓰고, 사실은 기록에 있는 것만 옮겼다. 설계 `docs/superpowers/specs/2026-12-28-portfolio-design.md`.
 
 ### 관련 커밋
+- `[fix] 토론 참가자 Claude 상위·전역 지침 제외`
 - `[fix] 근거 링크 읽기 프로세스 Node 옵션 주입 차단`
 - `[fix] SessionStore 캐시 불일치·CLI env 접두사 허용 수정`
 - `[fix] CLI env 허용 목록에 인증 토큰 변수 추가 (Codex 리뷰 2건)`

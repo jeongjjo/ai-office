@@ -69,8 +69,11 @@ export function buildClaudeArgs(input: ClaudeArgsInput, model?: string): string[
 
 function discussArgs(input: ClaudeArgsInput): string[] {
   if (input.writable || input.execution) throw new Error("쓰기·실행 역할은 mode \"execute\"로만 만든다");
+  // 지침 격리: 작업 폴더(workspaces/<id>)가 저장소·홈 아래라 comm CLAUDE.md와 ~/.claude/CLAUDE.md가 상위 지침으로 로드됐다(실측).
+  // 작업 폴더엔 지침이 없으니 검토자처럼 안까지 뺀다. 참고 폴더(--add-dir) 지침은 자동 로드되지 않아(실측) 건드리지 않는다
+  const settings = { autoMemoryEnabled: false, claudeMdExcludes: instructionExcludes(input.cwd ?? process.cwd(), "reviewer") };
   // Read를 허용 목록에 넣지 않아야 cwd 밖 읽기가 기본 권한 규칙으로 거부된다 (실측)
-  return ["--allowedTools", "WebSearch", "WebFetch", "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit"];
+  return ["--allowedTools", "WebSearch", "WebFetch", "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "--settings", JSON.stringify(settings)];
 }
 
 /** 실행 역할: 허용 도구 목록 + 2차 금지 목록 + 지침 격리(상위·전역, 검토자는 사본 안도) + 자동 메모리 끔 */

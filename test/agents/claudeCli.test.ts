@@ -166,3 +166,20 @@ describe("createClaudeMapper 도구 기록", () => {
     expect(evs.at(-1)!.type).toBe("final");
   });
 });
+
+describe("buildClaudeArgs 토론 지침 격리", () => {
+  const settingsOf = (args: string[]) => JSON.parse(args[args.indexOf("--settings") + 1]);
+
+  it("작업 폴더 상위·작업 폴더 안·사용자 전역 지침을 제외하고 자동 메모리를 끈다 (상위 폴더에 홈이 있으면 전역 지침이 프로젝트 지침으로 로드됨, 실측)", () => {
+    const s = settingsOf(buildClaudeArgs({ ...base, cwd: "/Users/u/comm/workspaces/x" }));
+    expect(s.autoMemoryEnabled).toBe(false);
+    for (const p of ["/Users/u/comm/CLAUDE.md", "/Users/u/.claude/CLAUDE.md", "/Users/u/comm/workspaces/x/CLAUDE.md", "/CLAUDE.md"]) {
+      expect(s.claudeMdExcludes).toContain(p);
+    }
+  });
+
+  it("참고 폴더 지침은 제외 목록에 넣지 않는다 (--add-dir는 지침을 자동으로 읽지 않음, 실측)", () => {
+    const s = settingsOf(buildClaudeArgs({ ...base, cwd: "/w/x", referenceDir: "/ref" }));
+    expect(s.claudeMdExcludes).not.toContain("/ref/CLAUDE.md");
+  });
+});
