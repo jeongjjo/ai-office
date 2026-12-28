@@ -68,17 +68,20 @@ export async function approvePlan(id: string, hashes: { planHash: string; baseli
 }
 export const rejectPlan = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/plan/reject`).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 export const replanPlan = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/plan/replan`).then((r) => json<{ id: string }>(r));
-export const fetchChanges = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/changes`).then((r) => json<ChangesView>(r));
+const cq = (c: "a" | "b") => `?candidate=${c}`; // 후보는 항상 명시한다 (생략하면 서버가 최신 후보 b를 고른다)
+export const fetchChanges = (id: string, candidate: "a" | "b") => fetch(`/api/sessions/${encodeURIComponent(id)}/changes${cq(candidate)}`).then((r) => json<ChangesView>(r));
 export const discardExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/discard`).then((r) => json<{ ok: true }>(r)).then(() => undefined);
 // 원본 적용 (P3): 충돌·확인 누락은 서버 오류 메시지로 throw
-export const fetchApplyPreview = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/apply/preview`).then((r) => json<ApplyPreview>(r));
-export const applyExecution = (id: string, body: { changesHash: string; confirmOutOfPlan: boolean; confirmUntested: boolean; confirmFailedChecks: boolean }) =>
+export const fetchApplyPreview = (id: string, candidate: "a" | "b") => fetch(`/api/sessions/${encodeURIComponent(id)}/apply/preview${cq(candidate)}`).then((r) => json<ApplyPreview>(r));
+export const applyExecution = (id: string, body: { changesHash: string; confirmOutOfPlan: boolean; confirmUntested: boolean; confirmFailedChecks: boolean; candidate: "a" | "b" }) =>
   postJson(`/api/sessions/${encodeURIComponent(id)}/apply`, body).then((r) => json<{ applied: number; skipped: number }>(r));
 export interface RevertResult { restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
 export const revertExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/revert`).then((r) => json<RevertResult>(r));
 // 테스트 실행 (P3 PR2b): 시작은 202 → 화면이 스트림을 다시 연다. 중지는 stopSession
-export const fetchChecksPreview = (id: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/checks/preview`).then((r) => json<ChecksPreview>(r));
-export const startCheck = (id: string, body: { script: "typecheck" | "test"; checkHash: string }) =>
+export const fetchChecksPreview = (id: string, candidate: "a" | "b") => fetch(`/api/sessions/${encodeURIComponent(id)}/checks/preview${cq(candidate)}`).then((r) => json<ChecksPreview>(r));
+export const startCheck = (id: string, body: { script: "typecheck" | "test"; checkHash: string; candidate: "a" | "b" }) =>
   postJson(`/api/sessions/${encodeURIComponent(id)}/checks`, body).then((r) => json<{ runId: string }>(r));
 export const fetchCheckLog = (id: string, runId: string) =>
   fetch(`/api/sessions/${encodeURIComponent(id)}/checks/${encodeURIComponent(runId)}/log`).then((r) => json<{ size: number; truncated: boolean; text: string }>(r));
+/** 수정 1회 (P3 PR3): 후보 a의 changesHash로 시작 → 202, 화면이 스트림을 다시 연다 */
+export const startFix = (id: string, changesHash: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/fix`, { changesHash }).then((r) => json<{ id: string }>(r));

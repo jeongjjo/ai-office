@@ -379,7 +379,7 @@ describe("reduceView 실행 모드", () => {
       ev({ type: "phase", phase: "discarded" }),
     ].reduce(reduceView, approved);
     expect(v.status).toBe("done");
-    expect(v.exec).toMatchObject({ approved: true, workspaceFiles: 3, changes: { changesHash: "c", added: 1 }, review: { ok: false }, discarded: true });
+    expect(v.exec).toMatchObject({ approved: true, workspaceFiles: 3, changes: { a: { changesHash: "c", added: 1 } }, review: { a: { ok: false } }, discarded: true });
   });
 
   it("mode 없는 세션은 exec 없음 (기존 토론)", () => {
@@ -400,5 +400,42 @@ describe("테스트 실행 이벤트 (P3 PR2b)", () => {
     expect(v.status).toBe("done");
     expect(v.exec?.checkRun).toBeUndefined();
     expect(v.exec?.applySeq).toBe(4); // checks_end의 seq
+  });
+});
+
+describe("수정 1회 이벤트 (P3 PR3)", () => {
+  const fixStart = { candidate: "b" as const, from: "a" as const, fromChangesHash: "c", scripts: ["test" as const], runIds: ["r1"], policyHint: true };
+  const done = () => run(
+    ev({ type: "session_start", topic: "t", participants: ps, rounds: 1, mode: "execute" }),
+    ev({ type: "changes_ready", candidate: "a", changesHash: "c", added: 1, modified: 0, deleted: 0, outOfPlan: [] }),
+    ev({ type: "review_end", candidate: "a", changesHash: "c", ok: true }),
+    ev({ type: "session_end", status: "done" }),
+  );
+  it("a → b 순서로 고정·리뷰되면 둘 다 보존, fix_start는 진행 중, fix_end + session_end면 끝", () => {
+    seq = 0;
+    let v = reduceView(done(), ev({ type: "fix_start", ...fixStart }));
+    expect(v.status).toBe("running");
+    expect(v.exec?.fixRun).toEqual(fixStart);
+    v = [
+      ev({ type: "phase", phase: "fixing" }),
+      ev({ type: "changes_ready", candidate: "b", changesHash: "d", added: 2, modified: 0, deleted: 0, outOfPlan: [] }),
+      ev({ type: "review_end", candidate: "b", changesHash: "d", ok: false }),
+      ev({ type: "fix_end", candidate: "b", outcome: "done", changesHash: "d" }),
+    ].reduce(reduceView, v);
+    expect(v.exec?.fixRun).toBeUndefined();
+    expect(v.exec?.fix).toEqual({ candidate: "b", outcome: "done", changesHash: "d" });
+    expect(v.exec?.applySeq).toBe(v.lastSeq);
+    v = reduceView(v, ev({ type: "session_end", status: "done" }));
+    expect(v.status).toBe("done");
+    expect(v.exec?.changes).toMatchObject({ a: { changesHash: "c" }, b: { changesHash: "d", added: 2 } });
+    expect(v.exec?.review).toMatchObject({ a: { ok: true }, b: { ok: false } });
+  });
+  it("fix_end 없이 session_end가 오면(저장 실패) 진행 중으로 남지 않는다", () => {
+    seq = 0;
+    const d = done();
+    const v = [ev({ type: "fix_start", ...fixStart }), ev({ type: "session_end", status: "done" })].reduce(reduceView, d);
+    expect(v.status).toBe("done");
+    expect(v.exec?.fixRun).toBeUndefined();
+    expect(v.exec?.changes?.b).toBeUndefined();
   });
 });

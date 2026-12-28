@@ -263,10 +263,10 @@ dialog.delete-confirm::backdrop { overflow: hidden; overscroll-behavior: contain
 button.danger { background: #c92a2a; border-color: #c92a2a; color: #fff; font-weight: 600; }
 @media (max-width: 760px), (hover: none) { .session-actions { display: flex; } }
 
-.result-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.result-tabs button { padding: 4px 10px; border: 1px solid #c9cfdb; border-radius: 999px; background: #fff; color: #555; cursor: pointer; }
-.result-tabs button[aria-pressed="true"] { background: #1f2a44; border-color: #1f2a44; color: #fff; }
-.result-tabs button:focus-visible { outline: 2px solid #3b5bdb; outline-offset: 2px; }
+.result-tabs, .candidate-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.result-tabs button, .candidate-tabs button { padding: 4px 10px; border: 1px solid #c9cfdb; border-radius: 999px; background: #fff; color: #555; cursor: pointer; }
+.result-tabs button[aria-pressed="true"], .candidate-tabs button[aria-selected="true"] { background: #1f2a44; border-color: #1f2a44; color: #fff; }
+.result-tabs button:focus-visible, .candidate-tabs button:focus-visible { outline: 2px solid #3b5bdb; outline-offset: 2px; }
 
 /* ---- 실행 모드 ---- */
 .badge-awaiting_approval { background: #e8590c; }
@@ -306,4 +306,5 @@ fieldset.field legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
 .apply-section h3, .checks-section h3 { margin: 0 0 6px; font-size: 14px; }
 .apply-section label { display: block; margin: 6px 0; }
 .apply-section button + button, .checks-section button + button { margin-left: 8px; }
+.fix-once { margin: 8px 0; }
 .check-scripts { padding-left: 18px; }

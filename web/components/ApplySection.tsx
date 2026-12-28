@@ -10,7 +10,7 @@ const STATE_LABEL = { started: "⚠️ 적용이 끝나지 않았다 (중간에 
  * 원본 적용 미리보기·적용·되돌리기 (P3 PR1). 파일별 선택 적용은 없다(전체 아니면 거부).
  * canApply: 끝난 온전한 후보이고 폐기 전. 되돌리기는 사본이 없어도(폐기 뒤) 된다.
  */
-export function ApplySection(props: { sessionId: string; data: ChangesView; canApply: boolean }) {
+export function ApplySection(props: { sessionId: string; data: ChangesView; candidate: "a" | "b"; canApply: boolean }) {
   const { data } = props;
   const [preview, setPreview] = useState<ApplyPreview | null>(null);
   const [outOfPlanOk, setOutOfPlanOk] = useState(false);
@@ -32,14 +32,14 @@ export function ApplySection(props: { sessionId: string; data: ChangesView; canA
   };
   const loadPreview = () => run(async () => {
     setReverted(null);
-    setPreview(await fetchApplyPreview(props.sessionId));
+    setPreview(await fetchApplyPreview(props.sessionId, props.candidate));
     setOutOfPlanOk(false);
     setUntestedOk(false);
     setFailedOk(false);
   });
   const apply = () => run(async () => {
     if (!preview) return;
-    await applyExecution(props.sessionId, { changesHash: preview.changesHash, confirmOutOfPlan: outOfPlanOk, confirmUntested: untestedOk, confirmFailedChecks: failedOk });
+    await applyExecution(props.sessionId, { changesHash: preview.changesHash, confirmOutOfPlan: outOfPlanOk, confirmUntested: untestedOk, confirmFailedChecks: failedOk, candidate: props.candidate });
     setPreview(null);
   });
   const revert = () => run(async () => {

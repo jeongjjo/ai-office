@@ -7,12 +7,17 @@ export interface ExecView {
   plan?: Ev<"plan_ready"> & { text: string };
   approved?: true;
   workspaceFiles?: number;
-  changes?: Ev<"changes_ready"> & { seq: number };
-  review?: Ev<"review_end">;
+  changes?: Partial<Record<Candidate, Ev<"changes_ready"> & { seq: number }>>; // 후보별 마지막 고정 (b = 수정 1회)
+  review?: Partial<Record<Candidate, Ev<"review_end">>>;
   discarded?: true;
   applySeq?: number; // 마지막 적용·되돌리기·테스트 끝 이벤트 (변경 패널·테스트 영역이 다시 읽는 신호)
   checkRun?: Ev<"checks_start">; // 진행 중인 테스트 실행 (checks_end가 오면 지움)
+  fixRun?: Ev<"fix_start">; // 진행 중인 수정 1회 (fix_end나 session_end가 오면 지움)
+  fix?: Ev<"fix_end">;
 }
+export type Candidate = "a" | "b";
+/** 서버 defaultCandidate와 같은 규칙: 온전한 b가 고정됐으면 b, 아니면 a */
+export const defaultCandidate = (e: ExecView | undefined): Candidate => (e?.changes?.b && !e.changes.b.partial ? "b" : "a");
 
 /** 발언 중 도구 사용 한 건 (읽은 파일·실행한 명령·웹 검색) */
 export interface ViewTool {
@@ -150,7 +155,8 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
         Object.entries(v.slotStates).map(([k, s]) => [k, s.state === "error" ? s : { state: "idle" as SlotState }]),
       );
       // 결론 없이 끝난 후속 구간(중지·실패)은 직전 결론을 유지한다
-      return { ...base, status: e.status, result: e.result ?? v.result, ...(e.result !== undefined ? { results: [...(v.results ?? []), e.result] } : {}), resultStale: e.result === undefined ? v.resultStale : undefined, messages, slotStates };
+      // 수정 중 저장 실패면 fix_end 없이 끝난다 (재시작 때 interrupted로 닫힘): 진행 중으로 남기지 않는다
+      return { ...base, status: e.status, ...(v.exec?.fixRun ? { exec: { ...v.exec, fixRun: undefined } } : {}), result: e.result ?? v.result, ...(e.result !== undefined ? { results: [...(v.results ?? []), e.result] } : {}), resultStale: e.result === undefined ? v.resultStale : undefined, messages, slotStates };
     }
     case "followup_start": {
       const index = countOf(v, "followup") + 1;
@@ -207,11 +213,11 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
       return { ...base, exec: { ...v.exec, workspaceFiles: e.fileCount } };
     case "changes_ready": {
       const { type: _t, ts: _ts, ...changes } = e;
-      return { ...base, exec: { ...v.exec, changes } };
+      return { ...base, exec: { ...v.exec, changes: { ...v.exec?.changes, [e.candidate]: changes } } };
     }
     case "review_end": {
       const { type: _t, seq: _s, ts: _ts, ...review } = e;
-      return { ...base, exec: { ...v.exec, review } };
+      return { ...base, exec: { ...v.exec, review: { ...v.exec?.review, [e.candidate]: review } } };
     }
     case "apply_end":
     case "revert_end":
@@ -223,9 +229,14 @@ export function reduceView(v: SessionView, e: StoredEvent): SessionView {
     }
     case "checks_end":
       return { ...base, exec: { ...v.exec, checkRun: undefined, applySeq: e.seq } };
-    // 수정 1회 화면 표시는 아직 없음 (P3 PR3 화면 작업에서)
-    case "fix_start":
-    case "fix_end":
-      return base;
+    // 수정 1회: 테스트 실행처럼 세션은 done 그대로, 화면만 진행 중으로
+    case "fix_start": {
+      const { type: _t, seq: _s, ts: _ts, ...run } = e;
+      return { ...base, status: "running", error: undefined, exec: { ...v.exec, fixRun: run } };
+    }
+    case "fix_end": {
+      const { type: _t, seq: _s, ts: _ts, ...fix } = e;
+      return { ...base, exec: { ...v.exec, fixRun: undefined, fix, applySeq: e.seq } };
+    }
   }
 }
