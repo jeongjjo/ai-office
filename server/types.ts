@@ -221,7 +221,7 @@ export interface ChangesView {
   sourceWarning?: string;
   discarded: boolean;
   /** 원본 적용 기록 (P3): 파일별 상태는 journal이 아니라 지금 원본 해시로 판정 (applied = 후보, base = 기준, changed = 둘 다 아님) */
-  apply?: { state: "started" | "done" | "reverting" | "reverted"; candidate: string; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] };
+  apply?: { state: "started" | "done" | "reverting" | "reverted"; candidate: string; startedAt: string; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] };
 }
 
 /** GET /api/sessions/:id/apply/preview: 쓰기 없이 판정한 결과. conflicts가 있으면 적용할 수 없다 */
@@ -246,5 +246,5 @@ export interface ChecksPreview {
   /** 실행할 수 없는 이유 (전역 차단·적용한 세션 등). 있으면 시작 버튼을 끈다 */
   blocked?: string;
   /** 수정 1회 버튼 (a 미리보기에만). scripts = 대상 실패 스크립트, policyHint = 그중 격리 정책 힌트가 있음 */
-  fix?: { eligible: boolean; reason?: string; scripts: ("typecheck" | "test")[]; policyHint: boolean };
+  fix?: { eligible: boolean; reason?: string; scripts: ("typecheck" | "test")[]; runIds: string[]; policyHint: boolean }; // runIds: POST /fix에 그대로 보낸다
 }

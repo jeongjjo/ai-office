@@ -101,3 +101,4 @@
 - 새 `SessionEvent`를 서버에 추가하면 `web/sessionView.ts` `reduceView`(모든 이벤트를 다뤄야 하는 반환 타입)가 typecheck를 깬다. 새 `ExecPhase`는 전이를 안 써도 `approval.ts` `TRANSITIONS`에 키가 필요하다. 정적 렌더 테스트(renderToStaticMarkup)는 effect가 안 돌아 fetch로 채우는 섹션은 초기값 prop(`initialPreview`)으로 테스트한다.
 - 실제 서버(4317)가 저장소 잠금을 쥔 채 실 CLI 서버를 하나 더 띄우려면 `git archive HEAD | tar -x -C <scratch>/comm` + `node_modules` 심링크로 다른 경로에서 띄운다(잠금 포트·`data/`가 경로 기준이라 분리됨) + `COMM_EXEC_ROOT=<scratch>/exec PORT=<다른 포트>`. 두 번째 vite는 `--bypass-lock`(`vite:command-lock`).
 - 실제 Claude 구현자는 수정 1회 요청보다 요구사항·승인된 계획의 범위 제한("기존 코드는 바꾸지 마")을 우선해 고치지 않고 보고만 했다(실측 2026-12-28) → 실측 시나리오는 버그가 요구 범위 안에 있게 만든다.
+- 확인 화면을 거치는 요청(되돌리기·수정 1회)은 화면이 본 기록에 묶는다: 되돌리기 = journal `startedAt`, 수정 = 대상 `runIds`. 실행 자리 잠금은 순서대로 도착한 옛 탭 요청을 못 거른다(다른 탭이 a를 되돌리고 b를 적용한 뒤 옛 탭 되돌리기가 b를 지움). `recoverFixes`는 `fix_end` 유무만 보지 말고 마지막 이벤트가 `session_end`인지도 본다(fix_end와 session_end는 따로 저장돼 그 사이에 죽으면 화면이 진행 중에 갇힘).

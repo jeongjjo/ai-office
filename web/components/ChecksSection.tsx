@@ -40,7 +40,7 @@ export function ChecksSection(props: { sessionId: string; view: SessionView; can
   const startFixing = () => act(async () => {
     const msg = `실패한 ${fix!.scripts.join(", ")} 출력 끝을 구현자에게 주고 후보 b를 만든다 (세션당 1회, a는 그대로 남는다).${fix!.policyHint ? `\n\n⚠️ ${POLICY_HINT}` : ""}\n계속할까?`;
     if (!confirm(msg)) return;
-    await startFix(props.sessionId, props.changesHash);
+    await startFix(props.sessionId, props.changesHash, fix!.runIds);
     await props.onStarted();
   });
   return (

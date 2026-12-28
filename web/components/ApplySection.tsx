@@ -44,7 +44,7 @@ export function ApplySection(props: { sessionId: string; data: ChangesView; cand
   });
   const revert = () => run(async () => {
     if (!confirm("이번에 쓴 파일 중 아직 후보 내용인 것만 원래대로 되돌린다. 적용 뒤 바뀐 파일은 그대로 둔다. 계속할까?")) return;
-    setReverted(await revertExecution(props.sessionId));
+    setReverted(await revertExecution(props.sessionId, data.apply!.startedAt));
   });
 
   const active = data.apply && data.apply.state !== "reverted";

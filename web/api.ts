@@ -76,7 +76,7 @@ export const fetchApplyPreview = (id: string, candidate: "a" | "b") => fetch(`/a
 export const applyExecution = (id: string, body: { changesHash: string; confirmOutOfPlan: boolean; confirmUntested: boolean; confirmFailedChecks: boolean; candidate: "a" | "b" }) =>
   postJson(`/api/sessions/${encodeURIComponent(id)}/apply`, body).then((r) => json<{ applied: number; skipped: number }>(r));
 export interface RevertResult { restored: number; kept: { path: string; reason: string }[]; baselineTampered: string[] }
-export const revertExecution = (id: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/revert`).then((r) => json<RevertResult>(r));
+export const revertExecution = (id: string, startedAt: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/revert`, { startedAt }).then((r) => json<RevertResult>(r));
 // 테스트 실행 (P3 PR2b): 시작은 202 → 화면이 스트림을 다시 연다. 중지는 stopSession
 export const fetchChecksPreview = (id: string, candidate: "a" | "b") => fetch(`/api/sessions/${encodeURIComponent(id)}/checks/preview${cq(candidate)}`).then((r) => json<ChecksPreview>(r));
 export const startCheck = (id: string, body: { script: "typecheck" | "test"; checkHash: string; candidate: "a" | "b" }) =>
@@ -84,4 +84,4 @@ export const startCheck = (id: string, body: { script: "typecheck" | "test"; che
 export const fetchCheckLog = (id: string, runId: string) =>
   fetch(`/api/sessions/${encodeURIComponent(id)}/checks/${encodeURIComponent(runId)}/log`).then((r) => json<{ size: number; truncated: boolean; text: string }>(r));
 /** 수정 1회 (P3 PR3): 후보 a의 changesHash로 시작 → 202, 화면이 스트림을 다시 연다 */
-export const startFix = (id: string, changesHash: string) => postJson(`/api/sessions/${encodeURIComponent(id)}/fix`, { changesHash }).then((r) => json<{ id: string }>(r));
+export const startFix = (id: string, changesHash: string, runIds: string[]) => postJson(`/api/sessions/${encodeURIComponent(id)}/fix`, { changesHash, runIds }).then((r) => json<{ id: string }>(r));

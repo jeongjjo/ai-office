@@ -672,7 +672,7 @@ describe("원본 적용 (P3 PR1)", () => {
     writeFileSync(join(env.src, "lib", "b.ts"), "export const b = 2;\n");
     const fresh = makeManager({ claude: s.claude, codex: s.codex }, s.root, { execRoot: env.root });
     const rec = (await fresh.store.get(id))!;
-    expect(changesView(rec.meta, rec.events)!.apply).toEqual({ state: "started", candidate: "a", files: [{ path: "extra.ts", now: "applied" }, { path: "lib/b.ts", now: "base" }] });
+    expect(changesView(rec.meta, rec.events)!.apply).toEqual({ state: "started", candidate: "a", startedAt: expect.any(String), files: [{ path: "extra.ts", now: "applied" }, { path: "lib/b.ts", now: "base" }] });
     await expect(fresh.manager.delete(id)).rejects.toBeInstanceOf(ApplyPendingError);
     await expect(fresh.manager.apply(id, req)).rejects.toBeInstanceOf(ExecStateError);
     expect(await fresh.manager.revert(id)).toEqual({ restored: 1, kept: [], baselineTampered: [] });
@@ -831,7 +831,7 @@ describe("수정 1회 API (P3 PR3)", () => {
 
   it("실패한 a → 수정 → fix_end done, 상태 done, a·b 모두 미리보기. b는 a의 테스트 결과를 보지 않는다", async () => {
     const { s, id, changesHash } = await failedA();
-    expect((await s.manager.checksPreview(id, "a")).fix).toEqual({ eligible: true, scripts: ["test"], policyHint: false });
+    expect((await s.manager.checksPreview(id, "a")).fix).toEqual({ eligible: true, scripts: ["test"], runIds: ["r1"], policyHint: false });
     await expect(s.manager.startFix(id, { changesHash: "x" })).rejects.toBeInstanceOf(StaleApprovalError);
     expect(await s.manager.startFix(id, { changesHash })).toEqual({ id });
     await idle(s);
@@ -915,6 +915,42 @@ describe("수정 1회 API (P3 PR3)", () => {
     expect(rec.meta.status).toBe("done");
     await expect(m2.manager.startFix(id, { changesHash })).rejects.toBeInstanceOf(ExecStateError);
     expect(await m2.manager.apply(id, { changesHash, candidate: "a", confirmUntested: true, confirmFailedChecks: true, confirmOutOfPlan: true })).toMatchObject({ applied: 2 });
+  });
+
+  it("[RF3] 재시작: fix_end까지 저장되고 session_end 전에 죽은 기록도 닫는다 (fix_end는 그대로 1건)", async () => {
+    const { s, id, changesHash } = await failedA();
+    await s.store.append(id, { type: "fix_start", candidate: "b", from: "a", fromChangesHash: changesHash, scripts: ["test"], runIds: ["r1"], policyHint: false });
+    await s.store.append(id, { type: "fix_end", candidate: "b", outcome: "failed" });
+    const m2 = makeManager({ claude: s.claude, codex: s.codex }, s.root, { execRoot: env.root });
+    expect(await m2.manager.recoverFixes()).toBe(1);
+    expect(await m2.manager.recoverFixes()).toBe(0);
+    const rec = (await m2.store.get(id))!;
+    expect(rec.events.at(-1)).toMatchObject({ type: "session_end", status: "done" });
+    expect(rec.events.filter((e) => e.type === "fix_end")).toMatchObject([{ outcome: "failed" }]);
+  });
+
+  it("수정 승인은 미리보기의 대상 runId에 묶인다: 그 뒤 재실행으로 대상이 바뀌면 409, fix_start 없음", async () => {
+    const { s, id, changesHash } = await failedA();
+    expect((await s.manager.checksPreview(id, "a")).fix).toMatchObject({ runIds: ["r1"] });
+    await expect(s.manager.startFix(id, { changesHash, runIds: ["old"] })).rejects.toBeInstanceOf(StaleApprovalError);
+    expect(await ev(s, id, "fix_start")).toEqual([]);
+    expect(s.manager.runningId()).toBeNull();
+    expect(await s.manager.startFix(id, { changesHash, runIds: ["r1"] })).toEqual({ id });
+    await idle(s);
+  });
+
+  it("되돌리기는 화면이 본 적용 기록(startedAt)에 묶인다: 다른 적용이면 409, 원본 그대로", async () => {
+    const confirm = { confirmUntested: true, confirmFailedChecks: true, confirmOutOfPlan: true };
+    const { s, id, changesHash } = await failedA();
+    await s.manager.apply(id, { changesHash, candidate: "a", ...confirm });
+    const rec = (await s.store.get(id))!;
+    const startedAt = changesView(rec.meta, rec.events, "a")!.apply!.startedAt;
+    expect(typeof startedAt).toBe("string");
+    const before = scanSource(env.src).baselineHash;
+    await expect(s.manager.revert(id, "2000-01-01T00:00:00.000Z")).rejects.toBeInstanceOf(StaleApprovalError);
+    expect(scanSource(env.src).baselineHash).toBe(before);
+    expect(s.manager.runningId()).toBeNull();
+    expect(await s.manager.revert(id, startedAt)).toMatchObject({ restored: 2 });
   });
 
   it("대상 없음: timeout·정리 실패는 409", async () => {

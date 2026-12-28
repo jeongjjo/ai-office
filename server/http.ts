@@ -421,11 +421,13 @@ export function buildApp(deps: {
   });
 
   // 수정 1회 (P3 PR3): 후보 a의 테스트 실패를 b에서 고친다. 화면은 SSE를 다시 연다
-  app.post<{ Params: { id: string }; Body: { changesHash?: unknown } }>("/api/sessions/:id/fix", async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { changesHash?: unknown; runIds?: unknown } }>("/api/sessions/:id/fix", async (req, reply) => {
     const changesHash = req.body?.changesHash;
+    const runIds = req.body?.runIds;
     if (typeof changesHash !== "string") return reply.code(400).send({ error: "changesHash(화면에 보인 후보 a 값)가 필요합니다" });
+    if (!Array.isArray(runIds) || !runIds.length || !runIds.every((r) => typeof r === "string")) return reply.code(400).send({ error: "runIds(확인한 실패 실행 목록)가 필요합니다" });
     try {
-      return reply.code(202).send(await manager.startFix(req.params.id, { changesHash }));
+      return reply.code(202).send(await manager.startFix(req.params.id, { changesHash, runIds }));
     } catch (e) {
       return execError(reply, e);
     }
@@ -458,9 +460,11 @@ export function buildApp(deps: {
     }
   });
 
-  app.post<{ Params: { id: string } }>("/api/sessions/:id/revert", async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { startedAt?: unknown } }>("/api/sessions/:id/revert", async (req, reply) => {
+    const startedAt = req.body?.startedAt;
+    if (typeof startedAt !== "string") return reply.code(400).send({ error: "startedAt(화면에 보인 적용 기록)이 필요합니다" });
     try {
-      return await manager.revert(req.params.id);
+      return await manager.revert(req.params.id, startedAt);
     } catch (e) {
       return execError(reply, e);
     }

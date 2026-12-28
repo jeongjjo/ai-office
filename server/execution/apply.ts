@@ -158,7 +158,7 @@ function cleanTmp(abs: string, a: ApplyAction): string | undefined {
   return undefined;
 }
 
-export interface ApplyStateView { state: JournalState; candidate: string; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] }
+export interface ApplyStateView { state: JournalState; candidate: string; startedAt: string; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] }
 
 /** 재시작 뒤 표시용: journal이 아니라 실제 해시로 파일마다 판정 (자동 복원 없음) */
 export function readApplyState(journal: string, source: string): ApplyStateView | undefined {
@@ -167,6 +167,7 @@ export function readApplyState(journal: string, source: string): ApplyStateView 
   return {
     state: j.state,
     candidate: j.candidate,
+    startedAt: j.startedAt, // 되돌리기 요청이 이 적용 기록을 가리키는 표식
     files: j.files.filter(isWrite).map((a) => {
       try {
         const s = stateOf(join(source, a.path));

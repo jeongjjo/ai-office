@@ -505,7 +505,7 @@ export class SessionManager {
     let fix: ChecksPreview["fix"];
     if (ctx.candidate === "a") {
       const f = this.fixState(rec, ctx);
-      fix = { eligible: !f.reason, ...(f.reason ? { reason: f.reason } : {}), scripts: f.targets.map((e) => e.script), policyHint: f.targets.some((e) => !!e.policyHint) };
+      fix = { eligible: !f.reason, ...(f.reason ? { reason: f.reason } : {}), scripts: f.targets.map((e) => e.script), runIds: f.targets.map((e) => e.runId), policyHint: f.targets.some((e) => !!e.policyHint) };
     }
     return { ...state, limits: DEFAULT_LIMITS, ...(blocked ? { blocked } : {}), ...(fix ? { fix } : {}) };
   }
@@ -526,7 +526,7 @@ export class SessionManager {
    * 수정 1회 (P3 PR3): a의 테스트 실패 로그 끝을 구현자에게 주고 b를 만든다. 세션 상태는 done 그대로(a를 계속 쓸 수 있게).
    * fix_start를 먼저 저장한다: 2회째 거부와 재시작 정리(recoverFixes)의 근거.
    */
-  async startFix(id: string, req: { changesHash: string }): Promise<{ id: string }> {
+  async startFix(id: string, req: { changesHash: string; runIds?: string[] }): Promise<{ id: string }> {
     const { run, rec, exec } = await this.occupyExecution(id);
     try {
       if (rec.events.some((e) => e.type === "fix_start")) throw new ExecStateError("수정은 한 번만 할 수 있습니다");
@@ -534,6 +534,10 @@ export class SessionManager {
       if (req.changesHash !== ctx.changesHash) throw new StaleApprovalError("수정하려는 변경이 고정된 후보 a와 다릅니다 (화면을 새로고침하세요)");
       const { reason, targets } = this.fixState(rec, ctx);
       if (reason) throw new ExecStateError(reason);
+      // 확인 화면에 보인 실패 실행과 같아야 한다: 그 뒤 다른 탭에서 재실행하면 보지 않은 로그가 구현자에게 간다 (HTTP는 필수, 내부 호출은 생략 가능)
+      if (req.runIds && [...req.runIds].sort().join("\n") !== targets.map((e) => e.runId).sort().join("\n")) {
+        throw new StaleApprovalError("수정 대상 테스트 결과가 확인한 뒤 바뀌었습니다 (화면을 새로고침하세요)");
+      }
       const p = planOf(rec.events)!; // applyContext가 확인했다
       const approved = rec.events.findLast((e) => e.type === "approved");
       if (!approved) throw new ExecStateError("승인 기록이 없습니다");
@@ -564,15 +568,18 @@ export class SessionManager {
     }
   }
 
-  /** 서버 시작 때 (recoverChecks 뒤): 끝나지 않은 수정(fix_start 뒤 fix_end 없음)을 interrupted로 닫는다. 상태는 그대로(done) */
+  /** 서버 시작 때 (recoverChecks 뒤): 끝나지 않은 수정을 닫는다. fix_end가 없으면 interrupted를 더하고, fix_end만 있고 session_end가 없으면 종료만. 상태는 그대로(done) */
   async recoverFixes(): Promise<number> {
     let n = 0;
     for (const m of await this.deps.store.list()) {
       if (m.mode !== "execute" || !m.execution || m.deletePending) continue;
       const rec = await this.deps.store.get(m.id);
       const i = rec ? rec.events.findLastIndex((e) => e.type === "fix_start") : -1;
-      if (!rec || i < 0 || rec.events.slice(i).some((e) => e.type === "fix_end")) continue;
-      await this.deps.store.finish(m.id, rec.meta.status, undefined, [{ type: "fix_end", candidate: "b", outcome: "interrupted" }]);
+      if (!rec || i < 0) continue;
+      const ended = rec.events.slice(i).some((e) => e.type === "fix_end");
+      // fix_end와 session_end는 따로 저장된다: 그 사이에 죽으면 fix_end만 남아 화면이 진행 중에 갇힌다 → session_end만 더한다
+      if (ended && rec.events.at(-1)?.type === "session_end") continue;
+      await this.deps.store.finish(m.id, rec.meta.status, undefined, ended ? [] : [{ type: "fix_end", candidate: "b", outcome: "interrupted" }]);
       n++;
     }
     return n;
@@ -737,10 +744,14 @@ export class SessionManager {
   }
 
   /** 되돌리기: 이번에 쓴 파일 중 아직 후보 내용인 것만 기준으로. 사본이 없어도(폐기 뒤) baseline/과 journal로 한다 */
-  async revert(id: string): Promise<RevertResult> {
+  async revert(id: string, startedAt?: string): Promise<RevertResult> {
     const { run, rec, exec } = await this.occupyExecution(id);
     try {
       const paths = executionPaths(exec.root, id);
+      // 화면이 본 적용 기록과 같아야 한다: 다른 탭에서 되돌리고 다른 후보를 적용했으면 그 적용을 지우게 된다 (HTTP는 필수)
+      if (startedAt !== undefined && readJournal(paths.applyJournal)?.startedAt !== startedAt) {
+        throw new StaleApprovalError("되돌리려는 적용 기록이 화면과 다릅니다 (화면을 새로고침하세요)");
+      }
       const r = revertApply({ source: exec.projectDir, baseline: paths.baseline, journal: paths.applyJournal });
       // 되돌린 후보는 journal에 적힌 것 (지금 기본 후보가 아니라)
       await this.finishRequested(run, rec.meta.status, [{ type: "revert_end", candidate: readJournal(paths.applyJournal)!.candidate, ...r }]);
