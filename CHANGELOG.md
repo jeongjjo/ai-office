@@ -7,10 +7,25 @@
 - **테스트 실패 출력의 격리 정책 힌트(`policyHint`)**
   실패한 테스트가 코드 문제인지 격리 정책 차단인지 구분할 단서가 없었다. `failed`이고 출력 끝에 `EPERM`·`Operation not permitted`가 있으면 `checks_end.policyHint`를 붙인다(`policyHintOf`). P3 PR3 수정 1회에서 쓸 `readLogTail`도 export했다. 문구 기반 참고 표시라 오류를 삼키는 테스트는 잡지 못한다.
 
+- **P3 PR3: 테스트 실패 수정 1회 (후보 b)**
+  후보 `a`의 테스트가 실패하면 사용자가 직접 고치거나 다시 계획해야 했다. 이제 0이 아닌 코드로 끝난 실패(`fixTargets`)에 한해 "실패 고치기 (1회)"를 누르면, `a` 사본을 복사해 검증한 `b`(`prepareFixWorkspace`)에서 구현자가 실패 로그 끝 32KB를 받아 고치고 검토자가 다시 본다(`runFix`, `POST /api/sessions/:id/fix`). `b`의 리뷰·테스트·적용 승인은 `b`의 `changesHash`에만 묶인다. 후보 이름은 인자로 받는다(`defaultCandidate`, API `candidate`, 화면 a/b 탭). 세션 status는 done 그대로이고(사용자 결정) `fix_start`/`fix_end` 이벤트로 남긴다. 그래서 `b`가 실패·중지되거나 저장이 실패해도 `a`를 그대로 적용할 수 있다. 저장 실패 경로가 failed로 닫으면 `applyContext`가 `a`까지 막아서 `run.fix`면 done으로 닫게 했다. 재시작 때 열린 수정은 `recoverFixes`가 interrupted로 닫고, 2회째는 `fix_start` 존재로 거부한다. `policyHint` 실패도 화면 경고와 구현자 지침("격리를 우회하지 마라")을 붙여 허용한다(사용자 결정).
+  - 실측(2026-12-28, 실제 Claude 구현자·검토자, `scripts/demo-project` 사본에 `mul`이 `a + b`인 버그와 실패 테스트를 넣은 임시 프로젝트, 별도 경로·포트 4329·임시 저장 루트): 계획 → 승인 → 구현 `a`(sub 추가) → 리뷰 → `test` 실패(exit 1, policyHint 없음, `fix.eligible`) → 수정 → `b` 고정·재검토 → `b` `test`까지 API로 끝까지 돌았다. `b`의 미리보기는 `latest: {}`·`untested`로 `a` 결과가 넘어가지 않았고, 2회째는 "수정은 한 번만"으로 막혔다. 원본 파일 해시는 전후 같았다. 단 요구사항에 "sub 외 기존 코드는 바꾸지 마"를 넣었더니 구현자가 수정 요청보다 그 범위를 우선해 아무것도 고치지 않고 보고만 했다(`b` = `a`, 같은 `changesHash`, `b` 테스트도 실패). `b` 통과 경로는 FakeAgent 테스트로만 확인됐다.
+
 ### 버그 수정
 
 - **실행 세션 화면: 채팅 로그 아래 빈 공간으로 변경 패널이 밀리던 문제**
   `.chat-log`가 `flex: 1`이라 `main`의 남는 높이를 전부 차지했다. 토론 화면은 아래가 결과 카드뿐이라 티가 안 났지만, 실행 화면은 로그가 짧고 창이 높으면 로그 아래가 빈칸이 되고 변경 패널(`ChangesPanel`)이 맨 아래로 밀렸다. 실행 세션에서만 `chat-log-exec`(`flex: 0 1 auto`)로 내용 높이만 쓰게 했다. 넘칠 때 140px까지 줄어드는 동작은 그대로다. 데모 서버 + 헤드리스 Edge(1280·500px, 높은 창 포함)로 전후 확인.
+
+### 관련 커밋
+- `[docs] P3 PR3 수정 1회 계획`
+- `[feat] 테스트 실패 출력의 격리 정책 힌트(policyHint)`
+- `[refactor] 실행 후보 이름을 인자로 (수정 1회 준비)`
+- `[feat] 수정 후보 사본 관문 prepareFixWorkspace`
+- `[feat] 수정 1회 흐름 runFix (후보 b 구현·재검토)`
+- `[feat] 수정 1회 API·재시작 정리`
+- `[fix] 수정 실행 저장 실패 시에도 done으로 닫기`
+- `[feat] 수정 1회 화면: 후보 탭·고치기 버튼·정책 힌트`
+- `[docs] P3 PR3 수정 1회 설계·인수인계 갱신`
 
 ## 2026-12-24
 
