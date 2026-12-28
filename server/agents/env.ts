@@ -12,10 +12,16 @@ const COMMON = new Set([
 const PROXY_VAR = /^(https?|all)_proxy$/i;
 const hasUserinfo = (v: string) => /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/@\s]+@/i.test(v);
 
-/** 벤더 변수는 자기 CLI에만 넘긴다 (인증·설정 경로 등) */
-const VENDOR_PREFIXES: Record<string, string[]> = {
-  claude: ["ANTHROPIC_", "CLAUDE_"],
-  codex: ["OPENAI_", "CODEX_"],
+/** 표준 로캘 변수. `LC_` 접두사로 받으면 `LC_TERMINAL`·임의의 `LC_*` 비밀값도 넘어간다 */
+const LOCALE = new Set(["LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_NUMERIC", "LC_TIME", "LC_MONETARY"]);
+
+/**
+ * 벤더 변수는 자기 CLI에만, 정확한 이름으로만 넘긴다(인증·접속·설정 경로). 접두사로 받으면 `OPENAI_ADMIN_KEY`나
+ * 서버를 띄운 Claude Code 세션의 `CLAUDE_CODE_*` 토큰까지 넘어갔다. 로그인이 깨지면 여기에 이름을 추가한다.
+ */
+const VENDOR_VARS: Record<string, Set<string>> = {
+  claude: new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]),
+  codex: new Set(["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_HOME"]),
 };
 
 /**
@@ -23,13 +29,13 @@ const VENDOR_PREFIXES: Record<string, string[]> = {
  * 필요한 변수가 빠져 로그인·실행이 깨지면 여기에 추가한다.
  */
 export function cliEnv(cmd: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const prefixes = VENDOR_PREFIXES[basename(cmd)] ?? [];
+  const vendor = VENDOR_VARS[basename(cmd)];
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(source)) {
     if (v === undefined) continue;
     // 인증정보가 든 프록시 URL은 버린다: 모델 셸이 env를 그대로 읽는다(실측). 인증 프록시가 필요해지면 CLI 쪽 설정으로 풀 것
     if (PROXY_VAR.test(k) && hasUserinfo(v)) continue;
-    if (COMMON.has(k) || k.startsWith("LC_") || prefixes.some((p) => k.startsWith(p))) out[k] = v;
+    if (COMMON.has(k) || LOCALE.has(k) || vendor?.has(k)) out[k] = v;
   }
   return out;
 }

@@ -33,6 +33,28 @@ describe("cliEnv", () => {
   });
 });
 
+describe("cliEnv 정확한 이름만 (토론 fOqBrfRl42)", () => {
+  it.each(["claude", "codex", "node"])("%s: 접두사만 같은 미등록 변수는 넘기지 않는다", (cmd) => {
+    expect(cliEnv(cmd, {
+      OPENAI_ADMIN_KEY: "a", CODEX_NEW_SECRET: "b", ANTHROPIC_ADMIN_KEY: "c", CLAUDE_NEW_SECRET: "d",
+      CLAUDECODE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "t", LC_PRIVATE_TOKEN: "e", LC_TERMINAL: "iTerm2",
+    })).toEqual({});
+  });
+
+  it("로그인·접속에 쓰는 벤더 변수와 표준 로캘 변수는 넘긴다", () => {
+    const c = cliEnv("claude", { ANTHROPIC_BASE_URL: "u", CLAUDE_CODE_OAUTH_TOKEN: "t", LC_CTYPE: "UTF-8" });
+    expect(c).toEqual({ ANTHROPIC_BASE_URL: "u", CLAUDE_CODE_OAUTH_TOKEN: "t", LC_CTYPE: "UTF-8" });
+    expect(cliEnv("codex", { OPENAI_BASE_URL: "u" })).toEqual({ OPENAI_BASE_URL: "u" });
+  });
+
+  it("인증 토큰 변수는 자기 CLI에만 넘긴다 (Codex 리뷰)", () => {
+    const src = { ANTHROPIC_AUTH_TOKEN: "at", CODEX_API_KEY: "ck" };
+    expect(cliEnv("claude", src)).toEqual({ ANTHROPIC_AUTH_TOKEN: "at" });
+    expect(cliEnv("codex", src)).toEqual({ CODEX_API_KEY: "ck" });
+    expect(cliEnv("node", src)).toEqual({});
+  });
+});
+
 describe("cliEnv 프록시 인증정보", () => {
   it("사용자명·비밀번호가 든 프록시 URL은 넘기지 않는다 (모델 셸이 env를 읽을 수 있음)", () => {
     const e = cliEnv("codex", {

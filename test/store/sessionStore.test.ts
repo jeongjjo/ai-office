@@ -339,3 +339,41 @@ describe("SessionStore 보관·삭제", () => {
     expect(existsSync(join(dir, "a.result.md"))).toBe(false);
   });
 });
+
+describe("캐시·디스크 일치 (토론 2gzWLCNsnS)", () => {
+  it("create 저장이 실패하면 캐시에도 세션이 남지 않는다", async () => {
+    const { store, dir } = newStore();
+    chmodSync(dir, 0o500);
+    try {
+      await expect(store.create(meta("a", "2026-01-01"))).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(await store.get("a")).toBeNull();
+    await expect(store.append("a", { type: "turn_end", slotId: "s1", round: 1, text: "x" })).rejects.toThrow();
+    expect(await new SessionStore(dir).get("a")).toBeNull();
+  });
+
+  it("캐시가 빈 상태에서 동시에 append해도 두 이벤트가 모두 남는다", async () => {
+    const { dir } = newStore();
+    await new SessionStore(dir).create(meta("a", "2026-01-01"));
+    const store = new SessionStore(dir);
+    await Promise.all([
+      store.append("a", { type: "turn_end", slotId: "s1", round: 1, text: "A" }),
+      store.append("a", { type: "turn_end", slotId: "s2", round: 1, text: "B" }),
+    ]);
+    const texts = (r: any) => r.events.map((e: any) => e.text).sort();
+    expect(texts((await store.get("a"))!)).toEqual(["A", "B"]);
+    expect(texts((await new SessionStore(dir).get("a"))!)).toEqual(["A", "B"]);
+  });
+
+  it("캐시가 빈 상태의 append와 get이 겹쳐도 저장된 이벤트가 캐시에서 빠지지 않는다", async () => {
+    const { dir } = newStore();
+    await new SessionStore(dir).create(meta("a", "2026-01-01"));
+    const store = new SessionStore(dir);
+    await Promise.all([store.append("a", { type: "turn_end", slotId: "s1", round: 1, text: "A" }), store.get("a")]);
+    await store.append("a", { type: "turn_end", slotId: "s1", round: 2, text: "B" });
+    const texts = (r: any) => r.events.map((e: any) => e.text);
+    expect(texts((await new SessionStore(dir).get("a"))!)).toEqual(["A", "B"]);
+  });
+});

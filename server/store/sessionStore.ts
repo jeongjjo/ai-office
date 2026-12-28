@@ -42,6 +42,9 @@ export class SessionStore {
       const rec = JSON.parse(await readFile(this.path(id), "utf8")) as SessionRecord;
       // 대소문자 무시 파일 시스템(macOS 기본)에선 대소문자만 다른 id도 같은 파일을 연다 → 별도 캐시가 생겨 서로 덮어쓰므로 거부
       if (rec.meta.id !== id) return null;
+      // 읽는 동안 다른 load가 먼저 캐시를 채웠으면 그것을 쓴다: 덮어쓰면 그쪽에 들어간 이벤트가 빠진 객체로 다음 저장이 된다
+      const raced = this.cache.get(id);
+      if (raced) return raced;
       this.cache.set(id, rec);
       this.seqs.set(id, rec.events.at(-1)?.seq ?? 0);
       return rec;
@@ -53,9 +56,12 @@ export class SessionStore {
   async create(meta: SessionMeta): Promise<void> {
     if (!SAFE_ID.test(meta.id)) throw new Error(`잘못된 세션 id: ${meta.id}`);
     const rec: SessionRecord = { meta, events: [] };
-    this.cache.set(meta.id, rec);
-    this.seqs.set(meta.id, 0);
-    await this.enqueue(meta.id, () => this.write(rec));
+    // 저장이 성공한 뒤에만 캐시에 넣는다 (실패하면 디스크에 없는 세션이 캐시에만 남는다)
+    await this.enqueue(meta.id, async () => {
+      await this.write(rec);
+      this.cache.set(meta.id, rec);
+      this.seqs.set(meta.id, 0);
+    });
   }
 
   async append(id: string, e: SessionEvent): Promise<StoredEvent> {

@@ -23,12 +23,24 @@
 - **실행 세션 화면: 채팅 로그 아래 빈 공간으로 변경 패널이 밀리던 문제**
   `.chat-log`가 `flex: 1`이라 `main`의 남는 높이를 전부 차지했다. 토론 화면은 아래가 결과 카드뿐이라 티가 안 났지만, 실행 화면은 로그가 짧고 창이 높으면 로그 아래가 빈칸이 되고 변경 패널(`ChangesPanel`)이 맨 아래로 밀렸다. 실행 세션에서만 `chat-log-exec`(`flex: 0 1 auto`)로 내용 높이만 쓰게 했다. 넘칠 때 140px까지 줄어드는 동작은 그대로다. 데모 서버 + 헤드리스 Edge(1280·500px, 높은 창 포함)로 전후 확인.
 
+### 보안
+
+- **CLI 자식 env: 벤더·로캘 변수를 정확한 이름으로만**
+  `cliEnv`가 벤더 변수를 접두사(`ANTHROPIC_`·`CLAUDE_`·`OPENAI_`·`CODEX_`)와 `LC_`로 받아, `OPENAI_ADMIN_KEY` 같은 새 비밀값과 서버를 띄운 Claude Code 세션의 `CLAUDE_CODE_MESSAGING_TOKEN`·`CLAUDECODE` 등이 자식 CLI로 넘어갔다(ai-office 토론 `fOqBrfRl42`가 찾음, 실제 env 이름으로 확인). 이제 `VENDOR_VARS`(Claude: `ANTHROPIC_API_KEY`·`ANTHROPIC_AUTH_TOKEN`·`ANTHROPIC_BASE_URL`·`CLAUDE_CODE_OAUTH_TOKEN`·`CLAUDE_CONFIG_DIR`, Codex: `OPENAI_API_KEY`·`OPENAI_BASE_URL`·`CODEX_API_KEY`·`CODEX_HOME`)와 표준 로캘 7개만 넘긴다. `spawnJsonl`의 `opts.env`(필터를 건너뛰는 옵션, 쓰는 곳 없음)도 지웠다. API 키 전달 제거는 보류(토론 이견). Codex 리뷰: 처음 목록에서 `ANTHROPIC_AUTH_TOKEN`(BASE_URL과 짝인 Bearer 인증)·`CODEX_API_KEY`(`codex exec` 비대화형 인증)가 빠져 그 방식 사용자의 로그인이 깨질 뻔했다 → 추가.
+
+### 버그 수정
+
+- **SessionStore 캐시·디스크 불일치 2건**
+  ai-office 토론 `2gzWLCNsnS`가 찾음. ① `create`가 캐시를 먼저 채우고 저장해, 저장이 실패하면 디스크에 없는 세션이 캐시에 남고 다음 `append`가 그 세션을 디스크에 만들었다 → 저장 성공 뒤 캐시에 넣는다. ② `load`가 파일을 읽은 뒤 캐시를 다시 보지 않고 덮어써, 캐시가 빈 세션에 동시 `append`·`get`이 오면 한쪽 이벤트가 빠진 객체가 캐시에 남고 다음 저장 때 디스크에서도 사라졌다(저장 실패 없이도) → 읽는 사이 캐시가 채워졌으면 그것을 쓴다. 서버 시작 때 `markInterrupted`가 전 세션을 캐시에 올려 실제로 걸릴 일은 드물었다. ②를 빼고 ①만 고치면 새 세션에도 경쟁이 생겨 둘을 함께 고쳤다.
+
 ### 문서
 
 - **포트폴리오(이력서 토이 프로젝트) 문서 `docs/portfolio.md`**
   이력서에 넣을 항목과 면접 때 답할 근거가 CHANGELOG·Gotchas에 흩어져 있어 바로 꺼내 쓸 수 없었다. 백엔드 직무 기준 사례 3개(Claude headless 비용 32K→7K, CLI env 유출 허용 목록, 근거 링크 TOCTOU)를 이력서 줄과 사례별 증상·실측·원인·조치·한계·예상 질문으로 정리했다. 저장소가 private이라 이력서 줄은 파일명 없이 읽히게 쓰고, 사실은 기록에 있는 것만 옮겼다. 설계 `docs/superpowers/specs/2026-12-28-portfolio-design.md`.
 
 ### 관련 커밋
+- `[fix] SessionStore 캐시 불일치·CLI env 접두사 허용 수정`
+- `[fix] CLI env 허용 목록에 인증 토큰 변수 추가 (Codex 리뷰 2건)`
 - `[docs] 포트폴리오(이력서 토이 프로젝트) 문서 추가`
 - `[docs] P3 PR3 수정 1회 계획`
 - `[feat] 테스트 실패 출력의 격리 정책 힌트(policyHint)`
