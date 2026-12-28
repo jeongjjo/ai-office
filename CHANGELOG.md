@@ -26,7 +26,7 @@
 ### 보안
 
 - **CLI 자식 env: 벤더·로캘 변수를 정확한 이름으로만**
-  `cliEnv`가 벤더 변수를 접두사(`ANTHROPIC_`·`CLAUDE_`·`OPENAI_`·`CODEX_`)와 `LC_`로 받아, `OPENAI_ADMIN_KEY` 같은 새 비밀값과 서버를 띄운 Claude Code 세션의 `CLAUDE_CODE_MESSAGING_TOKEN`·`CLAUDECODE` 등이 자식 CLI로 넘어갔다(ai-office 토론 `fOqBrfRl42`가 찾음, 실제 env 이름으로 확인). 이제 `VENDOR_VARS`(Claude: `ANTHROPIC_API_KEY`·`ANTHROPIC_BASE_URL`·`CLAUDE_CODE_OAUTH_TOKEN`·`CLAUDE_CONFIG_DIR`, Codex: `OPENAI_API_KEY`·`OPENAI_BASE_URL`·`CODEX_HOME`)와 표준 로캘 7개만 넘긴다. `spawnJsonl`의 `opts.env`(필터를 건너뛰는 옵션, 쓰는 곳 없음)도 지웠다. API 키 전달 제거는 보류(토론 이견).
+  `cliEnv`가 벤더 변수를 접두사(`ANTHROPIC_`·`CLAUDE_`·`OPENAI_`·`CODEX_`)와 `LC_`로 받아, `OPENAI_ADMIN_KEY` 같은 새 비밀값과 서버를 띄운 Claude Code 세션의 `CLAUDE_CODE_MESSAGING_TOKEN`·`CLAUDECODE` 등이 자식 CLI로 넘어갔다(ai-office 토론 `fOqBrfRl42`가 찾음, 실제 env 이름으로 확인). 이제 `VENDOR_VARS`(Claude: `ANTHROPIC_API_KEY`·`ANTHROPIC_AUTH_TOKEN`·`ANTHROPIC_BASE_URL`·`CLAUDE_CODE_OAUTH_TOKEN`·`CLAUDE_CONFIG_DIR`, Codex: `OPENAI_API_KEY`·`OPENAI_BASE_URL`·`CODEX_API_KEY`·`CODEX_HOME`)와 표준 로캘 7개만 넘긴다. `spawnJsonl`의 `opts.env`(필터를 건너뛰는 옵션, 쓰는 곳 없음)도 지웠다. API 키 전달 제거는 보류(토론 이견). Codex 리뷰: 처음 목록에서 `ANTHROPIC_AUTH_TOKEN`(BASE_URL과 짝인 Bearer 인증)·`CODEX_API_KEY`(`codex exec` 비대화형 인증)가 빠져 그 방식 사용자의 로그인이 깨질 뻔했다 → 추가.
 
 ### 버그 수정
 
@@ -40,6 +40,7 @@
 
 ### 관련 커밋
 - `[fix] SessionStore 캐시 불일치·CLI env 접두사 허용 수정`
+- `[fix] CLI env 허용 목록에 인증 토큰 변수 추가 (Codex 리뷰 2건)`
 - `[docs] 포트폴리오(이력서 토이 프로젝트) 문서 추가`
 - `[docs] P3 PR3 수정 1회 계획`
 - `[feat] 테스트 실패 출력의 격리 정책 힌트(policyHint)`

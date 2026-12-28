@@ -46,6 +46,13 @@ describe("cliEnv 정확한 이름만 (토론 fOqBrfRl42)", () => {
     expect(c).toEqual({ ANTHROPIC_BASE_URL: "u", CLAUDE_CODE_OAUTH_TOKEN: "t", LC_CTYPE: "UTF-8" });
     expect(cliEnv("codex", { OPENAI_BASE_URL: "u" })).toEqual({ OPENAI_BASE_URL: "u" });
   });
+
+  it("인증 토큰 변수는 자기 CLI에만 넘긴다 (Codex 리뷰)", () => {
+    const src = { ANTHROPIC_AUTH_TOKEN: "at", CODEX_API_KEY: "ck" };
+    expect(cliEnv("claude", src)).toEqual({ ANTHROPIC_AUTH_TOKEN: "at" });
+    expect(cliEnv("codex", src)).toEqual({ CODEX_API_KEY: "ck" });
+    expect(cliEnv("node", src)).toEqual({});
+  });
 });
 
 describe("cliEnv 프록시 인증정보", () => {

@@ -20,8 +20,8 @@ const LOCALE = new Set(["LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_N
  * 서버를 띄운 Claude Code 세션의 `CLAUDE_CODE_*` 토큰까지 넘어갔다. 로그인이 깨지면 여기에 이름을 추가한다.
  */
 const VENDOR_VARS: Record<string, Set<string>> = {
-  claude: new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]),
-  codex: new Set(["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"]),
+  claude: new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]),
+  codex: new Set(["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_HOME"]),
 };
 
 /**
