@@ -953,6 +953,18 @@ describe("수정 1회 API (P3 PR3)", () => {
     expect(await s.manager.revert(id, startedAt)).toMatchObject({ restored: 2 });
   });
 
+  it("변경 없는 수정(b == a)은 a의 테스트 결과를 공유한다: b로 적용해도 실패 확인을 우회하지 못한다", async () => {
+    const confirm = { confirmUntested: true, confirmOutOfPlan: true };
+    const { s, id, changesHash } = await failedA(() => [{ type: "final", text: "안 고침" }]);
+    await s.manager.startFix(id, { changesHash });
+    await idle(s);
+    const b = await s.manager.applyPreview(id, "b");
+    expect(b.changesHash).toBe(changesHash);
+    expect(b.failedChecks).toEqual(["test"]);
+    await expect(s.manager.apply(id, { changesHash, candidate: "b", ...confirm })).rejects.toBeInstanceOf(ApplyInputError);
+    expect(await s.manager.apply(id, { changesHash, candidate: "b", ...confirm, confirmFailedChecks: true })).toMatchObject({ applied: 2 });
+  });
+
   it("대상 없음: timeout·정리 실패는 409", async () => {
     for (const over of [{ outcome: "timeout", exitCode: undefined }, { cleanupOk: false }]) {
       const { s, id, changesHash } = await failedA(fixed, over);

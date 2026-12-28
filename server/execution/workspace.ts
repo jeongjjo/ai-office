@@ -65,9 +65,10 @@ export function prepareWorkspace(approval: Approval, plan: string, root: string,
   mkdirSync(dir); // 이미 있으면 EEXIST: 남의 사본을 재사용하지 않는다
   const ownSnap = !existsSync(snap); // 같은 실행의 다른 후보가 만든 스냅샷은 검증만 한다
   try {
-    copyTree(approval.source, dir, approval.copyEntries);
+    // 소유 표시를 복사 전에: 복사 중 서버가 죽어도 남은 사본을 폐기·삭제가 지울 수 있다
     const marker: WorkspaceMarker = { id: approval.id, candidate, createdAt: new Date().toISOString() };
     writeFileSync(join(dir, WORKSPACE_MARKER), JSON.stringify(marker), { flag: "wx" });
+    copyTree(approval.source, dir, approval.copyEntries);
     if (ownSnap) {
       mkdirSync(dirname(snap), { recursive: true });
       mkdirSync(snap);
@@ -116,9 +117,10 @@ export function prepareFixWorkspace(a: {
   mkdirSync(dir); // 이미 있으면 EEXIST: 재사용하지 않고 남의 b도 지우지 않는다
   let approval: Approval;
   try {
-    copyTree(from, dir, scanTree(from).filter((e) => e.path !== WORKSPACE_MARKER));
+    // 소유 표시를 복사 전에: 복사 중 서버가 죽어도 남은 b를 폐기·삭제가 지울 수 있다(표시 없으면 영영 못 지움)
     const marker: WorkspaceMarker = { id: a.id, candidate: a.to, createdAt: new Date().toISOString() };
     writeFileSync(join(dir, WORKSPACE_MARKER), JSON.stringify(marker), { flag: "wx" });
+    copyTree(from, dir, scanTree(from).filter((e) => e.path !== WORKSPACE_MARKER));
     check(dir, `후보 ${a.to} 사본`);
     // 승인 때 copyHash는 기록에 없어 지금 기준 스냅샷으로 다시 계산한다(기준 변조는 diff를 바꿀 때만 잡힌다)
     const copyEntries = scanTree(snap);
@@ -149,12 +151,25 @@ export class WorkspaceOwnershipError extends Error {
  * 없으면 false (고정 전 실패 등). root는 세션 meta.execution.root (외부 저장 루트).
  */
 export function removeWorkspace(root: string, id: string, candidate = "a"): boolean {
+  return removeWorkspaces(root, id, [candidate]) > 0;
+}
+
+/** 여러 후보를 지운다. 모든 후보의 소유 표시를 먼저 확인한 뒤 지운다: 한 후보가 틀려 멈출 때 다른 후보(정상 a)만 사라지지 않게. 지운 개수 */
+export function removeWorkspaces(root: string, id: string, candidates: readonly string[]): number {
+  const dirs = candidates.flatMap((c) => { const d = ownedWorkspace(root, id, c); return d ? [d] : []; });
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  if (dirs.length) try { rmdirSync(dirname(dirs[0])); } catch { /* 다른 후보가 남았거나 이미 없음 */ }
+  return dirs.length;
+}
+
+/** 지워도 되는 사본 경로. 없으면 null, 소유가 안 맞으면 WorkspaceOwnershipError */
+function ownedWorkspace(root: string, id: string, candidate: string): string | null {
   const dir = executionPaths(root, id).workspace(candidate);
   let isDir: boolean;
   try {
     isDir = lstatSync(dir).isDirectory();
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
   if (!isDir) throw new WorkspaceOwnershipError(dir, "링크이거나 폴더가 아님");
@@ -167,7 +182,5 @@ export function removeWorkspace(root: string, id: string, candidate = "a"): bool
     throw new WorkspaceOwnershipError(dir, `소유 표시 없음: ${(e as Error).message}`);
   }
   if (marker.id !== id || marker.candidate !== candidate) throw new WorkspaceOwnershipError(dir, "소유 표시가 이 실행의 것이 아님");
-  rmSync(dir, { recursive: true, force: true });
-  try { rmdirSync(dirname(dir)); } catch { /* 다른 후보가 남았거나 이미 없음 */ }
-  return true;
+  return dir;
 }

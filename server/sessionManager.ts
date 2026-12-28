@@ -6,7 +6,7 @@ import type { AgentAdapter, AgentConfig, ApplyPreview, ChecksPreview, CreateExec
 import { approvePlan, StaleApprovalError, transition } from "./execution/approval.ts";
 import type { IntegrityEntry } from "./execution/manifest.ts";
 import { executionPaths, realish, resolveStorageRoot, StorageRootError, within } from "./execution/storage.ts";
-import { removeWorkspace } from "./execution/workspace.ts";
+import { removeWorkspaces } from "./execution/workspace.ts";
 import { CANDIDATES, type CandidateName, DEFAULT_IMPLEMENT_TIMEOUT_MS, defaultCandidate, isDiscarded, isSavedChanges, isIntegrityList, planOf, readRunJson, runFix, runImplementation, runPlanning } from "./execution/flow.ts";
 import { applyCandidate, readJournal, revertApply, ApplyStoppedError, type RevertResult } from "./execution/apply.ts";
 import { checkApply, ApplyConflictError } from "./execution/applyCheck.ts";
@@ -414,7 +414,7 @@ export class SessionManager {
       const status = rec.meta.status;
       if (status === "running" || status === "awaiting_approval") throw new ExecStateError("진행 중이거나 승인 대기 중인 세션은 폐기할 수 없습니다 (승인 대기면 거부)");
       if (isDiscarded(rec.events)) throw new ExecStateError("이미 폐기된 세션입니다");
-      for (const c of CANDIDATES) removeWorkspace(exec.root, id, c);
+      removeWorkspaces(exec.root, id, CANDIDATES);
       // 마지막 이벤트를 session_end로 (SSE가 끝을 안다). discarded와 같은 쓰기로 저장
       await this.finishRequested(run, status, [{ type: "phase", phase: "discarded" }]);
     } finally {
@@ -928,7 +928,7 @@ export class SessionManager {
       if (exec) {
         // 사본은 소유 표시가 맞을 때만 지운다. 못 지우면(불일치·권한 등) 예외를 그대로 올린다: 세션·실행 기록·deletePending을
         // 남겨 경로·이유를 보이고 다시 삭제할 수 있게 (예전엔 경고만 하고 성공 → 사본이 고아로 남았다)
-        for (const c of CANDIDATES) removeWorkspace(exec.root, id, c);
+        removeWorkspaces(exec.root, id, CANDIDATES);
         // 테스트 사본: 끝난 실행은 이미 지웠다. 남은 것(정리 중 서버 종료 등)도 소유 표시가 맞을 때만
         const checksDir = join(exec.root, "checks", id);
         for (const runId of existsSync(checksDir) ? readdirSync(checksDir) : []) removeCheckRun(exec.root, id, runId);

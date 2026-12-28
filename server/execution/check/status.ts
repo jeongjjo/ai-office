@@ -79,12 +79,14 @@ export function classifyChanges(changes: Pick<Change, "path" | "type">[], script
 /**
  * 이 변경의 스크립트별 마지막 결과. 뒤에 끝나지 않은 checks_start가 있으면 그 스크립트는 결과 없음이다:
  * 재실행 결과(checks_end) 저장이 실패하면 시작만 남는데, 그 앞의 통과 기록으로 면제되면 안 된다.
+ * 후보 이름으로 거르지 않는다: 변경 없는 수정(b == a)은 내용이 같으므로 a의 실패를 b도 받아야 한다(b를 골라 실패 확인을 우회하지 못하게).
+ * 다른 후보는 changesHash가 다르므로 섞이지 않는다.
  */
-export function latestEnds(events: SessionEvent[], candidate: string, changesHash: string): Partial<Record<CheckScript, ChecksEnd>> {
+export function latestEnds(events: SessionEvent[], changesHash: string): Partial<Record<CheckScript, ChecksEnd>> {
   const out: Partial<Record<CheckScript, ChecksEnd>> = {};
   const lastStart: Partial<Record<CheckScript, string>> = {};
   for (const e of events) {
-    if ((e.type !== "checks_start" && e.type !== "checks_end") || e.candidate !== candidate || e.changesHash !== changesHash) continue;
+    if ((e.type !== "checks_start" && e.type !== "checks_end") || e.changesHash !== changesHash) continue;
     if (e.type === "checks_start") { lastStart[e.script] = e.runId; delete out[e.script]; }
     // 마지막으로 시작한 실행의 끝만: 재시작 정리가 옛 실행의 interrupted를 기록 끝에 덧붙여도 최신 결과를 덮지 않는다
     else if (e.runId === lastStart[e.script]) out[e.script] = e;
@@ -94,7 +96,7 @@ export function latestEnds(events: SessionEvent[], candidate: string, changesHas
 
 /** 수정 1회 대상: 후보 a의 이 변경에서 최신 결과가 진짜 실패(0 아닌 종료 코드, 정리 성공)인 스크립트. timeout·signaled 등은 제외 */
 export function fixTargets(events: SessionEvent[], changesHash: string): ChecksEnd[] {
-  const latest = latestEnds(events, "a", changesHash);
+  const latest = latestEnds(events.filter((e) => !("candidate" in e) || e.candidate === "a"), changesHash); // 고칠 대상은 a의 실행 로그뿐
   return CHECK_SCRIPTS.flatMap((s) => { const e = latest[s]; return e && e.outcome === "failed" && typeof e.exitCode === "number" && e.exitCode !== 0 && e.cleanupOk ? [e] : []; });
 }
 
@@ -112,7 +114,7 @@ export async function checkState(a: { candidateDir: string; source: string; chan
   const candidateHash = deps.ok ? candidateHashOf(a.candidateDir) : "";
   const scripts = found.map((s) => (deps.ok ? { ...s, checkHash: checkHashOf({ changesHash: a.changesHash, candidateHash, depsHash: deps.depsHash, script: s.script }) } : s));
   const { added, baselineChanged } = classifyChanges(a.changes, scripts);
-  const latest = latestEnds(a.events, a.candidate, a.changesHash);
+  const latest = latestEnds(a.events, a.changesHash);
   const passedNow = (s: ScriptInfo) => { const e = latest[s.script]; return !!e && e.outcome === "passed" && e.cleanupOk && !!s.checkHash && e.checkHash === s.checkHash; };
   const untested = scripts.length === 0 || baselineChanged.length > 0 || !scripts.every(passedNow);
   const failedChecks = scripts.filter((s) => { const e = latest[s.script]; return !!e && FAILED.has(e.outcome); }).map((s) => s.script);

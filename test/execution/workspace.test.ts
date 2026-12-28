@@ -15,7 +15,7 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-const { isVerifiedWorkspace, prepareFixWorkspace, prepareWorkspace, removeWorkspace, WorkspaceOwnershipError } = await import("../../server/execution/workspace.ts");
+const { isVerifiedWorkspace, prepareFixWorkspace, prepareWorkspace, removeWorkspace, removeWorkspaces, WorkspaceOwnershipError } = await import("../../server/execution/workspace.ts");
 const { freezeCandidate, sourceWarning } = await import("../../server/execution/changes.ts");
 const { StaleApprovalError, planHashOf } = await import("../../server/execution/approval.ts");
 const { WORKSPACE_MARKER } = await import("../../server/execution/manifest.ts");
@@ -154,6 +154,16 @@ describe("prepareFixWorkspace", () => {
     expect(existsSync(ws.snapshotDir)).toBe(true);
   });
 
+  it("소유 표시를 복사 전에 쓴다: 복사 중 서버가 죽어도 남은 b를 폐기·삭제할 수 있다", () => {
+    const { req, bDir } = fixed();
+    hook.n = 0;
+    let markedDuringCopy = false;
+    hook.onCopy = (n) => { if (n === 1) markedDuringCopy = existsSync(join(bDir, WORKSPACE_MARKER)); };
+    prepareFixWorkspace(req);
+    expect(markedDuringCopy).toBe(true);
+    expect(JSON.parse(readFileSync(join(bDir, WORKSPACE_MARKER), "utf8"))).toMatchObject({ candidate: "b" });
+  });
+
   it("원본 W가 바뀌어도 막지 않고 sourceWarning이 바뀐 경로를 알린다", () => {
     const { req } = fixed();
     writeFileSync(join(env.src, "a.ts"), "export const a = 100;\n");
@@ -163,6 +173,18 @@ describe("prepareFixWorkspace", () => {
 });
 
 describe("removeWorkspace", () => {
+  it("removeWorkspaces: 한 후보라도 소유 표시가 틀리면 아무것도 지우지 않는다 (a를 먼저 잃지 않게)", async () => {
+    const { mkdirSync } = await import("node:fs");
+    const ws = prepareWorkspace(approve(env.src), PLAN, env.root);
+    const bDir = executionPaths(env.root, ws.id).workspace("b");
+    mkdirSync(bDir); // 옛 순서에서 복사 중 죽은 b: 소유 표시 없음
+    expect(() => removeWorkspaces(ws.root, ws.id, ["a", "b"])).toThrow(WorkspaceOwnershipError);
+    expect(existsSync(ws.dir)).toBe(true);
+    writeFileSync(join(bDir, WORKSPACE_MARKER), JSON.stringify({ id: ws.id, candidate: "b" }));
+    removeWorkspaces(ws.root, ws.id, ["a", "b"]);
+    expect(existsSync(ws.dir) || existsSync(bDir)).toBe(false);
+  });
+
   it("소유 표시가 맞으면 지우고, 없으면 false, 다른 실행 표시·링크면 지우지 않는다", async () => {
     const { symlinkSync, mkdirSync } = await import("node:fs");
     const ws = prepareWorkspace(approve(env.src), PLAN, env.root);
