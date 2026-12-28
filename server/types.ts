@@ -221,7 +221,7 @@ export interface ChangesView {
   sourceWarning?: string;
   discarded: boolean;
   /** 원본 적용 기록 (P3): 파일별 상태는 journal이 아니라 지금 원본 해시로 판정 (applied = 후보, base = 기준, changed = 둘 다 아님) */
-  apply?: { state: "started" | "done" | "reverting" | "reverted"; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] };
+  apply?: { state: "started" | "done" | "reverting" | "reverted"; candidate: string; files: { path: string; now: "applied" | "base" | "changed" | "unknown" }[] };
 }
 
 /** GET /api/sessions/:id/apply/preview: 쓰기 없이 판정한 결과. conflicts가 있으면 적용할 수 없다 */

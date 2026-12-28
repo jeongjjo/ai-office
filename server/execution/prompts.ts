@@ -53,9 +53,12 @@ export function buildFixPrompt(requirement: string, plan: string, failures: { sc
     "", "## 요구사항", requirement || "(아래 토론 결론과 계획의 목표를 따른다)", ...conclusionPart(conclusion),
     "", "## 승인된 계획", plan,
     "", "## 실패한 테스트",
-    ...failures.flatMap((f) => ["", `### \`npm run ${f.script}\` (${f.body})${f.policyHint ? " (이 실패는 격리 정책 때문일 수 있다)" : ""}`, "출력 끝:", "```", f.tail, "```"]),
+    ...failures.flatMap((f) => {
+      const fence = "`".repeat(Math.max(3, ...(f.tail.match(/`+/g) ?? []).map((r) => r.length + 1))); // 출력 안 ``` 가 블록을 닫지 않게
+      return ["", `### \`npm run ${f.script}\` (${f.body})${f.policyHint ? " (이 실패는 격리 정책 때문일 수 있다)" : ""}`, "출력 끝:", fence, f.tail, fence];
+    }),
     "", "## 지침",
-    "샌드박스 격리로 막힌 동작(EPERM, connect EPERM, Operation not permitted)은 코드 결함이 아니다. 테스트를 건너뛰거나 지우거나 고쳐서 통과시키지 말고, 격리를 우회하지 마라.",
+    "샌드박스 격리로 막힌 동작(EPERM, connect EPERM, Operation not permitted)은 코드 결함이 아니다. 그런 실패는 테스트를 건너뛰거나 지우거나 바꿔서 통과시키지 말고, 격리를 우회하지 마라.",
   ].join("\n");
 }
 

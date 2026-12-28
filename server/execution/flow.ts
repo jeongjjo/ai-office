@@ -19,10 +19,11 @@ import { prepareFixWorkspace, prepareWorkspace } from "./workspace.ts";
 export const CANDIDATES = ["a", "b"] as const;
 export type CandidateName = (typeof CANDIDATES)[number];
 
-/** 후보를 고르지 않았을 때: b가 고정됐고 부분이 아니면 b, 아니면 a */
+/** 후보를 고르지 않았을 때: b가 고정됐고 부분이 아니고 a와 내용이 다르면 b, 아니면 a (수정이 아무것도 안 바꾸면 b == a) */
 export function defaultCandidate(events: readonly StoredEvent[]): CandidateName {
-  const b = events.findLast((e) => e.type === "changes_ready" && e.candidate === "b");
-  return b?.type === "changes_ready" && !b.partial ? "b" : "a";
+  const last = (c: CandidateName) => events.findLast((e) => e.type === "changes_ready" && e.candidate === c);
+  const a = last("a"), b = last("b");
+  return b?.type === "changes_ready" && !b.partial && !(a?.type === "changes_ready" && a.changesHash === b.changesHash) ? "b" : "a";
 }
 export const DEFAULT_IMPLEMENT_TIMEOUT_MS = 30 * 60_000;
 /** 발언 라운드 번호: 화면이 단계 이름으로 바꿔 보인다 */

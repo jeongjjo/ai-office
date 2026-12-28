@@ -1,5 +1,5 @@
 /**
- * 작업 사본 준비. prepareWorkspace만 VerifiedWorkspace를 만든다(등록 WeakSet으로 확인, 위조·복제 객체는 통과 못 함).
+ * 작업 사본 준비. VerifiedWorkspace는 prepareWorkspace와 prepareFixWorkspace(수정 1회 b 사본)만 만든다(등록 WeakSet으로 확인, 위조·복제 객체는 통과 못 함).
  * 순서: planHash 확인 → 저장 루트 겹침 재검사 → 복사 → 소유 표시 → 스냅샷 → 사본·스냅샷을 copyHash와 대조 → 원본을 baselineHash와 대조.
  * 하나라도 어긋나면 이번에 만든 사본·스냅샷을 지우고 예외.
  */
@@ -120,6 +120,7 @@ export function prepareFixWorkspace(a: {
     const marker: WorkspaceMarker = { id: a.id, candidate: a.to, createdAt: new Date().toISOString() };
     writeFileSync(join(dir, WORKSPACE_MARKER), JSON.stringify(marker), { flag: "wx" });
     check(dir, `후보 ${a.to} 사본`);
+    // 승인 때 copyHash는 기록에 없어 지금 기준 스냅샷으로 다시 계산한다(기준 변조는 diff를 바꿀 때만 잡힌다)
     const copyEntries = scanTree(snap);
     approval = {
       id: a.id, source: a.source, planHash: a.ready.planHash, baselineHash: a.ready.baselineHash, copyHash: hashEntries(copyEntries), copyEntries,

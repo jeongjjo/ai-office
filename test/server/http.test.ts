@@ -744,7 +744,7 @@ describe("실행 모드 HTTP", () => {
     expect(ok.json()).toEqual({ applied: 1, skipped: 0 });
     expect(readFileSync(join(x.env.src, "a.ts"), "utf8")).toBe("export const a = 9;\n");
     expect((await post(`/api/sessions/${id}/apply`, { changesHash: preview.changesHash, confirmUntested: true })).statusCode).toBe(409); // 중복
-    expect((await app.inject(`/api/sessions/${id}/changes`)).json().apply).toEqual({ state: "done", files: [{ path: "a.ts", now: "applied" }] });
+    expect((await app.inject(`/api/sessions/${id}/changes`)).json().apply).toEqual({ state: "done", candidate: "a", files: [{ path: "a.ts", now: "applied" }] });
     expect((await post(`/api/sessions/${id}/revert`)).json()).toEqual({ restored: 1, kept: [], baselineTampered: [] });
     expect(readFileSync(join(x.env.src, "a.ts"), "utf8")).toBe("export const a = 1;\n");
     const types = (await x.store.get(id))!.events.map((e) => e.type);

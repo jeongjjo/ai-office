@@ -3,7 +3,7 @@ import type { ChangesView } from "../../server/types.ts";
 import { fetchChanges } from "../api.ts";
 import { ApplySection } from "./ApplySection.tsx";
 import { ChecksSection } from "./ChecksSection.tsx";
-import { defaultCandidate, type Candidate, type SessionView } from "../sessionView.ts";
+import { defaultCandidate, fixUnchanged, type Candidate, type SessionView } from "../sessionView.ts";
 
 const TYPE_MARK = { added: "A", modified: "M", deleted: "D" } as const;
 const REVIEW_LABEL: Record<ChangesView["review"]["status"], string> = {
@@ -67,7 +67,12 @@ export function ChangesPanel(props: { sessionId: string; view: SessionView; onDi
       ))}
     </div>
   );
-  const fixNote = fix && fix.outcome !== "done" && <p className="warn">수정 1회가 {fix.outcome === "failed" ? "실패" : fix.outcome === "stopped" ? "중지" : "서버 종료로 중단"}됐다{fix.error ? `: ${fix.error}` : ""}. 후보 a는 그대로 쓸 수 있다.</p>;
+  const fixNote = (
+    <>
+      {fix && fix.outcome !== "done" && <p className="warn">수정 1회가 {fix.outcome === "failed" ? "실패" : fix.outcome === "stopped" ? "중지" : "서버 종료로 중단"}됐다{fix.error ? `: ${fix.error}` : ""}. 후보 a는 그대로 쓸 수 있다.</p>}
+      {hasB && fixUnchanged(view.exec) && <p className="warn">수정 1회가 변경 없이 끝났습니다 — 후보 b는 a와 같고, a의 테스트는 실패했습니다.</p>}
+    </>
+  );
   if (!data) return <section className="changes-panel">{tabs}{fixNote}<p>{error ?? "변경 내용을 불러오는 중…"}</p></section>;
   const { review } = data;
   const noFindings = review.status === "ok" && review.findings.length === 0;

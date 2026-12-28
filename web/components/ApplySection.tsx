@@ -55,6 +55,7 @@ export function ApplySection(props: { sessionId: string; data: ChangesView; cand
       {active && (
         <>
           <p className={data.apply!.state === "done" ? undefined : "warn"}>{STATE_LABEL[data.apply!.state]}</p>
+          {data.apply!.candidate !== props.candidate && <p className="hint">후보 {data.apply!.candidate}를 적용함 — 이 후보({props.candidate})를 적용하려면 먼저 되돌리세요.</p>}
           <ul>{data.apply!.files.map((f) => <li key={f.path}><code>{f.path}</code> — {NOW_LABEL[f.now]}</li>)}</ul>
           <button disabled={busy} onClick={revert}>되돌리기</button>
         </>

@@ -672,7 +672,7 @@ describe("원본 적용 (P3 PR1)", () => {
     writeFileSync(join(env.src, "lib", "b.ts"), "export const b = 2;\n");
     const fresh = makeManager({ claude: s.claude, codex: s.codex }, s.root, { execRoot: env.root });
     const rec = (await fresh.store.get(id))!;
-    expect(changesView(rec.meta, rec.events)!.apply).toEqual({ state: "started", files: [{ path: "extra.ts", now: "applied" }, { path: "lib/b.ts", now: "base" }] });
+    expect(changesView(rec.meta, rec.events)!.apply).toEqual({ state: "started", candidate: "a", files: [{ path: "extra.ts", now: "applied" }, { path: "lib/b.ts", now: "base" }] });
     await expect(fresh.manager.delete(id)).rejects.toBeInstanceOf(ApplyPendingError);
     await expect(fresh.manager.apply(id, req)).rejects.toBeInstanceOf(ExecStateError);
     expect(await fresh.manager.revert(id)).toEqual({ restored: 1, kept: [], baselineTampered: [] });
@@ -713,13 +713,14 @@ describe("원본 적용 (P3 PR1)", () => {
 });
 
 describe("후보 선택 (P3 PR3)", () => {
-  it("defaultCandidate: 없으면 a, b 고정이면 b, b가 부분이면 a", async () => {
+  it("defaultCandidate: 없으면 a, b 고정이면 b, b가 부분이거나 a와 같으면 a", async () => {
     const { defaultCandidate } = await import("../../server/execution/flow.ts");
-    const ready = (candidate: string, partial?: true) => ({ type: "changes_ready", candidate, changesHash: "h", added: 0, modified: 1, deleted: 0, outOfPlan: [], ...(partial ? { partial } : {}), seq: 1, ts: "" }) as StoredEvent;
+    const ready = (candidate: string, partial?: true, changesHash = candidate) => ({ type: "changes_ready", candidate, changesHash, added: 0, modified: 1, deleted: 0, outOfPlan: [], ...(partial ? { partial } : {}), seq: 1, ts: "" }) as StoredEvent;
     expect(defaultCandidate([])).toBe("a");
     expect(defaultCandidate([ready("a")])).toBe("a");
     expect(defaultCandidate([ready("a"), ready("b")])).toBe("b");
     expect(defaultCandidate([ready("a"), ready("b", true)])).toBe("a");
+    expect(defaultCandidate([ready("a"), ready("b", undefined, "a")])).toBe("a"); // 수정이 아무것도 안 바꿈
   });
 });
 

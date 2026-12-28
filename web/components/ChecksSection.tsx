@@ -84,7 +84,6 @@ export function ChecksSection(props: { sessionId: string; view: SessionView; can
       {fix?.eligible && (
         <div className="fix-once">
           <button disabled={busy || !!anyRun || !!data.blocked} onClick={startFixing}>실패 고치기 (1회)</button>
-          {fix.policyHint && <p className="warn">⚠️ {POLICY_HINT}</p>}
         </div>
       )}
       {fix && !fix.eligible && fix.reason && fix.scripts.length > 0 && <p className="hint">수정 1회 불가: {fix.reason}</p>}

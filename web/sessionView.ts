@@ -16,8 +16,10 @@ export interface ExecView {
   fix?: Ev<"fix_end">;
 }
 export type Candidate = "a" | "b";
-/** 서버 defaultCandidate와 같은 규칙: 온전한 b가 고정됐으면 b, 아니면 a */
-export const defaultCandidate = (e: ExecView | undefined): Candidate => (e?.changes?.b && !e.changes.b.partial ? "b" : "a");
+/** b가 a와 같은 내용인지 (수정 1회가 아무것도 안 바꿈) */
+export const fixUnchanged = (e: ExecView | undefined) => !!e?.changes?.b && e.changes.b.changesHash === e.changes.a?.changesHash;
+/** 서버 defaultCandidate와 같은 규칙: 온전한 b가 고정됐고 a와 다르면 b, 아니면 a */
+export const defaultCandidate = (e: ExecView | undefined): Candidate => (e?.changes?.b && !e.changes.b.partial && !fixUnchanged(e) ? "b" : "a");
 
 /** 발언 중 도구 사용 한 건 (읽은 파일·실행한 명령·웹 검색) */
 export interface ViewTool {
