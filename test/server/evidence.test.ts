@@ -253,3 +253,21 @@ describeMac("readEvidence 특수 파일", () => {
     expect(await status(read(ref, { path: "a.ts" }))).toBe(200);
   });
 });
+
+describeMac("readEvidence 경로 인자 주입 (토론 Yu7BWU7Ciu)", () => {
+  it("`-`로 시작하는 경로가 읽기 프로세스의 Node 옵션으로 해석되지 않는다", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "comm-evinj-"));
+    try {
+      const marker = join(dir, "INJECTED");
+      const payload = `require("fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`;
+      await mkdir(join(dir, "--require=."));
+      await writeFile(join(dir, "--require=.", "x.js"), payload);
+      await writeFile(join(dir, "x.js"), payload);
+      const snip = await read(dir, { path: "--require=./x.js" });
+      expect(snip.lines.join("\n")).toContain("writeFileSync");
+      await expect(stat(marker)).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
