@@ -883,6 +883,26 @@ describe("수정 1회 API (P3 PR3)", () => {
     expect((await s.manager.applyPreview(id, "a")).changesHash).toBe(changesHash);
   });
 
+  it("[RF2] 종료 저장(done)이 실패해도 대비 종료가 done: 한 번 실패 → 디스크 done, 둘 다 실패 → 메모리 done", async () => {
+    for (const times of [1, 2]) {
+      const { s, id, changesHash } = await failedA();
+      const orig = s.store.finish.bind(s.store);
+      let left = times;
+      vi.spyOn(s.store, "finish").mockImplementation(async (...a: Parameters<typeof orig>) => {
+        if (left > 0) { left--; throw new Error("디스크 가득"); }
+        return orig(...a);
+      });
+      await s.manager.startFix(id, { changesHash });
+      await idle(s);
+      expect(left).toBe(0);
+      expect((await s.store.get(id))!.meta.status).toBe("done");
+      expect((await s.manager.applyPreview(id, "a")).changesHash).toBe(changesHash);
+      vi.restoreAllMocks();
+      env.cleanup();
+      env = makeEnv();
+    }
+  });
+
   it("[RF3] 재시작: fix_start만 남은 기록 → recoverFixes가 interrupted 1건, 2회째 409, a 적용 가능", async () => {
     const { s, id, changesHash } = await failedA();
     await s.store.append(id, { type: "fix_start", candidate: "b", from: "a", fromChangesHash: changesHash, scripts: ["test"], runIds: ["r1"], policyHint: false });

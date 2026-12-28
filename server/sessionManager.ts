@@ -843,13 +843,15 @@ export class SessionManager {
     } catch (err) {
       console.error("[session] 종료 저장 실패", err);
     }
-    await this.note(run, "결과 저장 실패: 세션을 실패로 종료합니다");
+    // 수정 1회는 대비책도 done: failed로 남으면 applyContext가 멀쩡한 a까지 막는다 (빠진 fix_end는 recoverFixes가 닫는다)
+    const fallback: SessionStatus = run.fix ? "done" : "failed";
+    await this.note(run, run.fix ? "결과 저장 실패: 수정을 멈춥니다 (후보 a는 그대로)" : "결과 저장 실패: 세션을 실패로 종료합니다");
     try {
-      this.broadcast(run, await this.deps.store.finish(run.id, "failed"));
+      this.broadcast(run, await this.deps.store.finish(run.id, fallback));
     } catch (err) {
-      console.error("[session] 실패 종료도 저장하지 못함 — 메모리에서만 failed 처리", err);
-      const end = this.deps.store.endInMemory(run.id, "failed");
-      this.broadcast(run, end ?? { type: "session_end", status: "failed", seq: run.lastSeq + 1, ts: new Date().toISOString() });
+      console.error(`[session] 대비 종료(${fallback})도 저장하지 못함 — 메모리에서만 처리`, err);
+      const end = this.deps.store.endInMemory(run.id, fallback);
+      this.broadcast(run, end ?? { type: "session_end", status: fallback, seq: run.lastSeq + 1, ts: new Date().toISOString() });
     }
   }
 
