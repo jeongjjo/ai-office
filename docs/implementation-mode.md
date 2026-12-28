@@ -243,7 +243,7 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
   1. `policyHint` = 허용 + 경고 + 지침. 실패 출력 끝에 `EPERM`·`Operation not permitted`가 있으면 `checks_end.policyHint: true`(`policyHintOf`). 수정은 막지 않고 화면에 "격리 정책 때문일 수 있음"을 띄우며, 구현자 프롬프트에 "샌드박스 차단은 코드 결함이 아님, 테스트를 건너뛰거나 격리를 우회하지 말 것"을 넣는다(우회하면 기준 변경으로 잡힌다).
   2. `b`는 `a` 사본에서 복사하고 원본 W와 무관하다. W가 바뀌었어도 막지 않고 `sourceWarning`만 표시한다. 원본 충돌은 적용 때 W/B/C로 판정한다.
   3. 상태는 `done` 유지 + `fix_start`/`fix_end` 이벤트. 재시작 때 열린 `fix_start`는 `fix_end{outcome:"interrupted"}`로 닫는다(`recoverFixes`). 2회째는 `fix_start`가 있는지로 거부한다(결과가 실패·중지·중단이어도, 재시작 뒤에도).
-  4. 후보 선택 = 화면 a/b 탭 + API `candidate`. 생략하면 최신 온전한 후보(`b`가 고정됐고 부분이 아니면 `b`, 아니면 `a`, `defaultCandidate`). 되돌리기는 journal의 후보를 쓴다.
+  4. 후보 선택 = 화면 a/b 탭 + API `candidate`. 생략하면 최신 온전한 후보(`b`가 고정됐고 부분이 아니고 `a`와 `changesHash`가 다르면 `b`, 아니면 `a`, `defaultCandidate`). 수정이 아무것도 안 바꿔 `b` = `a`면 기본은 `a`이고 화면은 "변경 없이 끝남" 경고를 보인다. 되돌리기는 journal의 후보를 쓴다.
 - 구현 요점:
   - 대상(`fixTargets`): 후보 `a`·이 `changesHash`의 최신 결과 중 `failed` + 0이 아닌 숫자 `exitCode` + `cleanupOk`. 출력은 실패 스크립트 로그 끝 합계 32KB(`TAIL_BYTES`, 2개면 16KB씩, `readLogTail`)다. 로그를 못 읽으면 안내 문구로 대신하고 막지 않는다.
   - 관문 `prepareFixWorkspace`: 계획 해시·저장 루트 재검사 → `a` 재스캔 `changesHash` 대조 → `b` 폴더 새로 생성(있으면 EEXIST) → 소유 표시를 뺀 `a` 항목 복사 → 소유 표시 `{id, candidate:"b"}` → `b` 재스캔 대조 → `VerifiedWorkspace` 등록. 실패하면 `b`만 지운다.
@@ -266,7 +266,7 @@ PR1 구현에서 정한 세부(`server/execution/applyCheck.ts`·`apply.ts`):
 
 ## 8. API·SSE (P2 확정, 2026-12-23)
 
-기존 경로 규칙(`/api/sessions/:id/...`)을 따른다. **후보 인자(P3 PR3)**: `GET changes`·`apply/preview`·`checks/preview`는 query `?candidate=`, `POST apply`·`checks`는 body `candidate`. `"a" | "b"`만 받고(그 밖은 400), 생략하면 기본 후보(§6.1 결정 4)다. `b`가 생긴 뒤 옛 화면이 `a`의 `changesHash`로 candidate 없이 적용하면 changesHash 불일치 409(새로고침 안내)다. 세부 상태 전이는 [P2 PR2 계획](superpowers/plans/2026-12-22-p2-execution-flow.md) §2.
+기존 경로 규칙(`/api/sessions/:id/...`)을 따른다. **후보 인자(P3 PR3)**: `GET changes`·`apply/preview`·`checks/preview`는 query `?candidate=`, `POST apply`·`checks`는 body `candidate`. `"a" | "b"`만 받고(그 밖은 400), 생략하면 기본 후보(§6.1 결정 4)다. `b`가 생긴 뒤 옛 화면이 `a`의 `changesHash`로 candidate 없이 적용하면 changesHash 불일치 409(새로고침 안내)다. 단 `b`가 `a`와 같으면 해시가 같아 409가 나지 않는다(기본 후보도 `a`이고 내용이 같아 무해). 세부 상태 전이는 [P2 PR2 계획](superpowers/plans/2026-12-22-p2-execution-flow.md) §2.
 
 | 메서드·경로 | 용도·오류 |
 |---|---|
