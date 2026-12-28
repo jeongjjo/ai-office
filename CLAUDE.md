@@ -17,7 +17,7 @@
 ## Gotchas (실측)
 
 - Claude `--allowedTools`에 `Read`를 넣으면 cwd 밖도 읽힌다. 빼야 cwd 밖 읽기가 거부된다.
-- 토론·실행 참가자 Claude의 작업 폴더(`workspaces/<id>`)는 저장소 안이라 `.claude/skills`(`/comm`)와 번들 스킬이 init 목록에 잡힌다(실측) → 공통 인자 `--disable-slash-commands`로 끈다. CLI 쪽 `/comm`은 `scripts/comm-discuss.ts`만 부르고, 초안·승인 기록은 `data/comm/`에 있다.
+- 토론·실행 참가자 Claude의 작업 폴더(`workspaces/<id>`)는 저장소 안이라 `.claude/skills`(`/comm`)와 번들 스킬이 init 목록에 잡힌다(실측) → 공통 인자 `--disable-slash-commands`로 끈다. 같은 이유로 comm `CLAUDE.md`와 `~/.claude/CLAUDE.md`(홈이 상위 폴더라 `--setting-sources project`여도 Project 지침으로 잡힘)가 로드됐다(`InstructionsLoaded` 실측) → 토론 인자에도 `--settings`의 `claudeMdExcludes`(`instructionExcludes(cwd, "reviewer")`)·`autoMemoryEnabled: false`. 참고 폴더(`--add-dir`) 지침은 하위 파일을 읽어도 자동 로드되지 않았다(실측). `--settings`는 하나만 유효하다(뒤 것이 앞 것을 통째로 덮음): 실측 훅을 붙일 때 별도 `--settings`로 넣으면 격리가 사라진 채로 측정된다 → 기존 JSON에 합칠 것. CLI 쪽 `/comm`은 `scripts/comm-discuss.ts`만 부르고, 초안·승인 기록은 `data/comm/`에 있다.
 - Claude headless는 `--setting-sources project --strict-mcp-config` 없으면 사용자 훅/플러그인이 매 턴 돌고 비용 4배. `--bare`는 OAuth 미지원이라 못 씀.
 - `codex exec resume`은 `-s`/`-C`를 받지 않는다 → `-c sandbox_mode=...` + 프로세스 cwd로 통일.
 - 프롬프트는 stdin으로 넘긴다(argv 한도 E2BIG 회피). Claude는 `-p`만 주고 stdin, Codex는 `exec`/`exec resume`의 PROMPT 자리에 `-`. 시스템 프롬프트는 인자 유지.
