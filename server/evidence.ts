@@ -97,6 +97,7 @@ async function checkPin(root: string, pin: ReferencePin): Promise<void> {
  * 디렉터리 핸들이 된다(뒤에 경로를 다른 폴더로 바꿔도 안 따라감, 실측). 자식은 ① cwd의 dev·ino가 pin과 같은지 확인하고
  * ② 그 핸들 기준 상대경로를 경로 전체 링크 금지로 연다 → openat(dirfd, rel, O_NOFOLLOW_ANY)과 같은 보장.
  * Node엔 openat이 없고, macOS는 /dev/fd/N/rel로 디렉터리 fd를 따라갈 수 없다(실측). 같은 프로세스 chdir은 전역이라 못 쓴다.
+ * 인자 앞 `--` 필수: `-e` 뒤 인자도 Node 옵션으로 해석돼, `--require=./x.js` 같은 파일 경로가 참고 폴더 코드를 실행했다(실측).
  * 종료 코드: 0 = stdout이 파일 내용, 10 pin 불일치, 11 없음, 12 링크·권한(밖), 14 일반 파일 아님, 15 너무 큼.
  */
 const READER = `
@@ -119,7 +120,7 @@ const READ_TIMEOUT_MS = 5000;
 
 async function readPinned(pin: ReferencePin, rel: string, flags: number): Promise<Buffer> {
   try {
-    const { stdout } = await execFileAsync(process.execPath, ["-e", READER, rel, String(pin.dev), String(pin.ino), String(flags), String(MAX_BYTES)], {
+    const { stdout } = await execFileAsync(process.execPath, ["-e", READER, "--", rel, String(pin.dev), String(pin.ino), String(flags), String(MAX_BYTES)], {
       cwd: pin.realPath, env: {}, encoding: "buffer", maxBuffer: MAX_BYTES + 1, timeout: READ_TIMEOUT_MS,
     });
     return stdout;

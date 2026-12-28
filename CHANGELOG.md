@@ -25,6 +25,8 @@
 
 ### 보안
 
+- **근거 링크 읽기 프로세스의 Node 옵션 주입**
+  `readPinned`가 `node -e READER <상대경로> …`로 자식을 띄웠는데, `-e` 뒤 인자도 Node 옵션으로 해석된다(실측: `node -e … --require=./x.js`가 x.js 실행). 참고 폴더에 `--require=.` 폴더와 `x.js`를 두고 그 경로의 근거를 요청하면, 자식 cwd가 참고 폴더라 `x.js`가 서버 사용자 권한으로 샌드박스 없이 실행됐다. 참고 폴더는 남의 저장소일 수 있고 링크는 AI 출력에서 만들어진다. ai-office 토론 `Yu7BWU7Ciu`(사실 확인 테스트)가 제기했고 직접 재현했다. 상대경로 앞에 `--`를 넣었고, 회귀 테스트는 해당 경로가 내용으로 읽히고 표식 파일이 안 생기는지 본다(`test/server/evidence.test.ts`).
 - **CLI 자식 env: 벤더·로캘 변수를 정확한 이름으로만**
   `cliEnv`가 벤더 변수를 접두사(`ANTHROPIC_`·`CLAUDE_`·`OPENAI_`·`CODEX_`)와 `LC_`로 받아, `OPENAI_ADMIN_KEY` 같은 새 비밀값과 서버를 띄운 Claude Code 세션의 `CLAUDE_CODE_MESSAGING_TOKEN`·`CLAUDECODE` 등이 자식 CLI로 넘어갔다(ai-office 토론 `fOqBrfRl42`가 찾음, 실제 env 이름으로 확인). 이제 `VENDOR_VARS`(Claude: `ANTHROPIC_API_KEY`·`ANTHROPIC_AUTH_TOKEN`·`ANTHROPIC_BASE_URL`·`CLAUDE_CODE_OAUTH_TOKEN`·`CLAUDE_CONFIG_DIR`, Codex: `OPENAI_API_KEY`·`OPENAI_BASE_URL`·`CODEX_API_KEY`·`CODEX_HOME`)와 표준 로캘 7개만 넘긴다. `spawnJsonl`의 `opts.env`(필터를 건너뛰는 옵션, 쓰는 곳 없음)도 지웠다. API 키 전달 제거는 보류(토론 이견). Codex 리뷰: 처음 목록에서 `ANTHROPIC_AUTH_TOKEN`(BASE_URL과 짝인 Bearer 인증)·`CODEX_API_KEY`(`codex exec` 비대화형 인증)가 빠져 그 방식 사용자의 로그인이 깨질 뻔했다 → 추가.
 
@@ -39,6 +41,7 @@
   이력서에 넣을 항목과 면접 때 답할 근거가 CHANGELOG·Gotchas에 흩어져 있어 바로 꺼내 쓸 수 없었다. 백엔드 직무 기준 사례 3개(Claude headless 비용 32K→7K, CLI env 유출 허용 목록, 근거 링크 TOCTOU)를 이력서 줄과 사례별 증상·실측·원인·조치·한계·예상 질문으로 정리했다. 저장소가 private이라 이력서 줄은 파일명 없이 읽히게 쓰고, 사실은 기록에 있는 것만 옮겼다. 설계 `docs/superpowers/specs/2026-12-28-portfolio-design.md`.
 
 ### 관련 커밋
+- `[fix] 근거 링크 읽기 프로세스 Node 옵션 주입 차단`
 - `[fix] SessionStore 캐시 불일치·CLI env 접두사 허용 수정`
 - `[fix] CLI env 허용 목록에 인증 토큰 변수 추가 (Codex 리뷰 2건)`
 - `[docs] 포트폴리오(이력서 토이 프로젝트) 문서 추가`
