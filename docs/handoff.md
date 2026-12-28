@@ -65,6 +65,8 @@ P2 PR1 실측 결과(`npx tsx scripts/probe-perms.ts --suite p2`, Claude 2.1.355
 
 **포트폴리오 문서(2026-12-28)**: [portfolio.md](portfolio.md) — 이력서 토이 프로젝트 항목 + 사례 3개 면접 대비(백엔드 기준). 다음 기능 후보는 분석 대결(P4의 가장 작은 단위).
 
+**/comm 분석 품질 테스트 + 수정(2026-12-28, main 590bbbf)**: 정답을 아는 질문으로 토론 품질을 시험했다. 함정 질문(`fOqBrfRl42`, cliEnv가 차단 목록이라는 틀린 전제)과 버그 찾기(`2gzWLCNsnS`, SessionStore 캐시 불일치)를 둘 다 통과했고, 거기서 찾은 결함을 고쳤다. ① `cliEnv`: 벤더·`LC_` 변수를 접두사 대신 정확한 이름으로만 넘기고 `spawnJsonl`의 `opts.env`를 지웠다. Codex 리뷰 2건으로 `ANTHROPIC_AUTH_TOKEN`·`CODEX_API_KEY`를 추가했고 smoke를 통과했다. ② `SessionStore`: `create`는 저장 성공 뒤 캐시에 넣고, `load`는 동시 캐시 미스 때 덮어쓰지 않는다. 남은 결정: API 키 전달을 끊을지(토론 이견). 남은 테스트 프롬프트: 사실 확인(근거 링크 TOCTOU 설명, 2라운드), 설계 토론(JSONL vs SQLite, 합의 모드).
+
 다른 후보(미정): 이미지 입력, 에이전트 터미널 패널.
 
 ## 3. 다른 컴퓨터에서 이어 하기
